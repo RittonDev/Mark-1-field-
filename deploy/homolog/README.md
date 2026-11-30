@@ -55,8 +55,11 @@ Outras variáveis (com padrão; mude no Coolify só se os endereços mudarem): `
    `chamados-homolog` — em **DNS only** (nuvem cinza), como o `field-homolog`: o certificado sai pelo Coolify.
    Conferir com `nslookup tecnico-homolog.maxxsystem.net`.
 2. **Coolify** › o projeto da homologação › **+ New** › **Public Repository** (ou o GitHub App, se o repositório
-   estiver nele): `https://github.com/RittonDev/Mark-1-field-`, branch `main`, build pack **Docker Compose**.
+   estiver nele): `https://github.com/RittonDev/Mark-1-field-`, branch **`homolog`**, build pack **Docker Compose**.
    - Base Directory: `/deploy/homolog` · Docker Compose Location: `/docker-compose.yml`.
+   - Por que `homolog` e não `main`: o ramo `homolog` é o código estável (`f74f6f0`, com a Entrega 1 do QA) mais o
+     seed corrigido, os arquivos deste deploy, o PWA e o Maxx Agent. A `main` recebe a construção em andamento
+     (o vigia publica cada passo) e só vale para a homologação depois de revisada.
 3. Na tela do recurso, em **Domains**, no serviço `gateway`:
    `https://tecnico-homolog.maxxsystem.net:80,https://chamados-homolog.maxxsystem.net:80`. Os outros serviços
    ficam sem domínio.
@@ -65,15 +68,19 @@ Outras variáveis (com padrão; mude no Coolify só se os endereços mudarem): `
 5. **Deploy**. O primeiro build demora (instala as dependências da central e do app). Pronto quando os cinco
    serviços ficam *healthy*.
 6. Conferir:
-   - `https://tecnico-homolog.maxxsystem.net/healthz` → `ok`; `…/api/v1/health` → `{"status":"ok",…}`;
+   - `https://tecnico-homolog.maxxsystem.net/healthz` → `ok` (gateway); `…/api/v1/auth/me` → 401 (a API
+     respondendo pelo gateway; o `/health` da API fica só na rede interna);
    - `https://tecnico-homolog.maxxsystem.net/manifest.json` e `/sw.js` → 200;
    - a central abre em `https://chamados-homolog.maxxsystem.net` e entra com `admin@exemplo.com.br` e a senha de
      `SERVICE_PASSWORD_SEED` (Environment Variables, no Coolify).
 7. Na central: criar as contas dos técnicos que vão testar (ou mandar o link de cadastro) e as OS de teste.
 8. Mandar aos técnicos o guia de instalação (PDF) com o link `https://tecnico-homolog.maxxsystem.net`.
 
-**Atualizar:** cada push na `main` pode publicar sozinho (Webhook do Coolify) ou pelo botão **Redeploy**. O banco
-e as fotos ficam nos volumes `pgdata` e `media`. A migração roda no start da API.
+**Atualizar:** o recurso publica o ramo escolhido no passo 2, pelo botão **Redeploy** (ou sozinho, com o Webhook do
+Coolify ligado). O ramo `homolog` só muda quando alguém faz commit nele: o vigia do GitHub publica só a `main`.
+Depois de revisada a construção que estiver na `main`, troque o branch do recurso para `main` (Configuration ›
+General) e faça **Redeploy**. O banco e as fotos ficam nos volumes `pgdata` e `media`; a migração roda no start
+da API.
 
 **Desligar:** parar o recurso no Coolify e apagar os dois registros DNS. Apagar o recurso ou os volumes apaga o
 banco de teste (ação sem volta).

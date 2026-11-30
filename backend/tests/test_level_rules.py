@@ -12,7 +12,7 @@ from typing import Any, get_args
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core import permissions
@@ -690,7 +690,15 @@ async def test_confirmers_follow_the_access_profiles(
     assert item["state"] == "to_validate"
     assert item["text"] == "Administrador · Supervisor · Ana Exemplo (ajuste próprio)"
     assert item["approved"]["text"] == "Administrador · Supervisor"
-    assert seen["missing"]["approve"] == ["confirmers"] or "confirmers" in seen["missing"]["approve"]
+    assert "confirmers" in seen["missing"]["approve"]
+    # Inativa, a pessoa sai (não entra mais no sistema).
+    async with maker() as db:
+        await db.execute(update(User).where(User.id == ana.id).values(is_active=False))
+        await db.commit()
+    assert (await _get(client, sup))["items"]["confirmers"]["state"] == "approved"
+    async with maker() as db:
+        await db.execute(update(User).where(User.id == ana.id).values(is_active=True))
+        await db.commit()
 
     # O item dado ao perfil Analista: a pessoa sai da lista (o perfil já dá o item).
     profiles = (await client.get(f"{API}/access/profiles", headers=adm)).json()
