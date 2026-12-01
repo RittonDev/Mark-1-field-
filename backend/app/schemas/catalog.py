@@ -38,6 +38,8 @@ class SlaPolicyOut(ORMModel):
     priority: TicketPriority
     response_minutes: int
     resolution_minutes: int
+    # O id é o `deadlineContract.id` da integração no formato do Field Control (POST /orders).
+    id: uuid.UUID
 
 
 class SlaPolicyUpdate(BaseModel):

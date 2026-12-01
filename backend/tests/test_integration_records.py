@@ -11,8 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core.config import settings
+from app.core.enums import TicketPriority
 from app.main import CONSTRAINT_MESSAGES
-from app.models import Location
+from app.models import Location, SlaPolicy
 from tests.conftest import World, requires_db
 from tests.test_api import create
 
@@ -177,6 +178,26 @@ async def test_primary_location_is_one_per_customer(
 
 
 # ------------------------------------------------------------------ "Prazo" da OS
+
+
+async def test_sla_policies_show_the_contract_id(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
+    """O id da política de SLA é o `deadlineContract.id` da integração: a listagem passa a trazê-lo
+    (o resto igual)."""
+    async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+        policy = SlaPolicy(
+            priority=TicketPriority.LOW, response_minutes=240, resolution_minutes=1440
+        )
+        db.add(policy)
+        await db.commit()
+    r = await client.get(f"{API}/sla-policies", headers=world.analyst.headers)
+    assert r.status_code == 200, r.text
+    policies = r.json()
+    assert [p["id"] for p in policies if p["priority"] == "low"] == [str(policy.id)]
+    for item in policies:
+        assert set(item) == {"id", "priority", "response_minutes", "resolution_minutes"}
+        assert uuid.UUID(item["id"])
 
 
 async def test_deadline_on_create_and_patch(client: AsyncClient, world: World) -> None:
