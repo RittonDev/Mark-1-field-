@@ -263,7 +263,7 @@ export function prepareStep(before: number, after: number, stalls: number): Prep
 
 /** Por que "Ativar o elo por pontos" está travado (o `title` do botão), na ordem do servidor; null: liberado. */
 export function activationLock(
-  o: Pick<LevelOpening, "active" | "can_edit" | "activation_enabled" | "rules" | "preparation" | "fingerprint">,
+  o: Pick<LevelOpening, "active" | "can_edit" | "activation_enabled" | "rules" | "preparation" | "fingerprint" | "totals">,
 ): string | null {
   if (o.active) return "O elo por pontos já está ativo.";
   if (!o.can_edit) return "Só supervisor e administrador ativam.";
