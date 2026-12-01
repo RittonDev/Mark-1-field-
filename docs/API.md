@@ -3703,6 +3703,7 @@ admin e supervisor). Por cima do papel:
 | Clientes (`/clientes`) | `base.customers` | none, view, edit | edit | edit |
 | Locais (`/locais`) | `base.locations` | none, view, edit | edit | edit |
 | Técnicos (`/tecnicos`; editar inclui Liberar acesso) | `base.technicians` | none, view, edit | edit | edit |
+| Elo: confirmar ocorrências (`/pendencias-elo`, a fila das Etapas 3 e 4; o administrador sempre) | `base.level_confirm` | none, edit | edit | none |
 | Homologação (`/homologacao`) | `base.onboarding` | none, view, edit | edit | edit |
 | Dashboard (`/dashboard`) | `analysis.dashboard` | none, view | view | view |
 | Relatórios (`/relatorios`) | `analysis.reports` | none, view | view | view |
@@ -3736,7 +3737,7 @@ numa OS que não é deles, 404.
   defaults: {supervisor: {...}, analyst: {...}}}`.
 - `GET /access/profiles` (Usuários em Visualizar) → `[{id, name, description, system_key, items, effective_items,
   queue_scope, queue_unowned, users_count, updated_at}]`: Supervisor, Analista e depois por nome; `items` só o
-  gravado e `effective_items` todas as 19 telas; `users_count` conta ativos e inativos. Cria os perfis padrão
+  gravado e `effective_items` todas as 20 telas; `users_count` conta ativos e inativos. Cria os perfis padrão
   que faltarem.
 - Só o administrador:
   - `POST /access/profiles` `{name, description?, copy_from_id?, items?, queue_scope?, queue_unowned?}` → 201.
@@ -3747,12 +3748,13 @@ numa OS que não é deles, 404.
   - `POST /access/profiles/{id}/reset`: perfil padrão volta a `items {}` e todas as filas (422 nos outros).
   - `DELETE /access/profiles/{id}` → 204; 409 "Perfis padrão não são excluídos." ou "Perfil em uso por N
     usuários. Troque o perfil deles antes."
-- Validação (422): "Tela desconhecida: <chave>"; "<Tela> só tem Sem acesso ou Visualizar".
+- Validação (422): "Tela desconhecida: <chave>"; "<Tela> só tem Sem acesso ou Visualizar" ("Elo: confirmar
+  ocorrências só tem Sem acesso ou Editar").
 - Depois de mudar um perfil, todos que o usam (e, num perfil padrão, quem do mesmo papel está sem perfil)
   recebem `access.changed`.
 
 **Usuários.** `UserOut` ganha `access_profile_id`, `access_profile: Ref | null`, `access_overrides` e
-`access: EffectiveAccessOut | null` = `{full, profile: Ref | null, customized, items: {19 telas: nível},
+`access: EffectiveAccessOut | null` = `{full, profile: Ref | null, customized, items: {20 telas: nível},
 queues: {scope: "own" | "all", unowned}}` (admin: `full: true`, tudo no máximo; técnico e cliente: `null`).
 Vem também em `/auth/me` e no `user` do login, do refresh, da troca de senha e do login Microsoft.
 
@@ -3875,7 +3877,8 @@ V = Visualizar, E = Editar; "a \| b" = basta uma das telas.
 | `setup.messages` | V: `GET /message-templates`. E: `PUT /message-templates`, `POST /message-templates/reset` |
 | `setup.service_types` | E: `POST /service-types`, `PATCH /service-types/{id}`, `POST /service-types/{id}/apply-observed` |
 | `setup.users` | V: `GET /access/profiles`. E: `POST /users`, `PATCH /users/{id}` (admin e supervisor), `POST`/`PATCH /teams` |
-| `setup.settings` | E: `PUT /settings/company`, `/settings/expenses`, `/settings/field`, `/ticket-tag-rules`, `POST`/`PATCH /categories`, `POST`/`PATCH /violation-reasons`, `POST /technician-tools`, `PATCH`/`DELETE /technician-tools/{id}`, `POST /technician-areas`, `PATCH`/`DELETE /technician-areas/{id}`, `POST /technician-skills`, `PATCH`/`DELETE /technician-skills/{id}` |
+| `setup.settings` | V: `GET /level-rules`, `/level-rules/history`. E: `PUT /settings/company`, `/settings/expenses`, `/settings/field`, `/ticket-tag-rules`, `POST`/`PATCH /categories`, `POST`/`PATCH /violation-reasons`, `POST /technician-tools`, `PATCH`/`DELETE /technician-tools/{id}`, `POST /technician-areas`, `PATCH`/`DELETE /technician-areas/{id}`, `POST /technician-skills`, `PATCH`/`DELETE /technician-skills/{id}`; `PUT /level-rules` e `POST /level-rules/approve` (E e só admin e supervisor) |
+| `base.level_confirm` | nenhuma ainda: as rotas de confirmar abandono e retorno entram nas Etapas 3 e 4 |
 
 Sem tela (toda a gestão): as leituras que a Nova OS, o editor, a OS, os filtros, a Minha fila e o Início usam
 (`/customers`, `/customers/{id}/locations`, `/locations`, `/locations/{id}`, `/intake/context`,
