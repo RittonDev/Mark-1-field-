@@ -78,7 +78,7 @@ API = settings.API_PREFIX
 R = ActivityResult
 S = TicketStatus
 K = TicketEventType
-C, U, X, O, F = "completed", "unproductive", "cancelled", "open", "unfinished"
+C, U, X, OP, F = "completed", "unproductive", "cancelled", "open", "unfinished"
 DAY = "2026-10-05"
 DROP = {"id", "created_at", "updated_at"}
 
@@ -237,7 +237,7 @@ ORDERS = [
     ),
     _fc(128, _task("t128", "pending", 9, "09:00")),
 ]
-# Tasks sobrepostas do mesmo técnico: a âncora (external_ref) é ambígua no banco; compara o conjunto.
+# Tasks sobrepostas do mesmo técnico: a âncora (external_ref) é ambígua; compara o conjunto.
 AMBIGUOUS = {115, 116, 119}
 
 
@@ -250,11 +250,11 @@ def _expected(u: dict[str, uuid.UUID]) -> dict[int, list[tuple[Any, ...]]]:
         103: [(a, C, _at("11:00"), _at("11:00"), "t103", _at("09:00"), None)],
         104: [
             (a, U, _at("10:00"), _at("10:30"), "t104", _at("09:00"), None),
-            (a, O, None, None, None, _at("10:30"), None),
+            (a, OP, None, None, None, _at("10:30"), None),
         ],
         105: [
             (a, U, None, _at("10:30"), "t105", _at("09:00"), None),
-            (a, O, None, None, None, _at("10:30"), None),
+            (a, OP, None, None, None, _at("10:30"), None),
         ],
         106: [
             (a, C, _at("13:00"), _at("15:00"), "t106a", _at("09:00"), None),
@@ -266,15 +266,15 @@ def _expected(u: dict[str, uuid.UUID]) -> dict[int, list[tuple[Any, ...]]]:
         ],
         108: [
             (a, X, None, _at("10:00"), "t108a", _at("08:30"), None),
-            (b, O, None, None, "t108b", _at("09:00"), None),
+            (b, OP, None, None, "t108b", _at("09:00"), None),
         ],
         109: [
-            (b, O, None, None, "t109b", _at("08:30"), None),
+            (b, OP, None, None, "t109b", _at("08:30"), None),
             (a, X, None, _at("10:00"), "t109a", _at("09:00"), None),
         ],
-        110: [(a, O, None, None, "t110", _at("09:00"), None)],
-        111: [(a, O, None, None, "t111", _at("09:00"), None)],
-        112: [(a, O, _at("10:00"), None, "t112", _at("09:00"), None)],
+        110: [(a, OP, None, None, "t110", _at("09:00"), None)],
+        111: [(a, OP, None, None, "t111", _at("09:00"), None)],
+        112: [(a, OP, _at("10:00"), None, "t112", _at("09:00"), None)],
         113: [(None, C, _at("10:00"), _at("11:00"), None, _at("10:00"), None)],
         114: [
             (a, C, _at("09:00"), _at("10:00"), "t114a", _at("08:00"), None),
@@ -286,7 +286,7 @@ def _expected(u: dict[str, uuid.UUID]) -> dict[int, list[tuple[Any, ...]]]:
         ],
         118: [
             (a, C, None, _at("11:00"), "t118b", _at("08:30"), None),
-            (a, O, _at("10:00"), None, "t118a", _at("09:00"), None),
+            (a, OP, _at("10:00"), None, "t118a", _at("09:00"), None),
         ],
         120: [(a, C, _at("10:00"), _at("11:00"), "t120", _at("09:00"), None)],
         121: [(ana, C, _at("10:00"), _at("11:00"), "t121", _at("09:00"), None)],
@@ -309,7 +309,7 @@ def _expected(u: dict[str, uuid.UUID]) -> dict[int, list[tuple[Any, ...]]]:
         127: [
             (b, F, None, _at("09:00"), "t127a", _at("08:30"), None),
             (a, U, _at("10:00"), _at("10:30"), "t127b", _at("09:00"), None),
-            (a, O, None, None, None, _at("10:30"), None),
+            (a, OP, None, None, None, _at("10:30"), None),
         ],
         128: [(None, F, None, _at("09:00"), "t128", _at("09:00"), "Técnico 9")],
     }
@@ -333,7 +333,7 @@ def _ambiguous(u: dict[str, uuid.UUID]) -> dict[int, tuple[Counter, dict[Any, se
                 {
                     (a, C, _at("10:00"), _at("15:00")): 1,
                     (a, U, None, _at("11:00")): 1,
-                    (a, O, None, None): 1,
+                    (a, OP, None, None): 1,
                 }
             ),
             {a: {"t119a", "t119b", None}},
@@ -528,7 +528,7 @@ async def test_fieldcontrol_history_matches_the_export(
     assert r.status_code == 200, r.text
     old, new = await rows(engine, tid)
     assert (old["result"], old["technician_name"]) == (F, "Técnico 9")
-    assert (new["technician_id"], new["result"], new["source"]) == (alfa, O, "native")
+    assert (new["technician_id"], new["result"], new["source"]) == (alfa, OP, "native")
     await invariant(engine, tid)
 
 
@@ -592,7 +592,7 @@ async def test_fieldcontrol_marked_then_operation(
     assert (first["arrived_at"], first["finished_at"]) == (_at("10:00"), _at("10:30"))
     assert (second["technician_id"], second["result"]) == (alfa, C)
     assert second["arrived_at"] == _at("10:45")
-    assert (back["technician_id"], back["result"], back["source"]) == (alfa, O, "native")
+    assert (back["technician_id"], back["result"], back["source"]) == (alfa, OP, "native")
     await invariant(engine, tid)
 
     gama = await make_technician(engine, "Tecnico Gama")
@@ -606,7 +606,7 @@ async def test_fieldcontrol_marked_then_operation(
         "fieldcontrol",
     )
     assert old["external_ref"] == "t303" and old["opened_at"] == _at("09:00")
-    assert (new["technician_id"], new["result"], new["source"]) == (gama.user.id, O, "native")
+    assert (new["technician_id"], new["result"], new["source"]) == (gama.user.id, OP, "native")
     await invariant(engine, tid)
 
 
@@ -796,14 +796,14 @@ async def test_fieldcontrol_first_operation_equals_batch_then_operation(
     found = await _same_as_batch(engine, ids[305], swap)
     assert [(r["result"], r["source"]) for r in found] == [
         ("reassigned", "fieldcontrol"),
-        (O, "native"),
+        (OP, "native"),
     ]
     found = await _same_as_batch(engine, ids[306], reschedule)
     assert [(r["result"], r["scheduled_start"]) for r in found] == [
-        (O, datetime(2026, 12, 22, 13, tzinfo=UTC))
+        (OP, datetime(2026, 12, 22, 13, tzinfo=UTC))
     ]
     found = await _same_as_batch(engine, ids[307], lost)
-    assert [r["result"] for r in found] == [U, O] and found[0]["arrived_at"] == _at("10:00")
+    assert [r["result"] for r in found] == [U, OP] and found[0]["arrived_at"] == _at("10:00")
     found = await _same_as_batch(engine, ids[308], times)
     assert [(r["result"], r["finished_at"]) for r in found] == [(C, _at("10:55"))]
 
@@ -1060,7 +1060,7 @@ async def test_native_flows_rebuild_as_recorded(
         scheduled_start=(past - timedelta(hours=11)).isoformat(),
     )
     t = await patch(client, an, t, assignee_id=str(beta), scheduled_start=_later(days=1, hours=10))
-    assert [a["result"] for a in await rows(engine, t["id"])] == ["reassigned", O]
+    assert [a["result"] for a in await rows(engine, t["id"])] == ["reassigned", OP]
     ids.append(t["id"])
 
     # A transição que assume a OS (Novo → Atribuído) e a de uma reaberta sem técnico (dois
@@ -1113,8 +1113,8 @@ async def test_native_times_corrected_across_a_swap(
     async with engine.connect() as conn:
         swapped = await conn.scalar(
             text(
-                "SELECT created_at FROM ticket_events WHERE ticket_id = :t AND event_type = 'assigned'"
-                " AND from_value IS NOT NULL"
+                "SELECT created_at FROM ticket_events WHERE ticket_id = :t"
+                " AND event_type = 'assigned' AND from_value IS NOT NULL"
             ),
             {"t": uuid.UUID(t["id"])},
         )
@@ -1155,7 +1155,7 @@ async def test_native_unproductive_script(
         res = await push(client, th, op(t["id"], "unproductive", {"reason_id": why}, **stamp))
         assert res["results"][0]["status"] == "applied", res
         first, second = await rows(engine, t["id"])
-        assert (first["result"], second["result"]) == (U, O)
+        assert (first["result"], second["result"]) == (U, OP)
         assert second["scheduled_start"] is not None
         ids.append(t["id"])
     await _rebuilt_as_recorded(engine, ids)
@@ -1228,7 +1228,7 @@ async def test_batch_skips_locked_and_vanished_marks(
     assert built == 1
     assert await _mark_row(engine, locked) == (None, None)
     assert await _mark_row(engine, vanished) is None and await rows(engine, vanished) == []
-    assert [a["result"] for a in await rows(engine, normal)] == [O]
+    assert [a["result"] for a in await rows(engine, normal)] == [OP]
     assert await _counts(engine) == (1, 0, 3)
 
 
@@ -1304,7 +1304,7 @@ async def test_only_events_before_now(
         ticket = await tickets_svc.get_ticket(db, tid)
         await history.build_activities(db, ticket, arrived)
         [only] = await _rows_in(db, tid)
-        assert only["result"] == O and only["arrived_at"] is None
+        assert only["result"] == OP and only["arrived_at"] is None
         assert only["en_route_at"] is not None and only["en_route_at"] < arrived
         await db.rollback()
 
