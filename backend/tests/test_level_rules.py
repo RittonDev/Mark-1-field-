@@ -738,6 +738,130 @@ async def test_confirmers_follow_the_access_profiles(
     assert r.json()["detail"] == "Elo: confirmar ocorrências só tem Sem acesso ou Editar"
 
 
+CHANGED = {
+    "detail": "As regras do elo mudaram em outra tela. Recarregue",
+    "code": "LEVEL_RULES_CHANGED",
+}
+
+
+@requires_db
+async def test_confirmers_are_approved_as_the_screen_showed(
+    client: AsyncClient, world: World
+) -> None:
+    """(14.1) Quem confirma muda pelos perfis sem subir a versão: o aprovar confere os ids que a
+    tela mostrou. O perfil Analista ganhou o item em outra aba depois da leitura: 409, nada
+    aprovado (nem a outra regra do pedido) e nenhuma linha no histórico; lido de novo, aprova com
+    o texto novo (a ordem e a repetição dos ids não importam)."""
+    adm, sup = world.admin.headers, world.supervisor.headers
+    shown = await _get(client, sup)
+    assert [p["name"] for p in shown["confirmers"]["profiles"]] == ["Supervisor"]
+    profiles = (await client.get(f"{API}/access/profiles", headers=adm)).json()
+    analyst = next(p for p in profiles if p["system_key"] == "analyst")
+    r = await client.patch(
+        f"{API}/access/profiles/{analyst['id']}",
+        json={"items": {"base.level_confirm": "edit"}},
+        headers=adm,
+    )
+    assert r.status_code == 200, r.text
+
+    body = {
+        "version": shown["version"],
+        "keys": ["abandonment_loss", "confirmers"],
+        "confirmers": _seen(shown),
+    }
+    r = await client.post(f"{API}/level-rules/approve", json=body, headers=sup)
+    assert (r.status_code, r.json()) == (409, CHANGED)
+    now = await _get(client, sup)
+    assert now["version"] == shown["version"] == 1
+    states = {key: now["items"][key]["state"] for key in ("abandonment_loss", "confirmers")}
+    assert states == {"abandonment_loss": "to_validate", "confirmers": "to_validate"}
+    assert now["items"]["confirmers"]["approved"] is None
+    assert now["items"]["confirmers"]["text"] == "Administrador · Supervisor · Analista"
+    assert await _history(client, sup) == []
+
+    seen = _seen(now)
+    assert len(seen["profiles"]) == 2 and seen["people"] == []
+    shuffled = [*reversed(seen["profiles"]), seen["profiles"][0]]  # outra ordem, repetido
+    body["confirmers"] = {"profiles": shuffled, "people": []}
+    r = await client.post(f"{API}/level-rules/approve", json=body, headers=sup)
+    assert r.status_code == 200, r.text
+    done = r.json()
+    assert done["version"] == 2
+    item = done["items"]["confirmers"]
+    assert item["state"] == "approved"
+    assert item["approved"]["text"] == "Administrador · Supervisor · Analista"
+    assert done["items"]["abandonment_loss"]["state"] == "approved"
+    history = await _history(client, sup)
+    assert [row["action"] for row in history] == ["approve", "seed"]
+    assert history[0]["changes"] == [
+        {"item": "abandonment_loss", "from": None, "to": "Perde 80 pontos"},
+        {"item": "confirmers", "from": None, "to": "Administrador · Supervisor · Analista"},
+    ]
+
+
+@requires_db
+async def test_confirmers_approval_sees_own_adjustments(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
+    """(14.1) O mesmo com o ajuste próprio de uma pessoa, dado em outra aba depois da leitura:
+    409 e nada gravado; lido de novo, aprova com ela no texto."""
+    sup = world.supervisor.headers
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as db:
+        ana = User(
+            name="Ana Exemplo",
+            email="ana.exemplo@exemplo.com",
+            password_hash=hash_password("senha-teste-123"),
+            role=UserRole.ANALYST,
+            is_active=True,
+        )
+        db.add(ana)
+        await db.commit()
+    shown = await _get(client, sup)
+    assert shown["confirmers"]["people"] == []
+    await _set_items(client, world, ana.id, {"base.level_confirm": "edit"})
+
+    body = {"version": shown["version"], "keys": ["confirmers"], "confirmers": _seen(shown)}
+    r = await client.post(f"{API}/level-rules/approve", json=body, headers=sup)
+    assert (r.status_code, r.json()) == (409, CHANGED)
+    assert await _history(client, sup) == []
+    now = await _get(client, sup)
+    assert now["version"] == 1
+    assert now["confirmers"]["people"] == [{"id": str(ana.id), "name": "Ana Exemplo"}]
+    assert now["items"]["confirmers"]["state"] == "to_validate"
+    assert now["items"]["confirmers"]["approved"] is None
+
+    done = await _approve(client, sup, now, "confirmers")
+    assert done["items"]["confirmers"]["state"] == "approved"
+    assert done["items"]["confirmers"]["approved"]["text"] == (
+        "Administrador · Supervisor · Ana Exemplo (ajuste próprio)"
+    )
+
+
+@requires_db
+async def test_only_confirmers_need_the_ids(client: AsyncClient, world: World) -> None:
+    """(14.1) Aprovar quem confirma sem os ids: 409; outra regra sem o campo: 200. Quem confirma
+    já aprovado fica como está, sem conferir."""
+    sup = world.supervisor.headers
+    url = f"{API}/level-rules/approve"
+    r = await client.post(url, json={"version": 1, "keys": ["confirmers"]}, headers=sup)
+    assert (r.status_code, r.json()) == (409, CHANGED)
+    r = await client.post(url, json={"version": 1, "keys": ["count_bands"]}, headers=sup)
+    assert r.status_code == 200, r.text
+    rules = r.json()
+    assert rules["items"]["count_bands"]["state"] == "approved"
+    assert rules["items"]["confirmers"]["state"] == "to_validate"
+
+    done = await _approve(client, sup, rules, "confirmers")
+    assert done["items"]["confirmers"]["state"] == "approved"
+    r = await client.post(
+        url, json={"version": done["version"], "keys": ["confirmers"]}, headers=sup
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == done["version"]
+    assert len(await _history(client, sup)) == 3  # seed, count_bands, confirmers
+
+
 @requires_db
 async def test_history_pages(client: AsyncClient, world: World) -> None:
     """(12) Do mais novo para o mais antigo, por páginas sem repetir; `before` estragado, 422."""
