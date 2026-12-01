@@ -341,6 +341,10 @@ interface TimesBody {
 interface SavePlan {
   version: number;
   patch: TicketUpdatePayload | null;
+  /**
+   * O técnico novo (null tira). Com a agenda mudando junto, vai no próprio PATCH (`assignee_id`); sem ela, e no caso
+   * `assignFirst`, pelo /assign.
+   */
   assign: { assignee_id: UUID | null } | null;
   /**
    * Troca o técnico antes dos dados: o técnico que sai continua na visita como "outro técnico", e a
@@ -454,7 +458,18 @@ export function GeneralTab({
   const categories = useCategories();
   const { rules: tagRules } = useTagRules();
   const serviceTypes = useServiceTypes({ customerId: form.customerId || null, active: true });
-  const assignable = useAssignable(null);
+  // OS resolvida ou fechada: trocar o Colaborador corrige quem atendeu (não entrega a OS). A lista traz também quem está
+  // fora de Ativo ou sem acesso ao app, com a situação e o acesso, e todos podem ser escolhidos (a API só pede técnico ou
+  // gestão). Fora disso, só quem recebe OS.
+  const correcting = server.status === "resolved" || server.status === "closed";
+  const assignable = useAssignable(null, !correcting);
+  const assignableAll = useQuery({
+    queryKey: ["assignable", "all"],
+    queryFn: ({ signal }) => api.get<AssignableUser[]>("/users/assignable", { all: true }, { signal }),
+    staleTime: 15_000,
+    enabled: correcting,
+  });
+  const assignableList = correcting ? assignableAll.data : assignable.data;
   const projects = useProjects({ enabled: true });
   // Analistas e gestores (quem pode ser o analista responsável): lista estável, fora das chaves que o
   // tempo real recarrega a cada evento.
@@ -509,16 +524,19 @@ export function GeneralTab({
 
   const people = useMemo(
     () =>
-      [...(assignable.data ?? [])].sort(
+      [...(assignableList ?? [])].sort(
         (a, b) => (a.role === "technician" ? 0 : 1) - (b.role === "technician" ? 0 : 1) || a.name.localeCompare(b.name),
       ),
-    [assignable.data],
+    [assignableList],
   );
   // Inativo e Bloqueado (o /users/assignable manda com o motivo) ficam num grupo à parte, travados: a API recusa
-  // quem entra na OS fora de Ativo. Os que vão junto também só entre os que recebem OS.
-  const technicians = people.filter((p) => p.role === "technician" && !offStatus(p));
-  const offTechs = people.filter((p) => p.role === "technician" && offStatus(p));
-  const internal = people.filter((p) => p.role !== "technician");
+  // quem entra na OS fora de Ativo (na correção, escolhíveis). Os que vão junto também só entre os que recebem OS.
+  // Sem acesso ao app (só vêm na correção): outro grupo. A API antiga não manda o acesso: vale como com acesso.
+  const withAccess = (p: AssignableUser) => p.app_access !== false;
+  const technicians = people.filter((p) => p.role === "technician" && !offStatus(p) && withAccess(p));
+  const offTechs = people.filter((p) => p.role === "technician" && offStatus(p) && withAccess(p));
+  const internal = people.filter((p) => p.role !== "technician" && withAccess(p));
+  const noAppAccess = people.filter((p) => !withAccess(p));
   // A indisponibilidade vale nos dias da visita, do início ao fim: a agenda gravada ou, mudada, a do formulário até o
   // fim que o Salvar grava (sem data, hoje); o "até 30/11" conta de hoje. No fuso da operação.
   const todayKey = dayKey(now);
@@ -534,10 +552,17 @@ export function GeneralTab({
     const away = awayOn(p);
     return away ? ` · indisponível ${periodShort(away, todayKey)}` : "";
   };
+  // "Tecnico Alfa · inativo: motivo · sem acesso ao app" (a gestão com o papel): a situação e o acesso de quem está fora.
   const offText = (p: AssignableUser) => {
     const off = offStatus(p);
     const reason = shortReason(p.operational_reason);
-    return off ? `${p.name} · ${OPERATIONAL_STATUS[off].toLowerCase()}${reason ? `: ${reason}` : ""}` : p.name;
+    return [
+      p.role === "technician" ? p.name : `${p.name} (${ROLE[p.role]})`,
+      off ? `${OPERATIONAL_STATUS[off].toLowerCase()}${reason ? `: ${reason}` : ""}` : null,
+      withAccess(p) ? null : "sem acesso ao app",
+    ]
+      .filter(Boolean)
+      .join(" · ");
   };
   // O responsável e os que vão junto que saíram de Ativo ou avisaram que não atendem nos dias da visita (só com a OS em
   // andamento).
@@ -730,6 +755,11 @@ export function GeneralTab({
         // O conflito do técnico novo é conferido aqui, a menos que a agenda ainda vá mudar no PATCH.
         await sendAssign(plan.assign, agendaInPatch || plan.confirmed);
         if (patch) await sendPatch(patch, plan.confirmed);
+      } else if (plan.assign && patch && agendaInPatch) {
+        // Técnico e agenda mudando juntos: um PATCH só, com o técnico no corpo. Uma versão nova, o conflito conferido com
+        // o técnico e a agenda finais, e as atividades da OS na ordem certa: a de quem sai fecha com a agenda dela e a
+        // de quem entra já nasce com a nova.
+        await sendPatch({ ...patch, assignee_id: plan.assign.assignee_id }, plan.confirmed);
       } else {
         // Trocando o técnico depois, o conflito é conferido na troca (com o técnico novo, a agenda e
         // os outros técnicos já gravados): no PATCH a API olharia o técnico que está saindo.
@@ -1218,10 +1248,20 @@ export function GeneralTab({
                     </optgroup>
                   ) : null}
                   {offTechs.length ? (
-                    // À vista com o motivo, sem poder escolher (o técnico já na OS continua aparecendo como escolhido).
+                    // À vista com o motivo, sem poder escolher (o técnico já na OS continua aparecendo como escolhido). Na
+                    // OS resolvida ou fechada, escolhíveis: corrige quem atendeu.
                     <optgroup label="Inativos e bloqueados">
                       {offTechs.map((p) => (
-                        <option key={p.id} value={p.id} disabled>
+                        <option key={p.id} value={p.id} disabled={!correcting}>
+                          {offText(p)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null}
+                  {correcting && noAppAccess.length ? (
+                    <optgroup label="Sem acesso ao app">
+                      {noAppAccess.map((p) => (
+                        <option key={p.id} value={p.id}>
                           {offText(p)}
                         </option>
                       ))}
