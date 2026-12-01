@@ -17,14 +17,19 @@ estorno e o lançamento de novo conferem antes que o saldo atual é o refeito (4
 LEVEL_HISTORY_MISMATCH: nada é lançado).
 
 `post` (e `open_balance`, `adjust` e `reverse`, que passam por ele):
-1. só técnico (422 LEVEL_NOT_TECHNICIAN);
+0. a trava compartilhada das regras ("level-rules", até o fim da transação), antes de ler as regras:
+   salvar, aprovar, revisar e ativar pegam a exclusiva, e nenhum lançamento usa faixa velha durante
+   uma aprovação nem entra no meio da ativação;
+1. só técnico (422 LEVEL_NOT_TECHNICIAN), menos no estorno: o lançamento original existe, e o estorno
+   vale mesmo que a pessoa não tenha mais papel técnico;
 2. só as regras aprovadas valem (level_rules.effective): as faixas de pontos e o saldo mínimo e, na
    abertura, também a abertura por atendimentos e o bônus (422 LEVEL_RULES_PENDING);
-3. fora a abertura, o elo ativo (`activated_at`, gravado na ativação da Etapa 2; 422
-   LEVEL_NOT_ACTIVE): nesta etapa o livro recusa tudo menos a abertura e o elo de 12 meses continua
-   valendo;
+3. fora a abertura, o elo ativo (`activated_at`, gravado pela ativação em services/level_opening.py;
+   422 LEVEL_NOT_ACTIVE): antes dela o livro recusa tudo menos a abertura e o elo de 12 meses
+   continua valendo;
 4. um lançamento por técnico de cada vez (trava "level-points:{id}" até o fim da transação: o seq e
-   o saldo encadeiam também com duas gravações juntas);
+   o saldo encadeiam também com duas gravações juntas). Quem trava dois técnicos pega a
+   compartilhada das regras e depois os dois em ordem de id;
 5. a mesma ocorrência: a última geração sem estorno é repetida (409 LEVEL_DUPLICATE); estornada, o
    lançamento novo entra na geração seguinte;
 6. fora a abertura, exige um lançamento anterior (422 LEVEL_NO_OPENING);
@@ -36,17 +41,21 @@ LEVEL_HISTORY_MISMATCH: nada é lançado).
    (no estorno, os aplicados do original ao contrário);
 8. a categoria depois pelas faixas aprovadas (o Diamante não tem teto), `seq` + 1, INSERT e flush.
 
-Sem rotas nesta etapa: a ativação (Etapa 2), o SLA e o abandono (Etapa 3), o retorno (Etapa 4) e o
-extrato, o ajuste e o estorno na tela (Etapa 5) chamam estas funções. Só a central vê pontos.
+Sem rotas: a ativação abre os saldos em lote (`open_balances`, só ela: o livro vazio conferido sob
+a trava exclusiva das regras); os efeitos das atividades (services/level_hooks.py) lançam a
+conclusão, a correção do técnico, a abertura de quem chega depois e a recategorização; o SLA e o
+abandono (Etapa 3), o retorno (Etapa 4) e o extrato, o ajuste e o estorno na tela (Etapa 5) chamam
+estas funções. `tier_since` dá o "desde" da categoria de vários técnicos numa consulta (o selo das
+listas, o Meu elo e o detalhe da central). Só a central vê pontos.
 """
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import LevelEntryKind, LevelTier, UserRole
@@ -75,6 +84,8 @@ HISTORY_MISMATCH = (
 )
 
 LOCK_KEY = "level-points:{technician_id}"
+# A abertura em lote da ativação: linhas por comando (o asyncpg aceita até 32.767 argumentos).
+BULK_CHUNK = 1000
 # As regras que cada lançamento lê (as aprovadas).
 BASE_RULES = ("points_bands", "min_balance")
 OPENING_RULES = ("count_bands", "points_bands", "opening_bonus", "min_balance")
@@ -135,6 +146,43 @@ async def balances(db: AsyncSession, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID
     return {row[0]: _balance(row) for row in rows.all()}
 
 
+async def tier_since(db: AsyncSession, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, datetime]:
+    """Desde quando cada técnico está na categoria de agora: o último lançamento que mudou a
+    categoria (a abertura, que não tem categoria anterior, conta), numa consulta só. Quem não tem
+    lançamento fica de fora."""
+    wanted = sorted(set(ids), key=str)
+    if not wanted:
+        return {}
+    rows = await db.execute(
+        select(E.technician_id, E.created_at)
+        .where(E.technician_id.in_(wanted), E.tier_before.is_distinct_from(E.tier_after))
+        .distinct(E.technician_id)
+        .order_by(E.technician_id, E.seq.desc())
+    )
+    return {technician_id: at for technician_id, at in rows.all()}
+
+
+async def valid_entry(db: AsyncSession, occurrence: str) -> TechnicianLevelEntry | None:
+    """O lançamento que vale da ocorrência: a última geração, se não foi estornada; None sem
+    lançamento ou com a última estornada."""
+    last = await db.scalar(
+        select(E).where(E.occurrence == occurrence).order_by(E.generation.desc()).limit(1)
+    )
+    if last is None or await _reversal_of(db, last.id) is not None:
+        return None
+    return last
+
+
+async def opening_entry(db: AsyncSession, technician_id: uuid.UUID) -> TechnicianLevelEntry | None:
+    """A abertura do técnico: a última que não foi estornada; sem ela, a última."""
+    reversed_ids = select(E.reverses_id).where(E.reverses_id.is_not(None))
+    openings = select(E).where(E.technician_id == technician_id, E.kind == K.OPENING)
+    valid = await db.scalar(
+        openings.where(E.id.not_in(reversed_ids)).order_by(E.seq.desc()).limit(1)
+    )
+    return valid or await db.scalar(openings.order_by(E.seq.desc()).limit(1))
+
+
 # ------------------------------------------------------------------ conferências
 
 
@@ -180,9 +228,10 @@ async def _rules(db: AsyncSession, kind: LevelEntryKind) -> tuple[dict[str, Any]
     return doc, rules
 
 
-async def _lock(db: AsyncSession, technician_id: uuid.UUID) -> None:
+async def lock(db: AsyncSession, technician_id: uuid.UUID) -> None:
     """Um lançamento do técnico por vez, até o fim da transação: o último lançamento é lido depois
-    da trava (em READ COMMITTED, já com o do outro pedido)."""
+    da trava (em READ COMMITTED, já com o do outro pedido). Sempre depois da compartilhada das
+    regras; dois técnicos, em ordem de id."""
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": LOCK_KEY.format(technician_id=technician_id)},
@@ -290,13 +339,19 @@ async def _post(
     reverses: TechnicianLevelEntry | None = None,
     rules: tuple[dict[str, Any], dict[str, Any]] | None = None,
 ) -> TechnicianLevelEntry:
-    """Os passos 1 a 8 do módulo; devolve o lançamento gravado (flush). `points` = os da regra (no
-    estorno, os aplicados do original ao contrário)."""
-    technician = _require_technician(technician)
+    """Os passos 0 a 8 do módulo; devolve o lançamento gravado (flush). `points` = os da regra (no
+    estorno, os aplicados do original ao contrário). `rules` = (documento, valores que valem) já
+    lidos sob a trava (a recategorização passa as regras que acabou de aprovar)."""
+    await level_rules.lock_shared(db)
+    if kind == K.REVERSAL:
+        if technician is None:
+            raise CodedError(NOT_TECHNICIAN, "LEVEL_NOT_TECHNICIAN", 422)
+    else:
+        technician = _require_technician(technician)
     doc, effective = rules if rules is not None else await _rules(db, kind)
     if kind != K.OPENING and not level_rules.is_active(doc):
         raise CodedError(NOT_ACTIVE, "LEVEL_NOT_ACTIVE", 422)
-    await _lock(db, technician.id)
+    await lock(db, technician.id)
     if reverses is not None and await _reversal_of(db, reverses.id) is not None:
         raise CodedError(ALREADY_REVERSED, "LEVEL_ALREADY_REVERSED", 409)
     generation = await _generation(db, occurrence)
@@ -359,10 +414,13 @@ async def post(
     actor: User | None,
     ticket_id: uuid.UUID | None = None,
     activity_id: uuid.UUID | None = None,
+    rules: tuple[dict[str, Any], dict[str, Any]] | None = None,
 ) -> TechnicianLevelEntry:
     """Lança uma ocorrência do sistema (conclusão, chegada, atraso, abandono, retorno com falha,
     recategorização) com os pontos da regra (o sinal do tipo; 0 em conclusão e chegada não lança).
-    Abertura, ajuste e estorno têm função própria. `actor` None = Sistema."""
+    Abertura, ajuste e estorno têm função própria. `actor` None = Sistema. `rules` = (documento,
+    valores que valem) quando quem chama já leu as regras sob a trava (a recategorização, com as
+    faixas que acabou de aprovar); sem ele, o lançamento lê as aprovadas."""
     kind = LevelEntryKind(kind)
     if kind in _OWN_FUNCTION:
         raise ValueError(f"Lançamento {kind.value}: use level_ledger.{_OWN_FUNCTION[kind]}")
@@ -381,6 +439,7 @@ async def post(
         actor=actor,
         ticket_id=ticket_id,
         activity_id=activity_id,
+        rules=rules,
     )
 
 
