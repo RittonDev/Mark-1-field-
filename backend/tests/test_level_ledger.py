@@ -13,6 +13,7 @@ import asyncio
 import random
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -20,12 +21,31 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 
-from app.core.enums import LevelEntryKind, LevelTier, UserRole
+from app.core.enums import (
+    ActivityResult,
+    ActivitySource,
+    ArrivalSource,
+    LevelEntryKind,
+    LevelTier,
+    OpeningDecision,
+    OpeningRecordStatus,
+    UserRole,
+)
 from app.core.labels import LEVEL_ENTRY_KIND_LABELS
 from app.db.errors import constraint_name, db_sqlstate
 from app.importers.fieldcontrol import wipe_demo
 from app.main import integrity_message
-from app.models import SystemSetting, TechnicianLevelEntry, Ticket, User
+from app.models import (
+    LevelOpening,
+    LevelOpeningRecord,
+    LevelOpeningReview,
+    SystemSetting,
+    TechnicianLevelEntry,
+    Ticket,
+    TicketActivity,
+    TicketActivityBackfill,
+    User,
+)
 from app.models.level_points import IMMUTABLE, IMMUTABLE_MESSAGE
 from app.schemas.level_rules import RULE_KEYS
 from app.services import level_ledger as ledger
@@ -1161,7 +1181,9 @@ async def _technician_on(engine: AsyncEngine, name: str) -> uuid.UUID:
 async def test_demo_wipe_truncates_the_ledger(engine: AsyncEngine, world: World) -> None:
     """(14.5) A limpeza da demonstração (importador do Field Control) tira o livro por TRUNCATE (o
     gatilho de linha não dispara) e conta 0 nele: o asyncpg dá −1 no TRUNCATE, e nenhuma contagem
-    sai negativa."""
+    sai negativa. Etapa 2: também saem a abertura do elo (registro, revisões e o registro da
+    ativação) e as atividades com as marcas, na ordem das FKs (o livro aponta para a atividade), e o
+    elo volta a inativo com a versão seguinte (as regras e as aprovações ficam)."""
     async with _maker(engine)() as db:
         await _activate(db)
         tech = await db.get(User, world.tech.user.id)
@@ -1169,12 +1191,90 @@ async def test_demo_wipe_truncates_the_ledger(engine: AsyncEngine, world: World)
         assert tech and sup
         await ledger.open_balance(db, tech, 73, None)
         await _adjust(db, tech, sup, 5)
+        ticket = await _ticket(db, world)
+        now = datetime.now(UTC)
+        activity = TicketActivity(
+            ticket_id=ticket.id,
+            seq=1,
+            source=ActivitySource.NATIVE,
+            technician_id=tech.id,
+            helper_ids=[],
+            arrived_at=now - timedelta(hours=2),
+            arrival_source=ArrivalSource.APP,
+            finished_at=now - timedelta(hours=1),
+            result=ActivityResult.COMPLETED,
+            opened_at=now - timedelta(hours=3),
+        )
+        db.add(activity)
+        await db.flush()
+        await ledger.post(
+            db,
+            tech,
+            kind=K.COMPLETION,
+            points=7,
+            reason="Atendimento concluído: OS-000123 · atividade 1",
+            occurrence=f"completion:{activity.id}:{tech.id}",
+            actor=None,
+            ticket_id=ticket.id,
+            activity_id=activity.id,
+        )
+        db.add(TicketActivityBackfill(ticket_id=ticket.id))
+        db.add(
+            LevelOpeningReview(
+                activity_id=activity.id,
+                decision=OpeningDecision.COUNT,
+                activity_technician_id=tech.id,
+                reason=REASON,
+                decided_by_id=sup.id,
+                decided_at=now,
+            )
+        )
+        db.add(
+            LevelOpening(
+                activated_at=now,
+                activated_by_id=sup.id,
+                cutoff_at=now,
+                fingerprint="0123456789abcdef",
+                rules={},
+                totals={},
+                technicians=[],
+            )
+        )
+        db.add(
+            LevelOpeningRecord(
+                activity_id=activity.id,
+                ticket_id=ticket.id,
+                technician_id=tech.id,
+                credited_id=tech.id,
+                status=OpeningRecordStatus.COUNTED,
+                finished_at=activity.finished_at,
+            )
+        )
         await db.commit()
+        setting = await db.get(SystemSetting, lr.SETTING_KEY)
+        assert setting is not None
+        version = setting.value["version"]
 
         wiped = await wipe_demo(db)
         assert wiped["technician_level_entries"] == 0
         assert min(wiped.values()) >= 0 and wiped["users"] == 5
         assert await db.scalar(select(func.count()).select_from(E)) == 0
+        for table in (
+            "level_opening_records",
+            "level_opening_reviews",
+            "level_openings",
+            "ticket_activities",
+            "ticket_activity_backfill",
+        ):
+            assert wiped[table] == 1, table
+            assert await db.scalar(text(f"SELECT count(*) FROM {table}")) == 0, table
+        assert wiped["level.rules"] == 1
+        doc = await db.scalar(
+            text("SELECT value FROM system_settings WHERE key = :k"), {"k": lr.SETTING_KEY}
+        )
+        assert (doc["activated_at"], doc["activated_by"]) == (None, None)
+        assert doc["version"] == version + 1
+        assert doc["items"]["count_bands"]["approved"] is not None
         await db.rollback()
 
 

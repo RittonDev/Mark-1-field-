@@ -18,7 +18,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, async_sessionmaker
 
 from tests.conftest import World, requires_db
 
@@ -99,7 +99,7 @@ def test_copies_match_the_app() -> None:
     openings = {c.name for c in LevelOpening.__table__.constraints}
     assert {"uq_level_openings_singleton", "ck_level_openings_singleton"} <= openings
     ledger = TechnicianLevelEntry.__table__
-    assert M.LEDGER_ACTIVITY_FK in {c.name for c in ledger.foreign_keys if c.name}
+    assert M.LEDGER_ACTIVITY_FK in {c.name for c in ledger.constraints}
     assert M.LEDGER_ACTIVITY_INDEX in {i.name for i in ledger.indexes}
     for column in ledger.c.activity_id.foreign_keys:
         assert column.ondelete == "RESTRICT"
@@ -188,22 +188,18 @@ async def test_down_and_up_on_the_driver(engine: AsyncEngine, world: World) -> N
     """Numa transação desfeita: a descida tira a FK e o índice do livro e as cinco tabelas; a
     subida as devolve iguais às dos modelos (colunas, restrições e índices, com os nomes) e marca
     toda OS que já existe; o passo de novo não marca nada."""
-    async with engine.begin() as setup:
+    from app.models import Ticket
+
+    async with async_sessionmaker(engine, expire_on_commit=False)() as db:
         for title in ("Visita na Loja Exemplo", "Troca de cabo na Loja Exemplo"):
-            await setup.execute(
-                text(
-                    "INSERT INTO tickets (id, title, description, type, status, impact, urgency,"
-                    " priority, source, customer_id, location_id, created_at, updated_at)"
-                    " VALUES (:id, :title, '', 'incident', 'new', 'medium', 'medium', 'medium',"
-                    " 'web', :c, :l, now(), now())"
-                ),
-                {
-                    "id": uuid.uuid4(),
-                    "title": title,
-                    "c": uuid.UUID(world.customer_id),
-                    "l": uuid.UUID(world.location_id),
-                },
+            db.add(
+                Ticket(
+                    title=title,
+                    customer_id=uuid.UUID(world.customer_id),
+                    location_id=uuid.UUID(world.location_id),
+                )
             )
+        await db.commit()
     async with engine.connect() as conn:
         transaction = await conn.begin()
         try:
