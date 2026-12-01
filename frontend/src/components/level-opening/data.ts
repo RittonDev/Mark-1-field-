@@ -16,6 +16,9 @@ export const LEVEL_OPENING_KEY = ["level-opening"] as const;
 /** A simulação (e o registro, depois da ativação) é uma consulta pesada: espera mais que o padrão. */
 const SLOW_MS = 120_000;
 
+/** Com o histórico ainda sendo montado (pela rotina ou por outra tela), a página relê o progresso a cada 30 s. */
+const PREPARING_POLL_MS = 30_000;
+
 /** GET /level-opening: a simulação da abertura ou, ativo, o registro da ativação. */
 export function useLevelOpening(enabled: boolean) {
   return useQuery({
@@ -24,6 +27,11 @@ export function useLevelOpening(enabled: boolean) {
     enabled,
     // Voltar para a aba não refaz a simulação.
     refetchOnWindowFocus: false,
+    // Sem a simulação ainda (durante a montagem a resposta é leve): o progresso e, no fim, os números aparecem sozinhos.
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      return data && !data.active && data.preparation.pending > 0 ? PREPARING_POLL_MS : false;
+    },
   });
 }
 
