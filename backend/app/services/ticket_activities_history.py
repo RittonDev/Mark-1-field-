@@ -1,53 +1,56 @@
 """Elo por pontos (Etapa 2): as atividades montadas pelo histórico da OS (as marcas e os lotes).
 
-Toda OS que existia na migração e2a4c6e8f0b1 (e toda que o importador do Field Control cria) ganha a
-marca em ticket_activity_backfill; a OS criada pela API nasce com atividades e nunca é marcada. A
-montagem de uma OS (`build_marked`) reivindica a marca num SAVEPOINT (DELETE ... RETURNING: duas
-montagens da mesma OS nunca rodam juntas), monta e grava; a que falha volta ao SAVEPOINT (a marca
-volta), ganha `failed_at` e `error` (só o tipo do erro e o nome da restrição, sem dado), vai para o
-log e não segura nada: o `prepare` da operação não tenta de novo, o lote pula e os ganchos não mexem
-nas atividades dela até `retry_failed`. A montagem nunca lança pontos.
+Toda OS que existia na migração e2a4c6e8f0b1 (e toda que o importador do Field Control cria)
+ganha a marca em ticket_activity_backfill; a OS criada pela API nasce com atividades e nunca é
+marcada. A montagem de uma OS (`build_marked`) reivindica a marca num SAVEPOINT (DELETE ...
+RETURNING: duas montagens da mesma OS nunca rodam juntas), monta e grava; a que falha volta ao
+SAVEPOINT (a marca volta), ganha `failed_at` e `error` (só o tipo do erro e o nome da restrição,
+sem dado), vai para o log e não segura nada: o `prepare` da operação não tenta de novo, o lote
+pula e os ganchos não mexem nas atividades dela até `retry_failed`. A montagem nunca lança
+pontos.
 
-Quem monta: o `prepare` de cada escrita na OS e o GET das atividades (services/ticket_activities.py,
-com a linha da OS travada), os blocos de `prepare_block`/`prepare_batch` e o job "Atividades do
-histórico" (por último em app.main._JOBS). Os blocos carregam os eventos, os apontamentos, os
-auxiliares e os nomes de todas as OS do bloco de uma vez (nenhuma consulta por evento).
+Quem monta: o `prepare` de cada escrita na OS e o GET das atividades
+(services/ticket_activities.py, com a linha da OS travada), os blocos de `prepare_block` e
+`prepare_batch` e o job "Atividades do histórico" (por último em app.main._JOBS). O bloco carrega
+os eventos, os apontamentos, os auxiliares e os nomes de todas as OS dele de uma vez (nenhuma
+consulta por evento).
 
 **A montagem** (`assemble`, pura: a OS de antes da operação e os eventos de `created_at < now`).
 - Field Control (os eventos com `data.source = "fieldcontrol"`, um conjunto fechado):
-  1. âncoras = os `assigned` (a task em `data.task`; o técnico em `data.technician_id`, ou só o nome
-     em `to_value`), em ordem de hora e de task; desfechos: a concluída (`→ resolved`, o autor é o
-     técnico), a improdutiva (`unproductive_visit`) e a cancelada (`→ cancelled` com a nota "Atividade
-     cancelada no Field Control", sem autor); chegadas = os `→ in_progress`;
-  2. a chegada da concluída vem do apontamento do Field Control dela (o mesmo técnico e o mesmo fim; o
-     do Field Control não tem `worklog_added` e foi criado no fim): o `in_progress` do técnico na hora
-     do início, que fica reservado (sem ele, sem chegada); sem apontamento, o livre mais recente até o
-     fim;
+  1. âncoras = os `assigned` (a task em `data.task`; o técnico em `data.technician_id`, ou só o
+     nome em `to_value`), em ordem de hora e de task; desfechos: a concluída (para resolved, o
+     autor é o técnico), a improdutiva (`unproductive_visit`) e a cancelada (para cancelled, com
+     a nota "Atividade cancelada no Field Control", sem autor); chegadas = os para in_progress;
+  2. a chegada da concluída vem do apontamento do Field Control dela (o mesmo técnico e o mesmo
+     fim; o do Field Control não tem `worklog_added` e foi criado no fim): o `in_progress` do
+     técnico na hora do início, que fica reservado (sem ele, sem chegada); sem apontamento, o
+     livre mais recente até o fim;
   3. a da improdutiva: o `in_progress` livre mais recente do autor até o fim, fora os reservados;
   4. concluídas e improdutivas, em ordem de hora, ficam com a âncora livre mais antiga até a hora
      delas do mesmo técnico; depois, as que sobraram, com a só com nome igual ao do autor (a
-     normalização da migração e4b6d8f0a2c3) ou, sem autor, a só com nome (a atividade guarda o nome);
-     por último as canceladas: a âncora de hora igual, senão a mais antiga até a hora delas (na OS
-     aberta, fora a mais recente do responsável: é a da task efetiva);
-  5. âncoras sem desfecho, pelo estado do Field Control (a situação e o responsável de antes do 1º
-     evento nativo): `unfinished` (o fim é o 1º desfecho ou âncora seguinte, senão o último evento do
-     Field Control) ou, na OS aberta com responsável T, a aberta (a âncora sem desfecho mais recente,
-     se for de T e sem concluída nem improdutiva depois dela; senão uma nova de T, na hora do último
-     evento do Field Control);
-  6. a chegada da aberta e de cada `unfinished` (o `in_progress` livre mais antigo do técnico dela na
-     janela); fonte "Field Control" só com chegada, sem agenda nem auxiliares; `seq` por (abertura,
-     fim, task, técnico).
+     normalização da migração e4b6d8f0a2c3) ou, sem autor, a só com nome (a atividade guarda o
+     nome); por último as canceladas: a âncora de hora igual, senão a mais antiga até a hora
+     delas (na OS aberta, fora a mais recente do responsável: é a da task efetiva);
+  5. âncoras sem desfecho, pelo estado do Field Control (a situação e o responsável de antes do
+     1º evento nativo): `unfinished` (o fim é o 1º desfecho ou âncora seguinte, senão o último
+     evento do Field Control) ou, na OS aberta com responsável T, a aberta (a âncora sem desfecho
+     mais recente, se for de T e sem concluída nem improdutiva depois dela; senão uma nova de T,
+     na hora do último evento do Field Control);
+  6. a chegada da aberta e de cada `unfinished` (o `in_progress` livre mais antigo do técnico
+     dela na janela); fonte "Field Control" só com chegada, sem agenda nem auxiliares; `seq` por
+     (abertura, fim, task, técnico).
 - Nativas (e os eventos nativos de uma OS do Field Control, partindo do que ele montou): a mesma
-  máquina dos ganchos (services/ticket_activities.py), evento a evento, sem despachar os efeitos. As
-  correções de horário são desfeitas antes de ordenar (o evento movido volta ao valor antigo); no mesmo
-  instante, created < assigned < helpers_changed < updated < unproductive_visit < status_changed <
-  times_corrected (dois `status_changed`: primeiro o que sai da situação corrente). Estado inicial: a
-  situação do `created`, sem responsável; a agenda inicial é o valor antigo do 1º evento que o guarda
-  (o `updated` ou o `previous_schedule` da improdutiva, que só tem o início), nula se antes houve
-  mudança sem o antigo (→ scheduled, "Desmarcar") e a de agora sem evento de agenda; os auxiliares
-  iniciais são os de agora com os `helpers_changed` desfeitos. A criação com técnico passa a agenda
-  dela para a atividade, como o gancho. No fim, a aberta não iniciada fica com a agenda de agora da
-  OS (quando ela não é anterior à abertura) e a invariante é reparada com a OS.
+  máquina dos ganchos (services/ticket_activities.py), evento a evento, sem despachar os efeitos.
+  As correções de horário são desfeitas antes de ordenar (o evento movido volta ao valor
+  antigo); no mesmo instante, created < assigned < helpers_changed < updated <
+  unproductive_visit < status_changed < times_corrected (dois `status_changed`: primeiro o que
+  sai da situação corrente). Estado inicial: a situação do `created`, sem responsável; a agenda
+  inicial é o valor antigo do 1º evento que o guarda (o `updated`, ou o `previous_schedule` da
+  improdutiva, que só tem o início), nula se antes houve mudança sem o antigo (para scheduled,
+  "Desmarcar") e a de agora sem evento de agenda; os auxiliares iniciais são os de agora com os
+  `helpers_changed` desfeitos. A criação com técnico passa a agenda dela para a atividade, como
+  o gancho. No fim, a aberta não iniciada fica com a agenda de agora da OS (quando ela não é
+  anterior à abertura) e a invariante é reparada com a OS.
 """
 
 import dataclasses
@@ -526,7 +529,9 @@ def assemble_fieldcontrol(
         key=lambda a: (a.at, a.task or "", str(a.event.id)),
     )
     arrivals = [
-        _Arrival(event) for event in sorted(events, key=_by_time) if _is_status(event, S.IN_PROGRESS)
+        _Arrival(event)
+        for event in sorted(events, key=_by_time)
+        if _is_status(event, S.IN_PROGRESS)
     ]
     done = [
         _Outcome(event, R.COMPLETED, event.actor_id)
@@ -730,7 +735,10 @@ def _schedule_olds(event: Event) -> dict[str, datetime | None]:
         return out
     if event.kind == K.UNPRODUCTIVE_VISIT and event.data.get("previous_schedule"):
         # A improdutiva só guarda o início da agenda que saiu.
-        return {"scheduled_start": _moment(event.data.get("previous_schedule")), "scheduled_end": None}
+        return {
+            "scheduled_start": _moment(event.data.get("previous_schedule")),
+            "scheduled_end": None,
+        }
     if event.kind == K.STATUS_CHANGED and (_scheduling(event) or _unscheduling(event)):
         return dict.fromkeys(SCHEDULE_KEYS)
     return {}
@@ -854,7 +862,9 @@ def replay_native(
 
     start, end = _initial_schedule(ticket, order)
     helpers = _initial_helpers(ticket, order) - {assignee_id}
-    state = _Replay(ticket.id, status, assignee_id, {h for h in helpers if h is not None}, start, end)
+    state = _Replay(
+        ticket.id, status, assignee_id, {h for h in helpers if h is not None}, start, end
+    )
     created = next((at for at, event in order if event.kind == K.CREATED), None)
     creation = {"pending": created is not None, "assigned": False}
     # O `status_changed` da improdutiva (o destino diz se a agenda nova ficou), pela hora original.
