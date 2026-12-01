@@ -793,7 +793,7 @@ async def save(db: AsyncSession, data: LevelRulesIn, actor: User) -> LevelRulesO
     mudado com o elo ativo ou com pontos no livro: 422 LEVEL_MIN_BALANCE_LOCKED (nada é gravado).
     Nada mudou, nada é gravado. O histórico leva o texto que mudou (a abertura também quando mudam
     as faixas)."""
-    row, doc = await _locked(db)
+    row, doc = await locked(db)
     _check_version(doc, data.version)
     new = values_in(data)
     validate(new)
@@ -815,7 +815,7 @@ async def save(db: AsyncSession, data: LevelRulesIn, actor: User) -> LevelRulesO
             for key in VALUE_KEYS
             if (before := value_text(key, old)) != (after := value_text(key, new))
         ]
-        _write(db, row, doc, actor, at, "save", changes)
+        write(db, row, doc, actor, at, "save", changes)
         await db.flush()
     return out(doc, confirmers, can_edit=True)
 
@@ -831,6 +831,18 @@ def _seen_value(seen: LevelConfirmersSeen | None) -> dict[str, list[str]] | None
     }
 
 
+def _drops_bonus(doc: Mapping[str, Any], todo: Iterable[str], confirmers: Confirmers) -> bool:
+    """Aprovar `todo` deixaria o bônus de abertura fora do que vale (aprovado com outras faixas de
+    pontos que as aprovadas)?"""
+    trial = copy.deepcopy(dict(doc))
+    values = values_of(trial)
+    for key in todo:
+        trial["items"][key]["approved"] = {
+            "value": copy.deepcopy(comparable(key, values, confirmers))
+        }
+    return "opening_bonus" not in effective(trial)
+
+
 async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> LevelRulesOut:
     """Aprova as regras pedidas que estão a validar (com quem e quando e o texto aprovado). Regra
     a definir: 422 LEVEL_RULE_EMPTY "Falta definir: {rótulo}" e nada é aprovado; já aprovada, fica
@@ -838,8 +850,14 @@ async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> Lev
     Quem confirma muda pelos perfis sem subir a versão: a validar, só é aprovado com os ids que a
     tela mostrou (`data.confirmers`); sem eles ou diferentes dos de agora, 409 LEVEL_RULES_CHANGED
     e nada é gravado, nem as outras regras do pedido. O saldo mínimo a validar com o elo ativo ou
-    com pontos no livro: 422 LEVEL_MIN_BALANCE_LOCKED, e também nada é gravado."""
-    row, doc = await _locked(db)
+    com pontos no livro: 422 LEVEL_MIN_BALANCE_LOCKED, e também nada é gravado.
+
+    Com o elo ativo, a aprovação que deixaria o bônus de abertura fora do que vale (as faixas de
+    pontos sem o bônus, ou o bônus sem as faixas) dá 422 LEVEL_RULES_TOGETHER, e nada é gravado; o
+    bônus mudado com as faixas já aprovadas continua se aprovando sozinho. Faixas de pontos
+    aprovadas com o elo ativo: depois de gravar e dar flush, recategoriza quem mudou de faixa
+    (services/level_hooks.recategorize), na mesma transação."""
+    row, doc = await locked(db)
     _check_version(doc, data.version)
     asked = set(data.keys)
     keys = [key for key in RULE_KEYS if key in asked]
@@ -851,6 +869,8 @@ async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> Lev
     todo = [key for key in keys if state[key] == "to_validate"]
     if "min_balance" in todo and await _min_balance_locked(db, doc):
         raise CodedError(MIN_BALANCE_LOCKED, "LEVEL_MIN_BALANCE_LOCKED", 422)
+    if todo and is_active(doc) and _drops_bonus(doc, todo, confirmers):
+        raise CodedError(RULES_TOGETHER, "LEVEL_RULES_TOGETHER", 422)
     if "confirmers" in todo and _seen_value(data.confirmers) != confirmers.value:
         raise CodedError(RULES_CHANGED, "LEVEL_RULES_CHANGED", 409)
     if todo:
@@ -866,8 +886,13 @@ async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> Lev
                 "by": _person(actor),
             }
             changes.append({"item": key, "from": None, "to": shown})
-        _write(db, row, doc, actor, at, "approve", changes)
+        write(db, row, doc, actor, at, "approve", changes)
         await db.flush()
+        if "points_bands" in todo and is_active(doc):
+            # O livro importa este módulo: a recategorização vem pelos ganchos, importada aqui.
+            from app.services import level_hooks
+
+            await level_hooks.recategorize(db, doc, doc["version"], actor)
     return out(doc, confirmers, can_edit=True)
 
 

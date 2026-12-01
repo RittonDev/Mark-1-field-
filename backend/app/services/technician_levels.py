@@ -40,6 +40,14 @@ os 12 meses de calendário no fuso da operação; os 12 meses corridos do elo v�
 gravar a conta. O Histórico de atendimentos (services/my_history.py) usa o mesmo predicado: a
 lista e o total batem. A busca "técnico que atuou" da central continua com
 tickets.acted_by_clause (inclui quem foi trocado antes de ir).
+
+Arquivado na ativação do elo por pontos (services/level_opening.py): com o elo ativo, a categoria
+vem do livro de pontos (services/level_ledger.py). O selo (summaries) tem a categoria do livro, o
+"desde" da última troca de categoria e nunca está em risco (sem lançamento, Bronze). Meu elo e o
+detalhe da central mantêm os campos, com a categoria do livro, as métricas dos 12 meses só lidas e
+critérios, risco, faixas e ocorrências vazios (o detalhe ganha `archived` e `points`). Nada mais
+grava a conta: refresh_if_stale, ensure_computed, mark_stale e refresh_one não gravam, refresh_all
+e as desconsiderações dão 409 LEVEL_ARCHIVED (a rotina continua na lista e devolve 0).
 """
 
 from __future__ import annotations
@@ -80,6 +88,7 @@ from app.schemas.technician_level import (
     LevelMetrics,
     LevelNext,
     LevelOccurrence,
+    LevelPointsSummary,
     LevelRisk,
     LevelSummary,
     LevelTicketRef,
@@ -94,7 +103,8 @@ from app.schemas.technician_level import (
 )
 from app.schemas.ticket import format_ticket_code
 from app.services import field as field_rules
-from app.services.errors import AccessDenied, NotFound, WorkflowError
+from app.services import level_ledger, level_rules
+from app.services.errors import AccessDenied, CodedError, NotFound, WorkflowError
 from app.services.schedule import HIDDEN_TITLE, works_on
 
 log = logging.getLogger(__name__)
@@ -114,6 +124,9 @@ STATS_MONTHS = 12
 REWORK_NOTE_MAX = 200
 # Trava do Postgres (até o fim da transação) do cálculo de todos antes da lista e das sugestões.
 ENSURE_LOCK = "technician-levels:ensure"
+# Com o elo por pontos ativo (o elo de 12 meses arquivado).
+ARCHIVED = "O elo de 12 meses foi arquivado: a categoria vem dos pontos"
+ARCHIVED_RULES: tuple[str, ...] = ("A categoria muda conforme os atendimentos.",)
 
 _RANK = {tier: index for index, tier in enumerate(LevelTier)}
 _CONCLUDED = (TicketStatus.RESOLVED, TicketStatus.CLOSED)

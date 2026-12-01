@@ -37,7 +37,8 @@ LevelRuleOrigin = Literal["qa", "default", "central"]
 LevelLateMode = Literal["deduct", "no_gain"]
 LevelMinBalance = Literal["negative", "zero"]
 LevelArrivalTime = Literal["server", "device"]
-LevelRuleAction = Literal["seed", "save", "approve"]
+# "activate": a ativação do elo por pontos (services/level_opening.py), sem `changes` e com a nota.
+LevelRuleAction = Literal["seed", "save", "approve", "activate"]
 
 # As regras na ordem da tela e o nome de cada uma (= LEVEL_RULE_ORDER e LEVEL_RULE_LABEL em
 # lib/constants.ts). A sonda frontend/tests/level-rules.test.mjs lê os dois blocos como estão
@@ -214,11 +215,13 @@ class LevelConfirmers(BaseModel):
 
 class LevelRulesOut(BaseModel):
     """GET /level-rules (e a resposta do PUT e da aprovação). `active` falso: vale o elo de 12
-    meses. `can_edit`: grava e aprova (administrador ou supervisor com Configurações em Editar)."""
+    meses. `activated_at`/`activated_by`: quando e quem ativou (a abertura pelo histórico).
+    `can_edit`: grava e aprova (administrador ou supervisor com Configurações em Editar)."""
 
     version: int
     active: bool
     activated_at: datetime | None
+    activated_by: Ref | None = None
     values: LevelRuleValues
     items: dict[LevelRuleKey, LevelRuleStatus]
     missing: LevelRulesMissing

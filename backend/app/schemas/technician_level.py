@@ -1,6 +1,8 @@
 """Elo dos técnicos (services/technician_levels.py): o selo nas listas, o "Meu elo" do app e o
 detalhe da central. Os textos (critérios, risco, ocorrências, regras) chegam prontos do servidor:
-a web e o app mostram como estão, sem repetir números.
+a web e o app mostram como estão, sem repetir números. Com o elo por pontos ativo, a categoria vem
+do livro de pontos e os mesmos campos seguem (o app não muda); só o detalhe da central ganha
+`archived` e `points`.
 
 Também as Estatísticas do técnico (GET /me/stats no app e GET /technicians/{id}/stats na ficha da
 central): o total desde sempre, os 12 meses corridos do elo e 12 meses de calendário. Só
@@ -165,8 +167,23 @@ class MyLevel(BaseModel):
     occurrences_total: int
 
 
+class LevelPointsSummary(BaseModel):
+    """O elo por pontos do técnico na ficha da central (só a central vê pontos): o saldo, a
+    categoria, desde quando (a última troca de categoria) e a abertura (os atendimentos concluídos
+    que definiram a categoria e quando)."""
+
+    balance: int
+    tier: LevelTier
+    since: dt.datetime
+    opening_count: int
+    opened_at: dt.datetime
+
+
 class TechnicianLevelDetail(MyLevel):
-    """GET /technicians/{id}/level: o elo do técnico na central."""
+    """GET /technicians/{id}/level: o elo do técnico na central. Com o elo por pontos ativo
+    (`archived`), a categoria vem do livro e o elo de 12 meses fica arquivado: critérios, risco,
+    faixas e ocorrências vazios, as métricas dos 12 meses só lidas e `points` (null sem abertura
+    ainda)."""
 
     technician: Ref
     computed_tier: LevelTier
@@ -178,6 +195,9 @@ class TechnicianLevelDetail(MyLevel):
     # Todas, inclusive as desconsideradas, as mais recentes primeiro, até 200 (o total em
     # occurrences_total).
     occurrences: list[CentralLevelOccurrence]  # type: ignore[assignment]
+    # Elo por pontos ativo: o elo de 12 meses foi arquivado na ativação.
+    archived: bool = False
+    points: LevelPointsSummary | None = None
 
 
 class StatsMonth(BaseModel):
