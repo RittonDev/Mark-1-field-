@@ -10,8 +10,9 @@ nas atividades dela até `retry_failed`. A montagem nunca lança pontos.
 
 Quem monta: o `prepare` de cada escrita na OS e o GET das atividades (services/ticket_activities.py,
 com a linha da OS travada), os blocos de `prepare_block` e o job "Atividades do histórico" (por
-último em app.main._JOBS). A montagem pelo histórico (FC, nativas e mistas, `build_activities`) e os
-lotes ficam com a montagem pelo histórico, nesta mesma interface.
+último em app.main._JOBS). A montagem em si (`build_activities`: FC, nativas e mistas) usa a mesma
+máquina dos ganchos (`ticket_activities.Row`, `Facts`, as regras e `save_rows`), sem despachar os
+efeitos.
 """
 
 import logging
