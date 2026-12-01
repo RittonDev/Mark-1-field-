@@ -63,6 +63,7 @@ from app.models import (
     QuoteItemCatalog,
     ServiceType,
     Ticket,
+    TicketActivityBackfill,
     TicketAttachment,
     TicketComment,
     TicketEvent,
@@ -1343,6 +1344,13 @@ class Importer:
 
         async def flush(rows: dict[str, list[dict[str, Any]]]) -> None:
             await self.bulk(Ticket, rows["tickets"])
+            # A marca do histórico (Elo, Etapa 2): as atividades destas OS são montadas pelos
+            # eventos (services/ticket_activities_history.py), no lote ou na 1ª escrita. A OS
+            # pulada por já existir não é marcada.
+            marks = [{"ticket_id": row["id"]} for row in rows["tickets"]]
+            if marks:
+                await self.bulk(TicketActivityBackfill, marks)
+                self.report.add("tickets", "activities_marked", len(marks))
             await self.bulk(TicketEvent, rows["events"])
             await self.bulk(TicketWorklog, rows["worklogs"])
             await self.bulk(TicketAttachment, rows["attachments"])

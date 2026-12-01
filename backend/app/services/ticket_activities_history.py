@@ -853,9 +853,8 @@ def replay_native(
         return user_id if user_id in users else None
 
     start, end = _initial_schedule(ticket, order)
-    helpers = _initial_helpers(ticket, order)
-    helpers.discard(assignee_id)  # type: ignore[arg-type]
-    state = _Replay(ticket.id, status, assignee_id, helpers, start, end)
+    helpers = _initial_helpers(ticket, order) - {assignee_id}
+    state = _Replay(ticket.id, status, assignee_id, {h for h in helpers if h is not None}, start, end)
     created = next((at for at, event in order if event.kind == K.CREATED), None)
     creation = {"pending": created is not None, "assigned": False}
     # O `status_changed` da improdutiva (o destino diz se a agenda nova ficou), pela hora original.
@@ -892,7 +891,8 @@ def replay_native(
                 return  # só o grupo mudou
             state.assignee_id = new_id
             # Quem passa a responsável sai dos auxiliares sem evento (tickets._assign).
-            state.helper_ids.discard(new_id)  # type: ignore[arg-type]
+            if new_id is not None:
+                state.helper_ids.discard(new_id)
             if created is not None and at == created:
                 creation["assigned"] = True
             ticket_activities.assignee_changed(
@@ -929,10 +929,12 @@ def replay_native(
             field_moves.append((at, event))
         elif event.kind == K.UPDATED:
             changes = data.get("changes")
-            for key in SCHEDULE_KEYS:
-                pair = _pair(changes, key)
-                if pair is not None:
-                    setattr(state, "start" if key == "scheduled_start" else "end", pair[1])
+            start_pair = _pair(changes, "scheduled_start")
+            end_pair = _pair(changes, "scheduled_end")
+            if start_pair is not None:
+                state.start = start_pair[1]
+            if end_pair is not None:
+                state.end = end_pair[1]
             ticket_activities.schedule_changed(rows, state.facts(), at)
         elif event.kind == K.UNPRODUCTIVE_VISIT:
             declared = _moment(data.get("declared_at"))
@@ -960,7 +962,8 @@ def replay_native(
         elif event.kind == K.HELPERS_CHANGED:
             state.helper_ids |= _ids(data.get("added_ids"))
             state.helper_ids -= _ids(data.get("removed_ids"))
-            state.helper_ids.discard(state.assignee_id)  # type: ignore[arg-type]
+            if state.assignee_id is not None:
+                state.helper_ids.discard(state.assignee_id)
             ticket_activities.helpers_changed(rows, state.facts())
         elif event.kind == K.TIMES_CORRECTED:
             ticket_activities.times_corrected(
