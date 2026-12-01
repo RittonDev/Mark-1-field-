@@ -9,8 +9,10 @@ import { PriorityBadge, StatusBadge } from "@/components/badges";
 import { CompanyProfileCard } from "@/components/CompanyProfileCard";
 import { FieldRulesCard } from "@/components/FieldRulesCard";
 import { NoAccess } from "@/components/NoAccess";
+import { IntegrationCard } from "@/components/settings/IntegrationCard";
 import { LevelRulesCard } from "@/components/settings/LevelRulesCard";
 import { LevelRulesHistory } from "@/components/settings/LevelRulesHistory";
+import { OsCatalogCard } from "@/components/settings/OsCatalogCard";
 import { ActiveState, FieldError, fold, RowEditButton, useLeaveGuard } from "@/components/settings/shared";
 import { TagRulesCard } from "@/components/settings/TagRulesCard";
 import { TechCatalogCard } from "@/components/settings/TechCatalogCard";
@@ -57,6 +59,8 @@ const SECTIONS = [
   { id: "etiquetas", label: "Etiquetas" },
   { id: "motivos", label: "Motivos" },
   { id: "status", label: "Status" },
+  { id: "atendimento", label: "Atendimento" },
+  { id: "integracao", label: "Integração" },
 ];
 
 /** Número inteiro digitado (vazio, com vírgula ou ponto vira NaN). */
@@ -737,6 +741,14 @@ export default function SettingsPage() {
         </section>
         <section id="status" className="scroll-mt-28">
           <StatusFlowCard />
+        </section>
+        {/* Cadastros da integração (o id vai na OS pela API) e a própria API, que só o administrador altera. */}
+        <section id="atendimento" className="flex scroll-mt-28 flex-col gap-4">
+          <OsCatalogCard kind="agreements" readOnly={!canEdit} />
+          <OsCatalogCard kind="taskTypes" readOnly={!canEdit} />
+        </section>
+        <section id="integracao" className="scroll-mt-28">
+          <IntegrationCard isAdmin={isAdmin} />
         </section>
       </div>
     </div>
