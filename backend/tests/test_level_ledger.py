@@ -339,8 +339,10 @@ async def test_diamond_has_no_ceiling(engine: AsyncEngine, world: World) -> None
 @requires_db
 async def test_minimum_balance(engine: AsyncEngine, world: World) -> None:
     """(5) Em zero, a perda para no zero e guarda os pontos pedidos (`rule_points`); o ajuste que
-    não muda nada é recusado; o estorno também para no zero. Negativo, a perda entra inteira. A
-    mudança a validar não vale: só a aprovada."""
+    não muda nada é recusado; o estorno é a diferença no histórico válido refeito: o do ganho tira
+    só o que ficou, e o da perda que o zero já tinha engolido não cria pontos (antes dos dois
+    lançamentos o saldo era 0). Negativo, a perda entra inteira. A mudança a validar não vale: só a
+    aprovada."""
     async with _maker(engine)() as db:
         await _activate(db, min_balance="zero")
         sup = await db.get(User, world.supervisor.user.id)
@@ -376,7 +378,7 @@ async def test_minimum_balance(engine: AsyncEngine, world: World) -> None:
         undo = await ledger.reverse(db, gain.id, reason=REASON, actor=sup)
         assert (undo.points, undo.rule_points, undo.balance_after) == (-20, -100, 0)
         back = await ledger.reverse(db, loss.id, reason=REASON, actor=sup)
-        assert (back.points, back.rule_points, back.balance_after) == (80, None, 80)
+        assert (back.points, back.rule_points, back.balance_after) == (0, 80, 0)
         await db.commit()
 
         await _activate(db, min_balance="negative")
