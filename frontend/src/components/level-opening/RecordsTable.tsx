@@ -14,6 +14,7 @@ import { downloadCsv } from "@/lib/download";
 import {
   countText,
   HIDDEN_TICKET,
+  HISTORY_NOT_READY,
   isHiddenTicket,
   OPENING_KINDS,
   type OpeningQuery,
@@ -24,6 +25,7 @@ import {
   recordCsvRow,
   recordsParams,
   recordTechnicianName,
+  reloadsOpening,
   reviewText,
   seenOf,
   SOURCE_LABEL,
@@ -129,6 +131,24 @@ export function OpeningRecords({
     goToPage(Math.ceil(data.total / RECORDS_PAGE_SIZE));
   }, [data, records.isPlaceholderData, query.page]);
 
+  // 422 LEVEL_HISTORY_NOT_READY nos registros: OS novas por montar depois que a simulação apareceu. O toast e a página
+  // relida (exata: os registros não são buscados de novo por aqui, sem laço); com OS por montar ela volta a "Preparando"
+  // e a preparação recomeça. Só o erro novo: o que já estava no cache quando a seção montou (ela volta depois da
+  // montagem) ou o de uma busca em curso não relê nada.
+  const historyNotReady = apiErrorCode(records.error) === HISTORY_NOT_READY;
+  const errorAt = records.errorUpdatedAt;
+  const handledErrorAt = useRef(errorAt);
+  const reloadOpening = () => void queryClient.invalidateQueries({ queryKey: LEVEL_OPENING_KEY, exact: true });
+  const onHistoryNotReady = useEffectEvent(() => {
+    toast({ title: errorMessage(records.error), tone: "error" });
+    reloadOpening();
+  });
+  useEffect(() => {
+    if (!historyNotReady || records.isFetching || errorAt === handledErrorAt.current) return;
+    handledErrorAt.current = errorAt;
+    onHistoryNotReady();
+  }, [historyNotReady, records.isFetching, errorAt]);
+
   const filtered = query.status !== "pending" || Boolean(query.kind) || Boolean(query.technician);
   const technicianName = query.technician ? technicianLabel(query.technician, opening.technicians, items) : null;
   const kinds = OPENING_KINDS.flatMap((kind) => {
@@ -167,9 +187,10 @@ export function OpeningRecords({
         },
         onError: (error) => {
           toast({ title: errorMessage(error), tone: "error" });
-          if (apiErrorCode(error) === "LEVEL_OPENING_REVIEW_CHANGED" || apiErrorCode(error) === "LEVEL_OPENING_CLOSED") {
-            void queryClient.invalidateQueries({ queryKey: LEVEL_OPENING_KEY });
-          }
+          // OS novas por montar (só a página: a lista daria o mesmo 422), o elo ativado ou outra pessoa revisou (a
+          // página e a lista): o que vale agora.
+          const code = apiErrorCode(error);
+          if (reloadsOpening(code)) void queryClient.invalidateQueries({ queryKey: LEVEL_OPENING_KEY, exact: code === HISTORY_NOT_READY });
         },
       },
     );
@@ -266,7 +287,14 @@ export function OpeningRecords({
           <LoadingBlock rows={4} />
         ) : records.error && !data ? (
           <div className="p-4">
-            <ErrorBox message={apiErrorText(records.error)} onRetry={() => void records.refetch()} />
+            <ErrorBox
+              message={apiErrorText(records.error)}
+              onRetry={() => {
+                // Com OS por montar, relê também a página (exata), que volta a "Preparando" enquanto houver.
+                if (historyNotReady) reloadOpening();
+                void records.refetch();
+              }}
+            />
           </div>
         ) : !items.length ? (
           <EmptyState

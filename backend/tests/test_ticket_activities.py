@@ -484,7 +484,8 @@ async def test_helpers_take_and_offer(
     client: AsyncClient, world: World, engine: AsyncEngine
 ) -> None:
     """Os auxiliares da aberta acompanham a OS; o analista que assume a OS abre a dele; a oferta
-    aceita abre a do técnico."""
+    aceita abre a do técnico. A aba diz o papel de agora do responsável (`technician_role`): o
+    analista, "analyst" (a aba não leva à ficha de técnico); o técnico, "technician"."""
     an = world.analyst.headers
     alfa, beta = world.tech.user.id, world.tech_other.user.id
     gama = await make_technician(engine, "Tecnico Gama")
@@ -500,6 +501,9 @@ async def test_helpers_take_and_offer(
     [b] = await rows(engine, taken["id"])
     assert (b["technician_id"], b["result"]) == (world.analyst.user.id, "open")
     await invariant(engine, taken["id"])
+    [listed] = (await client.get(f"{API}/tickets/{taken['id']}/activities", headers=an)).json()
+    assert listed["technician"] == {"id": str(world.analyst.user.id), "name": "Analista"}
+    assert listed["technician_role"] == "analyst"
 
     offered = await create(client, world, title="Ofertada")
     [offer] = await send(client, world.supervisor.headers, offered["id"], [world.tech])
@@ -509,6 +513,8 @@ async def test_helpers_take_and_offer(
     [c] = await rows(engine, offered["id"])
     assert (c["technician_id"], c["result"]) == (alfa, "open")
     await invariant(engine, offered["id"])
+    [listed] = (await client.get(f"{API}/tickets/{offered['id']}/activities", headers=an)).json()
+    assert (listed["technician"]["id"], listed["technician_role"]) == (str(alfa), "technician")
 
 
 # ------------------------------------------------------------------ R1: o responsável muda
@@ -608,6 +614,48 @@ async def test_r1_correct_who_attended(
     [event] = [e for e in published if e["type"] == "ticket.assigned"]
     assert "correction" not in event["data"]
     assert [target[0] for target in _push_targets(event)] == [str(alfa)]
+
+
+@requires_db
+async def test_r1_keeps_who_it_was(client: AsyncClient, world: World, engine: AsyncEngine) -> None:
+    """R1 numa OS fechada por Tecnico Alfa, pelo /assign e pelo PATCH: tirar o técnico deixa a
+    concluída sem técnico, com "era" Alfa; pôr Beta depois guarda o "era" Alfa, e devolver para Alfa
+    o apaga. A correção direta Alfa → Beta guarda Alfa, e Beta → Alfa depois guarda Beta."""
+    an, th = world.analyst.headers, world.tech.headers
+    alfa, beta = world.tech.user.id, world.tech_other.user.id
+
+    async def by_assign(t: dict, user_id: uuid.UUID | None) -> dict:
+        return await assign(client, an, t, user_id)
+
+    async def by_patch(t: dict, user_id: uuid.UUID | None) -> dict:
+        return await patch(client, an, t, assignee_id=str(user_id) if user_id else None)
+
+    # (os passos depois da conclusão de Alfa, (o técnico da concluída, o "era") no fim)
+    cases = (
+        ((None, beta), (beta, alfa)),
+        ((None, alfa), (alfa, None)),
+        ((beta,), (beta, alfa)),
+        ((beta, alfa), (alfa, beta)),
+    )
+    for path, move in (("assign", by_assign), ("PATCH", by_patch)):
+        for steps, expected in cases:
+            t = await create(client, world, title=f"Fechada ({path})", assignee_id=str(alfa))
+            t = await transition(client, th, t, "en_route")
+            t = await transition(client, th, t, "in_progress")
+            t = await transition(client, th, t, "resolved", resolution_notes="Feito")
+            t = await transition(client, an, t, "closed")
+            for step in steps:
+                t = await move(t, step)
+                if step is None:
+                    [done] = await rows(engine, t["id"])
+                    assert (done["technician_id"], done["corrected_from_id"]) == (None, alfa)
+                    assert t["assignee"] is None
+            [done] = await rows(engine, t["id"])
+            assert (done["technician_id"], done["corrected_from_id"]) == expected, (path, steps)
+            assert done["corrected_by_id"] == world.analyst.user.id
+            assert (done["result"], t["status"]) == ("completed", "closed")
+            assert t["assignee"]["id"] == str(expected[0])
+            await invariant(engine, t["id"])
 
 
 @requires_db

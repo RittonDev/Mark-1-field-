@@ -80,7 +80,7 @@ export function activityTechnician(a: Pick<TicketActivity, "technician" | "techn
   return { id: null, name: name || NO_TECHNICIAN, linkable: false };
 }
 
-/** As situações em que a OS acabou (resolvida, fechada, cancelada): a atividade não começa mais sozinha. */
+/** As situações finais (resolvida, fechada, cancelada): ganhar um técnico não abre atividade. */
 const ENDED: ReadonlySet<TicketStatus> = new Set(["resolved", "closed", "cancelled"]);
 
 /**

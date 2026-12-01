@@ -1,7 +1,7 @@
 """Migração das atividades e da abertura do elo (e2a4c6e8f0b1): a cadeia, as cópias do código e, no
 banco de teste, a descida e a subida de verdade (o DDL do Postgres é transacional) numa transação
 desfeita: as tabelas e as restrições voltam iguais às dos modelos, toda OS que existe ganha a marca
-do histórico e rodar o passo de novo não marca nada.
+do histórico e rodar o passo de novo não marca nada; depois da ativação do elo, a descida recusa.
 
 O banco de teste nasce dos modelos (as cinco tabelas, a FK e o índice do livro já existem, sem
 marcas).
@@ -13,6 +13,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import pytest
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -225,3 +226,100 @@ async def test_down_and_up_on_the_driver(engine: AsyncEngine, world: World) -> N
         finally:
             await transaction.rollback()
         assert await conn.scalar(text("SELECT count(*) FROM ticket_activity_backfill")) == 0
+
+
+REFUSAL = (
+    "O elo por pontos já foi ativado: a e2a4c6e8f0b1 não desce (o livro aponta para as atividades)"
+)
+ACTIVITY_SQL = (
+    "INSERT INTO ticket_activities (id, ticket_id, seq, source, technician_id, result, opened_at,"
+    " finished_at) VALUES (:id, :ticket, 1, 'native', :technician, 'completed',"
+    " now() - interval '2 hours', now() - interval '1 hour')"
+)
+OPENING_ENTRY_SQL = (
+    "INSERT INTO technician_level_entries (id, technician_id, seq, kind, points, balance_before,"
+    " balance_after, tier_after, opening_count, reason, occurrence)"
+    " VALUES (:id, :technician, 1, 'opening', 0, 0, 0, 'bronze', 0, 'Abertura pelo histórico',"
+    " :occurrence)"
+)
+COMPLETION_ENTRY_SQL = (
+    "INSERT INTO technician_level_entries (id, technician_id, seq, kind, points, balance_before,"
+    " balance_after, tier_before, tier_after, ticket_id, activity_id, reason, occurrence)"
+    " VALUES (:id, :technician, 2, 'completion', 7, 0, 7, 'bronze', 'bronze', :ticket, :activity,"
+    " 'Atendimento concluído: OS-000123 · atividade 1', :occurrence)"
+)
+OPENING_RECORD_SQL = (
+    "INSERT INTO level_openings (id, activated_at, activated_by_id, cutoff_at, fingerprint, rules,"
+    " totals, technicians) VALUES (:id, now(), :by, now(), '0123456789abcdef', '{}', '{}', '[]')"
+)
+
+
+async def _refused(conn: AsyncConnection, shape: dict[str, Any]) -> None:
+    """A descida recusa com a frase do contrato antes de apagar qualquer coisa."""
+    with pytest.raises(RuntimeError) as refusal:
+        await _on_driver(conn, M.downgrade)
+    assert str(refusal.value) == REFUSAL == M.REFUSAL
+    assert await _shape(conn) == shape
+
+
+@requires_db
+async def test_down_refuses_after_activation(engine: AsyncEngine, world: World) -> None:
+    """Depois da ativação não há volta (numa transação desfeita): com a abertura registrada (linha
+    em level_openings) ou com um lançamento do livro que aponta para uma atividade, a descida recusa
+    antes de apagar qualquer coisa, e as cinco tabelas, a FK e o índice do livro continuam lá. A
+    atividade gravada e o lançamento sem atividade não seguram: sem as duas coisas, desce e sobe
+    como antes, e o livro fica com o lançamento dele."""
+    from app.models import Ticket
+
+    alfa = world.tech.user.id
+    async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+        ticket = Ticket(
+            title="Visita na Loja Exemplo",
+            customer_id=uuid.UUID(world.customer_id),
+            location_id=uuid.UUID(world.location_id),
+        )
+        db.add(ticket)
+        await db.commit()
+    activity = uuid.uuid4()
+    async with engine.connect() as conn:
+        transaction = await conn.begin()
+        try:
+            await conn.execute(
+                text(ACTIVITY_SQL), {"id": activity, "ticket": ticket.id, "technician": alfa}
+            )
+            await conn.execute(
+                text(OPENING_ENTRY_SQL),
+                {"id": uuid.uuid4(), "technician": alfa, "occurrence": f"opening:{alfa}"},
+            )
+            shape = await _shape(conn)
+
+            opened = await conn.begin_nested()
+            await conn.execute(
+                text(OPENING_RECORD_SQL), {"id": uuid.uuid4(), "by": world.supervisor.user.id}
+            )
+            await _refused(conn, shape)
+            await opened.rollback()
+
+            gained = await conn.begin_nested()
+            await conn.execute(
+                text(COMPLETION_ENTRY_SQL),
+                {
+                    "id": uuid.uuid4(),
+                    "technician": alfa,
+                    "ticket": ticket.id,
+                    "activity": activity,
+                    "occurrence": f"completion:{activity}:{alfa}",
+                },
+            )
+            await _refused(conn, shape)
+            await gained.rollback()
+
+            await _on_driver(conn, M.downgrade)
+            for table in TABLES:
+                assert not await _exists(conn, table), table
+            entries = await conn.scalar(text("SELECT count(*) FROM technician_level_entries"))
+            assert entries == 1
+            await _on_driver(conn, M.upgrade)
+            assert await _shape(conn) == shape
+        finally:
+            await transaction.rollback()

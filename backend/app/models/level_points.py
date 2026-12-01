@@ -174,7 +174,7 @@ class LevelRuleChange(UUIDPrimaryKey, Base):
 
     # Quem gravou ou aprovou; null = Sistema (as sugestões da migração).
     actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    # "seed" | "save" | "approve".
+    # "seed" | "save" | "approve" | "activate" (a ativação do elo: `changes` vazio e a nota).
     action: Mapped[str] = mapped_column(String(16))
     # [{item, from, to}]: o texto de cada regra (from null no seed e na aprovação).
     changes: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)

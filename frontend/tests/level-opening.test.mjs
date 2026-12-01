@@ -1,9 +1,11 @@
 // Elo por pontos, Etapa 2 (Configurações › Elo › Abertura do elo): lib/levelOpening.ts com os rótulos de lib/constants.ts
-// e as datas de lib/format.ts: os filtros na URL (com "revisadas" e o técnico), as linhas e os textos da Situação, por que
-// a ativação está travada e o texto do diálogo, o passo da preparação do histórico, as categorias e a conciliação, as
-// revisões, a tabela de Técnicos, as regras da barra de selecionadas e os dois cabeçalhos exatos das planilhas. Também os
-// rótulos novos de lib/constants.ts (o app recebe o arquivo: sem números nem "Ex.:") e, com a pasta backend ao lado,
-// iguais aos de backend/app/core/labels.py; sem ela (contêiner só da web), essa pula.
+// e as datas de lib/format.ts: os filtros na URL (com "revisadas" e o técnico), as linhas e os textos da Situação, os
+// nomes repetidos (sem os considerados na preparação; a frase do Contar só quando vale), por que a ativação está travada
+// e o texto do diálogo, o passo da preparação do histórico, as categorias e a conciliação, as revisões (e os erros que
+// releem a página), a tabela de Técnicos, as regras da barra de selecionadas e os dois cabeçalhos exatos das planilhas.
+// Também os rótulos novos de lib/constants.ts (o app recebe o arquivo: sem números nem "Ex.:") e, com a pasta backend ao
+// lado, iguais aos de backend/app/core/labels.py e os códigos de erro iguais aos do serviço; sem ela (contêiner só da
+// web), essas pulam.
 // Dados fictícios. Sem dependência nova: node:test com o type stripping do Node 22.
 // Na pasta frontend: node --experimental-strip-types --test "tests/*.test.mjs"
 import assert from "node:assert/strict";
@@ -21,6 +23,7 @@ import {
   failedText,
   filterByTechnician,
   HIDDEN_TICKET,
+  HISTORY_NOT_READY,
   isHiddenTicket,
   OPENING_KINDS,
   OPENING_RESULTS,
@@ -40,6 +43,8 @@ import {
   recordCsvRow,
   recordsParams,
   recordTechnicianName,
+  reloadsOpening,
+  repeatedCountText,
   repeatedNamesText,
   reviewDialogTitle,
   reviewText,
@@ -302,12 +307,23 @@ describe("Situação", () => {
     assert.deepEqual(active, { strong: "Ativado em 01/12/2026 09:30", rest: " por Ana Gestora. Os números são os registrados na ativação." });
   });
 
-  it("nomes repetidos: a frase com a quantidade", () => {
-    assert.deepEqual(repeatedNamesText(2), {
+  it("nomes repetidos: a frase com a quantidade e, só quando vale (guide), a do Contar", () => {
+    assert.deepEqual(repeatedNamesText(2, true), {
       strong: "Nomes repetidos:",
       rest: "2 nomes aparecem em mais de um cadastro. Para contar os atendimentos no cadastro certo, filtre pelo técnico e use Contar.",
     });
-    assert.equal(repeatedNamesText(1).rest.slice(0, 15), "1 nome aparece ");
+    // Sem Editar, depois da ativação ou durante a preparação não há Contar: só a 1ª frase.
+    assert.deepEqual(repeatedNamesText(2, false), { strong: "Nomes repetidos:", rest: "2 nomes aparecem em mais de um cadastro." });
+    assert.equal(repeatedNamesText(1, true).rest.slice(0, 15), "1 nome aparece ");
+    assert.equal(repeatedNamesText(1, false).rest, "1 nome aparece em mais de um cadastro.");
+  });
+
+  it("nomes repetidos: os considerados de cada cadastro, nunca o 0 da preparação (a API manda 0 sem simulação)", () => {
+    assert.equal(repeatedCountText(0, true), null);
+    assert.equal(repeatedCountText(12, true), null);
+    assert.equal(repeatedCountText(1, false), "1 considerado");
+    assert.equal(repeatedCountText(0, false), "0 considerados");
+    assert.equal(repeatedCountText(1234, false), "1.234 considerados");
   });
 });
 
@@ -422,6 +438,17 @@ describe("revisões", () => {
     assert.equal(reasonProblem("   dez letras   "), null);
     assert.equal(reasonProblem("x".repeat(501)), "Escreva o motivo com 10 a 500 caracteres.");
     assert.deepEqual(seenOf([record(), record({ activity_id: id(101), review: review() })]), { [id(100)]: null, [id(101)]: review().at });
+  });
+
+  it("os erros que releem a página: OS por montar, o elo ativado e outra pessoa revisou; os outros ficam no diálogo", () => {
+    assert.equal(HISTORY_NOT_READY, "LEVEL_HISTORY_NOT_READY");
+    for (const code of ["LEVEL_HISTORY_NOT_READY", "LEVEL_OPENING_CLOSED", "LEVEL_OPENING_REVIEW_CHANGED"]) {
+      assert.equal(reloadsOpening(code), true, code);
+    }
+    // O duplicado fica como aviso no diálogo ("Contar mesmo assim"); o resto, como erro no diálogo.
+    for (const code of ["LEVEL_OPENING_DUPLICATE", "LEVEL_OPENING_TECHNICIAN", "LEVEL_REASON", "LEVEL_OPENING_CHANGED", "QUEUE_FORBIDDEN", "", null, undefined]) {
+      assert.equal(reloadsOpening(code), false, String(code));
+    }
   });
 
   it("o técnico do atendimento: o cadastro, o nome do Field Control ou \"Sem técnico\"", () => {
@@ -659,4 +686,18 @@ describe("iguais ao servidor (com a pasta backend ao lado)", () => {
       assert.deepEqual(pythonLabels(block, enums), C[name]);
     });
   }
+
+  const servicePy = new URL("../../backend/app/services/level_opening.py", import.meta.url);
+  const noService = !existsSync(servicePy) && "backend/app/services/level_opening.py ausente";
+  it("os códigos que releem a página saem do serviço da abertura, com o HTTP que a tela trata", { skip: noService }, () => {
+    const text = readText(servicePy);
+    for (const [code, status] of [
+      ["LEVEL_HISTORY_NOT_READY", 422],
+      ["LEVEL_OPENING_CLOSED", 422],
+      ["LEVEL_OPENING_REVIEW_CHANGED", 409],
+    ]) {
+      assert.match(text, new RegExp(`"${code}",\\s*${status}\\b`), code);
+      assert.equal(reloadsOpening(code), true, code);
+    }
+  });
 });

@@ -4,10 +4,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { Fragment, useEffect, useId, useMemo, useState } from "react";
 import { useConfirm } from "@/components/Confirm";
+import { LEVEL_OPENING_KEY } from "@/components/level-opening/data";
 import { LEVEL_RULES_HISTORY_KEY } from "@/components/settings/LevelRulesHistory";
 import { FieldError, NeutralChip, UnsavedBar, useLeaveGuard } from "@/components/settings/shared";
 import { apiErrorText } from "@/components/technicians/ficha/SectionCard";
 import { LevelBadge } from "@/components/technicians/LevelBadge";
+import { refreshTechnicianViews } from "@/components/technicians/refresh";
 import { useToast } from "@/components/Toaster";
 import { Button, buttonClassName, Card, CardHeader, ErrorBox, Field, Input, LoadingBlock, SectionTitle, Select, Table, Td, Th } from "@/components/ui";
 import { api, apiErrorCode, errorMessage } from "@/lib/api";
@@ -221,6 +223,13 @@ function LevelRulesForm({
     await queryClient.cancelQueries({ queryKey: LEVEL_RULES_KEY });
     queryClient.setQueryData(LEVEL_RULES_KEY, saved);
     void queryClient.invalidateQueries({ queryKey: LEVEL_RULES_HISTORY_KEY });
+    // A Abertura do elo mostra as regras (antes da ativação, a simulação usa as de agora): relida ao voltar para ela.
+    void queryClient.invalidateQueries({ queryKey: LEVEL_OPENING_KEY });
+    if (saved.active) {
+      // Com o elo ativo, aprovar as faixas de pontos recategoriza todos: o selo das listas e o elo de cada um mudam.
+      refreshTechnicianViews(queryClient);
+      void queryClient.invalidateQueries({ queryKey: ["technician-level"] });
+    }
     onSaved(saved);
   };
 

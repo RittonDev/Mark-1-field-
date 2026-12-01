@@ -1,7 +1,8 @@
 // Elo por pontos, Etapa 2 (aba "Atividades" da OS): a linha de cada atividade (lib/ticketActivities.ts) com os
 // formatadores de verdade de lib/format.ts: a atividade do Field Control sem agenda (começa por "Aberta"), a chegada em
-// outro dia (o dia volta a aparecer), os três casos do técnico (com cadastro, só o nome do Field Control, sem nenhum),
-// "(corrigida)" no lugar de "(marcou … sem internet)", a fonte e a distância da chegada e as notas. Também os rótulos
+// outro dia (o dia volta a aparecer), os três casos do técnico (com cadastro, só o nome do Field Control, sem nenhum) e o
+// link da ficha só para o técnico (o responsável da gestão fica só com o nome), "(corrigida)" no lugar de "(marcou … sem
+// internet)", a fonte e a distância da chegada, as notas e o vazio da aba pela situação da OS. Também os rótulos
 // ACTIVITY_RESULT e ARRIVAL_SOURCE de lib/constants.ts (o app recebe o arquivo: sem números) e, com a pasta backend ao lado,
 // iguais aos de backend/app/core/labels.py; sem ela (contêiner só da web), essa pula.
 // Dados fictícios. Sem dependência nova: node:test com o type stripping do Node 22.
@@ -13,6 +14,7 @@ import { FAR_FROM_STORE_M } from "../src/components/ticket/geo.ts";
 import * as C from "../src/lib/constants.ts";
 import { dayKey, formatShort, formatTime } from "../src/lib/format.ts";
 import {
+  activitiesEmpty,
   ACTIVITY_FAR_M,
   activityNotes,
   activityTechnician,
@@ -24,6 +26,7 @@ import {
 const ALFA = "00000000-0000-4000-8000-0000000000a1";
 const BETA = "00000000-0000-4000-8000-0000000000b2";
 const GESTORA = "00000000-0000-4000-8000-0000000000c3";
+const ANALISTA = "00000000-0000-4000-8000-0000000000e5";
 
 /** O ano de hoje no fuso da operação: o formatShort mostra o ano só quando é outro. */
 const YEAR = Number(dayKey(new Date()).slice(0, 4));
@@ -60,6 +63,7 @@ const BASE = Object.freeze({
   corrected_by: null,
   times_corrected: null,
   times_corrected_at: null,
+  technician_role: "technician",
 });
 
 const activity = (over = {}) => ({ ...BASE, ...over });
@@ -194,13 +198,43 @@ describe("a linha das horas", () => {
 
 describe("o técnico, o resultado e as notas", () => {
   it("os três casos do técnico: com cadastro (link), só o nome do Field Control (sem link), sem nenhum", () => {
-    assert.deepEqual(activityTechnician(activity()), { id: ALFA, name: "Tecnico Alfa" });
-    assert.deepEqual(activityTechnician(activity({ technician: null, technician_name: " Tecnico Gama " })), {
+    assert.deepEqual(activityTechnician(activity()), { id: ALFA, name: "Tecnico Alfa", linkable: true });
+    assert.deepEqual(activityTechnician(activity({ technician: null, technician_name: " Tecnico Gama ", technician_role: null })), {
       id: null,
       name: "Tecnico Gama",
+      linkable: false,
     });
-    assert.deepEqual(activityTechnician(activity({ technician: null, technician_name: null })), { id: null, name: NO_TECHNICIAN });
-    assert.deepEqual(activityTechnician(activity({ technician: null, technician_name: "  " })), { id: null, name: "Sem técnico" });
+    assert.deepEqual(activityTechnician(activity({ technician: null, technician_name: null, technician_role: null })), {
+      id: null,
+      name: NO_TECHNICIAN,
+      linkable: false,
+    });
+    assert.deepEqual(activityTechnician(activity({ technician: null, technician_name: "  ", technician_role: null })), {
+      id: null,
+      name: "Sem técnico",
+      linkable: false,
+    });
+  });
+
+  it("link da ficha só para o técnico: o responsável da gestão (analista que assumiu a OS) fica só com o nome", () => {
+    const analyst = activity({ technician: { id: ANALISTA, name: "Analista Exemplo" }, technician_role: "analyst" });
+    assert.deepEqual(activityTechnician(analyst), { id: ANALISTA, name: "Analista Exemplo", linkable: false });
+    for (const role of ["admin", "supervisor", "requester"]) {
+      assert.equal(activityTechnician(activity({ technician_role: role })).linkable, false, role);
+    }
+    // A API sem o papel (o cadastro sumiu entre a leitura e agora): sem link, como a gestão.
+    assert.equal(activityTechnician(activity({ technician_role: null })).linkable, false);
+    // O técnico, de qualquer situação: o link.
+    assert.equal(activityTechnician(activity({ technician: { id: BETA, name: "Tecnico Beta" }, technician_role: "technician" })).linkable, true);
+    // Só o nome do Field Control: sem id (sem link), mesmo com um papel na resposta.
+    assert.deepEqual(activityTechnician(activity({ technician: null, technician_name: "Tecnico Gama", technician_role: "technician" })), {
+      id: null,
+      name: "Tecnico Gama",
+      linkable: false,
+    });
+    // A linha inteira leva o mesmo responsável.
+    assert.deepEqual(activityView(analyst, FORMAT, C.ACTIVITY_RESULT).technician, { id: ANALISTA, name: "Analista Exemplo", linkable: false });
+    assert.equal(activityView(activity(), FORMAT, C.ACTIVITY_RESULT).technician.linkable, true);
   });
 
   it("a linha de cima: \"Atividade 2\", os auxiliares (\"e mais 2\"), o resultado e o motivo", () => {
@@ -240,6 +274,31 @@ describe("o técnico, o resultado e as notas", () => {
       FORMAT,
     );
     assert.deepEqual(all, ["Técnico corrigido em 20/11 por Ana Gestora (era Tecnico Alfa)", "Horários corrigidos em 21/11", "Field Control"]);
+  });
+});
+
+describe("o vazio da aba pela situação da OS", () => {
+  const OPEN = ["new", "triage", "assigned", "scheduled", "en_route", "in_progress", "on_hold_customer", "on_hold_vendor", "reopened"];
+  const ENDED = ["resolved", "closed", "cancelled"];
+
+  it("OS aberta: \"Nenhuma atividade ainda.\" e \"A atividade começa quando a OS ganha um técnico.\"", () => {
+    for (const status of OPEN) {
+      assert.deepEqual(
+        activitiesEmpty(status),
+        { title: "Nenhuma atividade ainda.", description: "A atividade começa quando a OS ganha um técnico." },
+        status,
+      );
+    }
+  });
+
+  it("OS resolvida, fechada ou cancelada: só o título (a atividade não começa mais quando ela ganha um técnico)", () => {
+    for (const status of ENDED) {
+      assert.deepEqual(activitiesEmpty(status), { title: "Nenhuma atividade ainda.", description: null }, status);
+    }
+  });
+
+  it("toda situação de lib/constants.ts cai num dos dois grupos", () => {
+    assert.deepEqual([...OPEN, ...ENDED].sort(), Object.keys(C.STATUS).sort());
   });
 });
 

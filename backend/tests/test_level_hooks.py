@@ -27,7 +27,13 @@ from app.core.enums import ActivityResult, ActivitySource, ArrivalSource, LevelT
 from app.models import Ticket, TicketActivity, User
 from app.schemas.technician_level import LevelSummary, MyLevel
 from app.schemas.ticket import TicketTransition
-from app.services import level_hooks, level_ledger, level_rules, technician_levels
+from app.services import (
+    level_hooks,
+    level_ledger,
+    level_rules,
+    technician_levels,
+    ticket_activities,
+)
 from app.services import tickets as tickets_svc
 from app.services.errors import CodedError, WorkflowError
 from tests.conftest import Actor, World, requires_db
@@ -119,14 +125,41 @@ async def resolve_raw(client: AsyncClient, tech: Actor, t: dict) -> Response:
     )
 
 
-async def assign(client: AsyncClient, headers: dict, t: dict, user_id: object) -> dict:
+async def assign(client: AsyncClient, headers: dict, t: dict, user_id: object | None) -> dict:
+    """Troca o responsável pela central (None tira)."""
     r = await client.post(
         f"{API}/tickets/{t['id']}/assign",
-        json={"assignee_id": str(user_id), "expected_version": t["version"]},
+        json={
+            "assignee_id": str(user_id) if user_id is not None else None,
+            "expected_version": t["version"],
+        },
         headers=headers,
     )
     assert r.status_code == 200, r.text
     return r.json()
+
+
+async def office_concludes(client: AsyncClient, world: World) -> dict:
+    """O analista assume a OS (sem técnico), a central marca a saída e a chegada e conclui."""
+    an = world.analyst.headers
+    t = await create(client, world)
+    r = await client.post(f"{API}/tickets/{t['id']}/take", headers=an)
+    assert r.status_code == 200, r.text
+    t = await transition(client, an, r.json(), "en_route")
+    t = await transition(client, an, t, "in_progress")
+    return await transition(client, an, t, "resolved", resolution_notes=NOTES)
+
+
+async def received(engine: AsyncEngine, ticket_id: object) -> None:
+    """A atividade da OS no registro da ativação, como a ativação grava a que conta para o técnico
+    dela ("antes da ativação" é estar no registro, não a hora)."""
+    await sql(
+        engine,
+        "INSERT INTO level_opening_records (activity_id, ticket_id, technician_id, credited_id,"
+        " status, finished_at) SELECT id, ticket_id, technician_id, technician_id, 'counted',"
+        " finished_at FROM ticket_activities WHERE ticket_id = :t AND result = 'completed'",
+        t=uuid.UUID(str(ticket_id)),
+    )
 
 
 async def waiting(engine: AsyncEngine) -> None:
@@ -183,6 +216,11 @@ async def done_activity(
 
 def kinds(rows: list[dict[str, Any]]) -> list[str]:
     return [row["kind"] for row in rows]
+
+
+def brief(rows: list[dict[str, Any]]) -> list[tuple[str, int, int, int]]:
+    """(tipo, pontos, saldo depois, geração) de cada lançamento."""
+    return [(row["kind"], row["points"], row["balance_after"], row["generation"]) for row in rows]
 
 
 # ------------------------------------------------------------------ elo inativo
@@ -354,12 +392,16 @@ async def test_correction_moves_the_gain(
 ) -> None:
     """Corrigir o técnico de uma OS concluída: o estorno do ganho de A (com o motivo e quem
     corrigiu) e o ganho de B com os pontos da regra; de volta para A, a geração seguinte dele, no
-    lugar; para a gestão, só o estorno. A concluída antes da ativação não mexe no livro."""
+    lugar; para a gestão, só o estorno, e de volta para A, a geração seguinte de novo. A concluída
+    antes da ativação (no registro da abertura) não mexe no livro."""
     alfa, beta = world.tech, world.tech_other
     sup = world.supervisor.headers
     await activate(engine, active=False)
     before = await resolve(client, alfa, await in_progress(client, world, alfa))
+    # O documento diz ativado em 27/11, antes desta conclusão: o que a deixa de fora é o registro,
+    # não a hora do fim.
     await activate(engine)
+    await received(engine, before["id"])
     await opened(engine, (alfa.user.id, 73), (beta.user.id, 0))
     await assign(client, sup, before, beta.user.id)
     assert kinds(await entries(engine, alfa.user.id)) == ["opening"]
@@ -385,8 +427,16 @@ async def test_correction_moves_the_gain(
     assert back["balance_after"] == 1008
     assert kinds(await entries(engine, beta.user.id)) == ["opening", "completion", "reversal"]
 
-    await assign(client, sup, t, world.supervisor.user.id)
+    t = await assign(client, sup, t, world.supervisor.user.id)
     assert (await entries(engine, alfa.user.id))[-1]["kind"] == "reversal"
+    assert await entries(engine, world.supervisor.user.id) == []
+
+    await assign(client, sup, t, alfa.user.id)
+    back = (await entries(engine, alfa.user.id))[-1]
+    assert (back["kind"], back["points"], back["generation"]) == ("completion", 7, 2)
+    assert back["occurrence"] == f"completion:{act['id']}:{alfa.user.id}"
+    assert (back["balance_after"], back["created_by_id"]) == (1008, world.supervisor.user.id)
+    assert kinds(await entries(engine, beta.user.id)) == ["opening", "completion", "reversal"]
     assert await entries(engine, world.supervisor.user.id) == []
 
 
@@ -405,6 +455,163 @@ async def test_correction_from_a_former_technician(
     assert kinds(await entries(engine, alfa.user.id)) == ["opening", "completion", "reversal"]
     rows = await entries(engine, beta.user.id)
     assert kinds(rows) == ["opening", "completion"] and rows[1]["points"] == 7
+
+
+@requires_db
+@pytest.mark.parametrize("through", ["office", "nobody"])
+async def test_correction_back_through_the_office_or_nobody(
+    client: AsyncClient, world: World, engine: AsyncEngine, through: str
+) -> None:
+    """Alfa conclui; a central corrige para o analista (ou tira o responsável da OS resolvida) e
+    devolve para Alfa: o ganho dele é estornado na ida e, na volta, sem ganho que vale do antigo,
+    entra de novo com os pontos da regra da conclusão estornada (7, não o ganho aprovado depois),
+    na geração seguinte, no lugar, com quem corrigiu."""
+    alfa = world.tech
+    sup = world.supervisor
+    await activate(engine)
+    await opened(engine, (alfa.user.id, 0))
+    t = await resolve(client, alfa, await in_progress(client, world, alfa))
+    await activate(engine, completion_gain=9)
+    middle = world.analyst.user.id if through == "office" else None
+    t = await assign(client, sup.headers, t, middle)
+    assert [a["technician_id"] for a in await activities(engine, t["id"])] == [middle]
+    t = await assign(client, sup.headers, t, alfa.user.id)
+    [act] = await activities(engine, t["id"])
+    assert (act["technician_id"], act["result"]) == (alfa.user.id, "completed")
+    rows = await entries(engine, alfa.user.id)
+    assert brief(rows) == [
+        ("opening", 200, 200, 0),
+        ("completion", 7, 207, 0),
+        ("reversal", -7, 200, 0),
+        ("completion", 7, 207, 1),
+    ]
+    gain, undo, back = rows[1:]
+    assert gain["occurrence"] == back["occurrence"] == f"completion:{act['id']}:{alfa.user.id}"
+    assert undo["reverses_id"] == gain["id"]
+    assert (back["created_by_id"], back["activity_id"]) == (sup.user.id, act["id"])
+    assert back["reason"] == "Atendimento concluído: OS-000001 · atividade 1"
+    assert await entries(engine, world.analyst.user.id) == []
+
+
+@requires_db
+async def test_visit_concluded_by_the_office_gains_for_the_technician(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
+    """O analista assume a OS, a central marca a saída e a chegada e conclui (a gestão não ganha);
+    corrigida para Tecnico Beta, sem acesso ao app, ele ganha como na conclusão: a abertura de quem
+    chega depois e o ganho aprovado, com quem corrigiu. A conclusão terminou antes do activated_at
+    e está fora do registro (como a que esperou a trava da ativação): ganha, porque "antes da
+    ativação" é estar no registro, não a hora."""
+    sup = world.supervisor
+    await activate(engine)
+    beta = await make_technician(engine, "Tecnico Beta", active=False)
+    t = await office_concludes(client, world)
+    [act] = await activities(engine, t["id"])
+    assert (act["technician_id"], act["result"]) == (world.analyst.user.id, "completed")
+    assert act["arrival_source"] == "central"
+    assert await entries(engine) == []
+    activated_at = datetime.now(UTC)
+    await sql(
+        engine,
+        "UPDATE system_settings SET value = jsonb_set(value, '{activated_at}',"
+        " to_jsonb(CAST(:at AS text))) WHERE key = 'level.rules'",
+        at=activated_at.isoformat(),
+    )
+    assert act["finished_at"] < activated_at
+
+    t = await assign(client, sup.headers, t, beta.user.id)
+    [act] = await activities(engine, t["id"])
+    assert act["technician_id"] == beta.user.id
+    rows = await entries(engine, beta.user.id)
+    assert brief(rows) == [("opening", 200, 200, 0), ("completion", 7, 207, 0)]
+    opening, gain = rows
+    assert opening["opening_count"] == 0
+    assert gain["occurrence"] == f"completion:{act['id']}:{beta.user.id}"
+    assert gain["reason"] == "Atendimento concluído: OS-000001 · atividade 1"
+    assert (gain["created_by_id"], gain["ticket_id"]) == (sup.user.id, uuid.UUID(t["id"]))
+    assert gain["activity_id"] == act["id"]
+    assert await entries(engine, world.analyst.user.id) == []
+
+
+@requires_db
+async def test_correction_through_the_office_to_another_technician(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
+    """Alfa → analista → Beta: o ganho de Alfa é estornado na ida para a gestão; Beta, sem ganho
+    que vale do antigo, ganha os pontos da regra da conclusão estornada, na geração 0 da ocorrência
+    dele (a abertura de quem chega depois antes)."""
+    alfa, beta = world.tech, world.tech_other
+    sup = world.supervisor.headers
+    await activate(engine)
+    await opened(engine, (alfa.user.id, 0))
+    t = await resolve(client, alfa, await in_progress(client, world, alfa))
+    t = await assign(client, sup, t, world.analyst.user.id)
+    t = await assign(client, sup, t, beta.user.id)
+    [act] = await activities(engine, t["id"])
+    assert act["technician_id"] == beta.user.id
+    assert brief(await entries(engine, alfa.user.id)) == [
+        ("opening", 200, 200, 0),
+        ("completion", 7, 207, 0),
+        ("reversal", -7, 200, 0),
+    ]
+    rows = await entries(engine, beta.user.id)
+    assert brief(rows) == [("opening", 200, 200, 0), ("completion", 7, 207, 0)]
+    assert rows[1]["occurrence"] == f"completion:{act['id']}:{beta.user.id}"
+    assert rows[1]["created_by_id"] == world.supervisor.user.id
+    assert await entries(engine, world.analyst.user.id) == []
+
+
+@requires_db
+async def test_corrections_of_the_activities_received_at_the_activation(
+    client: AsyncClient, world: World, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Com a ativação de verdade: as concluídas antes dela (pela central, que fica a revisar, e por
+    Tecnico Alfa, que conta) estão no registro e, corrigidas depois, passando pela gestão ou por
+    ninguém e de volta, não lançam nada com aquele activity_id (corrigir a abertura é da Etapa 5).
+    A concluída depois da ativação, no mesmo caminho, volta para Alfa na geração seguinte."""
+    monkeypatch.setattr(settings, "LEVEL_ACTIVATION_ENABLED", True)
+    alfa = world.tech
+    sup = world.supervisor.headers
+    analyst = world.analyst.user.id
+    beta = await make_technician(engine, "Tecnico Beta", active=False)
+    rules = await _put(client, sup, await _get(client, sup), **RULE_VALUES)
+    await _approve(client, sup, rules, *level_rules.RULE_KEYS)
+    by_office = await office_concludes(client, world)
+    by_alfa = await resolve(client, alfa, await in_progress(client, world, alfa))
+    seen = (await client.get(f"{API}/level-opening", headers=sup)).json()
+    r = await client.post(
+        f"{API}/level-opening/activate", json={"fingerprint": seen["fingerprint"]}, headers=sup
+    )
+    assert r.status_code == 200, r.text
+    assert brief(await entries(engine, alfa.user.id)) == [("opening", 200, 200, 0)]
+    assert brief(await entries(engine, beta.user.id)) == [("opening", 200, 200, 0)]
+
+    for who in (beta.user.id, analyst, beta.user.id):
+        by_office = await assign(client, sup, by_office, who)
+    for who in (analyst, alfa.user.id, None, alfa.user.id):
+        by_alfa = await assign(client, sup, by_alfa, who)
+    async with engine.connect() as conn:
+        frozen = set(await conn.scalars(text("SELECT activity_id FROM level_opening_records")))
+    for t, who in ((by_office, beta.user.id), (by_alfa, alfa.user.id)):
+        [act] = await activities(engine, t["id"])
+        assert act["id"] in frozen and act["technician_id"] == who
+        assert [e for e in await entries(engine) if e["activity_id"] == act["id"]] == []
+    assert brief(await entries(engine, alfa.user.id)) == [("opening", 200, 200, 0)]
+    assert brief(await entries(engine, beta.user.id)) == [("opening", 200, 200, 0)]
+
+    after = await resolve(client, alfa, await in_progress(client, world, alfa))
+    after = await assign(client, sup, after, analyst)
+    after = await assign(client, sup, after, alfa.user.id)
+    [act] = await activities(engine, after["id"])
+    assert act["id"] not in frozen
+    rows = await entries(engine, alfa.user.id)
+    assert brief(rows) == [
+        ("opening", 200, 200, 0),
+        ("completion", 7, 207, 0),
+        ("reversal", -7, 200, 0),
+        ("completion", 7, 207, 1),
+    ]
+    assert {row["activity_id"] for row in rows[1:]} == {act["id"]}
 
 
 # ------------------------------------------------------------------ abertura de quem chega depois
@@ -687,8 +894,13 @@ async def test_sync_batch_while_the_central_concludes(
     client: AsyncClient, world: World, engine: AsyncEngine
 ) -> None:
     """Lote do app [concluir OS-000001, concluir OS-000002] com a central concluindo a OS-000002 ao
-    mesmo tempo: o lote espera a linha da OS (pg_locks), nada de impasse, e um ganho só para cada
-    conclusão (a 2ª do lote é a "já aplicada")."""
+    mesmo tempo, na ordem que cruza as travas: a central pega a linha da OS-000002 (o `prepare` da
+    conclusão) antes do lote; o lote espera essa linha (pg_locks) sem nenhuma trava do livro,
+    porque o push trava as linhas do lote todo antes da 1ª operação; só então a central conclui (o
+    ganho pega a trava do técnico) e faz commit. Nada de impasse: a central não dá erro, o lote
+    volta "applied" nas duas (a 2ª é a "já aplicada") e um ganho só para cada conclusão. Sem a
+    trava das linhas no push, o lote concluiria a OS-000001 (trava do técnico) e esperaria a linha
+    da OS-000002, e a central esperaria a trava do técnico: impasse (40P01)."""
     alfa = world.tech
     await activate(engine)
     await opened(engine, (alfa.user.id, 0))
@@ -698,10 +910,7 @@ async def test_sync_batch_while_the_central_concludes(
         ticket = await tickets_svc.get_ticket(db, uuid.UUID(two["id"]))
         actor = await db.get(User, world.supervisor.user.id)
         assert actor is not None
-        body = TicketTransition(
-            to_status="resolved", expected_version=ticket.version, resolution_notes=NOTES
-        )
-        await tickets_svc.transition_ticket(db, ticket, body, actor)
+        await ticket_activities.prepare(db, ticket, datetime.now(UTC))
         batch = [
             op(t["id"], "transition", {"to_status": "resolved", "resolution_notes": NOTES})
             for t in (one, two)
@@ -709,7 +918,15 @@ async def test_sync_batch_while_the_central_concludes(
         task = asyncio.create_task(push(client, alfa.headers, *batch))
         await asyncio.wait_for(waiting(engine), 10)
         assert not task.done()
-        await db.commit()
+        body = TicketTransition(
+            to_status="resolved", expected_version=ticket.version, resolution_notes=NOTES
+        )
+
+        async def conclude() -> None:
+            await tickets_svc.transition_ticket(db, ticket, body, actor)
+            await db.commit()
+
+        await asyncio.wait_for(conclude(), 10)
     res = await asyncio.wait_for(task, 10)
     assert [r["status"] for r in res["results"]] == ["applied", "applied"], res
     rows = await entries(engine, alfa.user.id)

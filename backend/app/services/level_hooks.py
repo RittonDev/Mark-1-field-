@@ -156,7 +156,7 @@ async def _points_without_the_old_gain(
         undone = set(await db.scalars(select(E.reverses_id).where(E.reverses_id.in_(ids))))
         if any(gain_id not in undone for gain_id in ids):
             log.warning(
-                "Elo: a atividade %s ainda tem uma conclusão que vale no livro; a correção não lança",
+                "Elo: a atividade %s tem uma conclusão que vale no livro; a correção não lança",
                 activity.id,
             )
             return None

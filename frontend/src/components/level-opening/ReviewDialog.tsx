@@ -11,7 +11,9 @@ import { OPERATIONAL_STATUS } from "@/lib/constants";
 import {
   type CountField,
   countText,
+  HISTORY_NOT_READY,
   reasonProblem,
+  reloadsOpening,
   REVIEW_REASON,
   reviewDialogTitle,
   seenOf,
@@ -42,7 +44,8 @@ export function useReviewMutation() {
  * "Contar" ou "Não contar" as marcadas, com o motivo (10 a 500 caracteres) e, no "Contar", o técnico quando há campo:
  * "Técnico que fez o atendimento" (qualquer técnico) ou "Contar para" (os outros cadastros com o mesmo nome). O pedido leva
  * a revisão que a tela mostrou de cada uma (`seen`). Técnico que já tem atendimento contado na OS: o aviso aparece aqui e
- * "Contar mesmo assim" confirma. Outra pessoa revisou antes: o toast e a lista relida.
+ * "Contar mesmo assim" confirma. Outra pessoa revisou antes, o elo ativado ou OS novas por montar: o toast, a página
+ * relida e o diálogo fechado.
  */
 export function ReviewDialog({
   decision,
@@ -112,10 +115,11 @@ export function ReviewDialog({
           setDuplicate(errorMessage(error));
           return;
         }
-        if (code === "LEVEL_OPENING_REVIEW_CHANGED" || code === "LEVEL_OPENING_CLOSED") {
-          // Outra pessoa revisou (ou ativou) nesse meio-tempo: a lista relida mostra o que vale agora.
+        if (reloadsOpening(code)) {
+          // Outra pessoa revisou (ou ativou) nesse meio-tempo: a página e a lista relidas mostram o que vale agora. OS
+          // novas por montar: só a página (a lista daria o mesmo 422), que volta a "Preparando".
           toast({ title: errorMessage(error), tone: "error" });
-          void queryClient.invalidateQueries({ queryKey: LEVEL_OPENING_KEY });
+          void queryClient.invalidateQueries({ queryKey: LEVEL_OPENING_KEY, exact: code === HISTORY_NOT_READY });
           onClose();
         }
       },

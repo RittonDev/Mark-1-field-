@@ -15,8 +15,11 @@ Quem monta: o `prepare` de cada escrita na OS e o GET das atividades
 os eventos, os apontamentos, os auxiliares e os nomes de todas as OS dele de uma vez (nenhuma
 consulta por evento).
 
-**A montagem** (`assemble`, pura: a OS de antes da operação e os eventos de `created_at < now`).
-- Field Control (os eventos com `data.source = "fieldcontrol"`, um conjunto fechado):
+**A montagem** (`assemble`, pura: a OS de antes da operação, os eventos nativos de `created_at <
+now` e todos os do Field Control, que guardam a hora do Field Control: um deles com hora no futuro
+não pode sumir da montagem; o mesmo com os apontamentos do Field Control).
+- Field Control (os eventos com `data.source = "fieldcontrol"`, um conjunto fechado, com as
+  correções de horário desfeitas, como nas nativas abaixo):
   1. âncoras = os `assigned` (a task em `data.task`; o técnico em `data.technician_id`, ou só o
      nome em `to_value`), em ordem de hora e de task; desfechos: a concluída (para resolved, o
      autor é o técnico), a improdutiva (`unproductive_visit`) e a cancelada (para cancelled, com
@@ -26,13 +29,15 @@ consulta por evento).
      técnico na hora do início, que fica reservado (sem ele, sem chegada); sem apontamento, o
      livre mais recente até o fim;
   3. a da improdutiva: o `in_progress` livre mais recente do autor até o fim, fora os reservados;
-  4. a cancelada na hora de uma única âncora (sem completedAt, a hora é a da criação da task)
-     fica com ela antes; concluídas e improdutivas, em ordem de hora, ficam com a âncora livre
-     mais antiga até a hora delas do mesmo técnico; depois, as que sobraram, com a só com nome
-     igual ao do autor (a normalização da migração e4b6d8f0a2c3) ou, sem autor, a só com nome (a
-     atividade guarda o nome); por último as outras canceladas: a âncora de hora igual, senão a
-     mais antiga até a hora delas (na OS aberta, fora a mais recente do responsável: é a da task
-     efetiva);
+  4. as separadas: a âncora que é a única com a hora de uma cancelada fica separada (sem
+     completedAt, a cancelada fica na hora da criação da task, que é a da âncora dela), sem ser
+     reservada. Concluídas e improdutivas, em ordem de hora, sem as separadas: a âncora livre
+     mais antiga até a hora delas do mesmo técnico; depois, as que sobraram, a só com nome igual
+     ao do autor (a normalização da migração e4b6d8f0a2c3) ou, sem autor, a só com nome (a
+     atividade guarda o nome); uma 3ª passada, com as mesmas regras e só sobre as separadas, para
+     as que ainda ficaram sem âncora (a da outra task criada no instante da cancelada). Por último
+     as canceladas: a âncora livre de hora igual (a separada que sobrou), senão a mais antiga até
+     a hora delas (na OS aberta, fora a mais recente do responsável: é a da task efetiva);
   5. âncoras sem desfecho, pelo estado do Field Control (a situação e o responsável de antes do
      1º evento nativo): `unfinished` (o fim é o 1º desfecho ou âncora seguinte, senão o último
      evento do Field Control) ou, na OS aberta com responsável T, a aberta (a âncora sem desfecho
@@ -43,10 +48,15 @@ consulta por evento).
      (abertura, fim, task, técnico).
 - Nativas (e os eventos nativos de uma OS do Field Control, partindo do que ele montou): a mesma
   máquina dos ganchos (services/ticket_activities.py), evento a evento, sem despachar os efeitos.
-  As correções de horário são desfeitas antes de ordenar (o evento movido volta ao valor
-  antigo); no mesmo instante, created < assigned < helpers_changed < updated <
-  unproductive_visit < status_changed < times_corrected (dois `status_changed`: primeiro o que
-  sai da situação corrente). Estado inicial: a situação do `created`, sem responsável; a agenda
+  As correções de horário são desfeitas antes de tudo, em todos os eventos da OS (também nos do
+  Field Control: o "Corrigir horários" move a saída, o 1º para in_progress e o último para
+  resolved de qualquer origem): do `times_corrected` mais novo ao mais antigo, o evento movido
+  volta ao valor antigo, menos quando outro do mesmo destino já está na hora antiga (OS do Field
+  Control com várias visitas: o antigo gravado é o início de outra task; a 1ª visita fica sem a
+  chegada); o próprio `times_corrected` aplica a R6 na hora dele. No mesmo instante, created <
+  assigned < helpers_changed < updated < unproductive_visit < status_changed < times_corrected
+  (dois `status_changed`: primeiro o que sai da situação corrente). Estado inicial: a situação
+  do `created`, sem responsável; a agenda
   inicial é o valor antigo do 1º evento que o guarda (o `updated`, ou o `previous_schedule` da
   improdutiva, que só tem o início), nula se antes houve mudança sem o antigo (para scheduled,
   "Desmarcar") e a de agora sem evento de agenda; os auxiliares iniciais são os de agora com os
@@ -349,6 +359,8 @@ class _Anchor:
     technician_id: uuid.UUID | None
     name: str | None
     taken: bool = False
+    # Separada (passo 4): a única âncora com a hora de uma cancelada.
+    held: bool = False
 
     @property
     def at(self) -> datetime:
@@ -427,6 +439,41 @@ def _claim(
             anchor.taken = True
             return anchor
     return None
+
+
+def _match(
+    outcomes: Sequence[_Outcome],
+    anchors: Sequence[_Anchor],
+    users: Mapping[uuid.UUID, Person],
+    *,
+    held: bool,
+) -> None:
+    """Passo 4: as concluídas e improdutivas ainda sem âncora (em ordem de hora) ficam com a âncora
+    livre mais antiga até a hora delas, só entre as separadas (`held`) ou só entre as outras: 1º a
+    do técnico (o autor); depois, as que sobraram, a só com nome igual ao do autor ou, sem autor, a
+    sem técnico (a atividade guarda o nome)."""
+    for out in outcomes:
+        if out.anchor is None and out.author is not None:
+            out.anchor = _claim(
+                anchors,
+                lambda a, author=out.author: a.held == held and a.technician_id == author,
+                until=out.at,
+            )
+    for out in outcomes:
+        if out.anchor is not None:
+            continue
+        if out.author is None:
+            out.anchor = _claim(
+                anchors, lambda a: a.held == held and a.technician_id is None, until=out.at
+            )
+        elif (person := users.get(out.author)) is not None:
+            out.anchor = _claim(
+                anchors,
+                lambda a, name=person.name: (
+                    a.held == held and a.technician_id is None and same_name(a.name, name)
+                ),
+                until=out.at,
+            )
 
 
 def _of(anchor: _Anchor, technician_id: uuid.UUID, name: str | None) -> bool:
@@ -556,41 +603,27 @@ def assemble_fieldcontrol(
         out.arrival = _take(
             arrivals, lambda actor, author=out.author: actor == author, end=out.at, latest=True
         )
-    # 4. as âncoras: a cancelada sem completedAt (o importador grava a hora da criação da task)
-    # fica antes com a única âncora da mesma hora (senão a concluída posterior do mesmo técnico
-    # levaria a dela); concluídas e improdutivas pelo técnico, depois pelo nome; as outras
-    # canceladas por último.
-    for out in sorted(dropped, key=lambda o: _by_time(o.event)):
-        same = [a for a in anchors if not a.taken and a.at == out.at]
+    # 4. as âncoras. Separada: a única âncora com a hora de uma cancelada (sem completedAt, a
+    # cancelada fica na hora da criação da task, que é a da âncora dela). Nada é reservado: a
+    # separada só vai para uma concluída ou improdutiva sem outra âncora (a task criada no instante
+    # do cancelamento, ou a cancelada sem âncora própria) e, senão, fica com a cancelada.
+    for out in dropped:
+        same = [anchor for anchor in anchors if anchor.at == out.at]
         if len(same) == 1:
-            same[0].taken = True
-            out.anchor = same[0]
+            same[0].held = True
     primary = sorted(
         [*done, *lost],
         key=lambda o: (o.at, o.arrival is None, o.arrival or o.at, str(o.event.id)),
     )
-    for out in primary:
-        if out.author is not None:
-            out.anchor = _claim(
-                anchors, lambda a, author=out.author: a.technician_id == author, until=out.at
-            )
-    for out in primary:
-        if out.anchor is not None:
-            continue
-        if out.author is None:
-            out.anchor = _claim(anchors, lambda a: a.technician_id is None, until=out.at)
-        elif (person := users.get(out.author)) is not None:
-            out.anchor = _claim(
-                anchors,
-                lambda a, name=person.name: a.technician_id is None and same_name(a.name, name),
-                until=out.at,
-            )
+    # 1ª e 2ª passadas sem as separadas; a 3ª, só sobre elas, para as que ficaram sem âncora.
+    _match(primary, anchors, users, held=False)
+    _match(primary, anchors, users, held=True)
+    # As canceladas por último: a âncora livre de hora igual (a separada que sobrou), senão a mais
+    # antiga até a hora delas.
     responsible = assignee_id if status in ticket_activities.OPEN_STATES else None
     person = users.get(responsible) if responsible is not None else None
     responsible_name = person.name if person is not None else None
     for out in sorted(dropped, key=lambda o: _by_time(o.event)):
-        if out.anchor is not None:
-            continue
         anchor = _claim(anchors, lambda a, at=out.at: a.at == at)
         if anchor is None:
             kept = None
@@ -712,9 +745,12 @@ def reads(event: Event) -> bool:
 
 
 def undo_corrections(events: Sequence[Event]) -> dict[uuid.UUID, datetime]:
-    """A hora de cada evento para ordenar: o que "Corrigir horários" moveu volta ao valor antigo
-    (do `times_corrected` mais novo ao mais antigo): a saída, o 1º `→ in_progress` e o último
-    `→ resolved` com a hora nova."""
+    """A hora de cada evento com as correções desfeitas, em todos os eventos da OS (o "Corrigir
+    horários" move eventos de qualquer origem, também os do Field Control): do `times_corrected`
+    mais novo ao mais antigo, o que ele moveu volta ao valor antigo (a saída, o 1º `→ in_progress`
+    e o último `→ resolved` com a hora nova), menos quando outro com o mesmo destino já está na
+    hora antiga (OS do Field Control com várias visitas: o antigo gravado é o início de outra
+    task; a 1ª visita fica sem a chegada)."""
     at = {event.id: event.at for event in events}
     moved = sorted((e for e in events if e.kind == K.STATUS_CHANGED), key=_by_time)
     fixes = sorted((e for e in events if e.kind == K.TIMES_CORRECTED), key=_by_time, reverse=True)
@@ -726,14 +762,22 @@ def undo_corrections(events: Sequence[Event]) -> dict[uuid.UUID, datetime]:
                 continue
             old, new = pair
             found = [e for e in moved if e.to_value == target.value and at[e.id] == new]
-            if found:
-                at[(found[-1] if last else found[0]).id] = old
+            if not found:
+                continue
+            event = found[-1] if last else found[0]
+            if any(
+                other is not event and other.to_value == target.value and at[other.id] == old
+                for other in moved
+            ):
+                continue
+            at[event.id] = old
     return at
 
 
-def ordered(events: Sequence[Event]) -> list[tuple[datetime, Event]]:
-    """Os eventos nativos em ordem: a hora (com as correções desfeitas), o tipo e o id."""
-    at = undo_corrections(events)
+def ordered(
+    events: Sequence[Event], at: Mapping[uuid.UUID, datetime]
+) -> list[tuple[datetime, Event]]:
+    """Os eventos nativos em ordem: a hora (`at`, com as correções desfeitas), o tipo e o id."""
     return sorted(
         ((at[event.id], event) for event in events),
         key=lambda pair: (pair[0], RANK.get(pair[1].kind, len(RANK)), str(pair[1].id)),
@@ -1062,9 +1106,17 @@ def _finish(rows: list[Row], source: Source, last: datetime) -> None:
 def assemble(source: Source) -> list[Row]:
     """As atividades da OS pelo histórico (pura; o docstring do módulo tem as regras)."""
     ticket, users = source.ticket, source.users
-    fc = [event for event in source.events if event.fieldcontrol]
+    imported = [event for event in source.events if event.fieldcontrol]
     native = [event for event in source.events if not event.fieldcontrol and reads(event)]
-    order = ordered(native)
+    # As correções de horário desfeitas em todos os eventos: o Field Control monta com as horas de
+    # antes delas (a mesma hora no último evento e no fim das `unfinished`), e o `times_corrected`
+    # nativo aplica a R6 na hora dele, como o gancho faria.
+    at = undo_corrections([*imported, *native])
+    fc = [
+        event if at[event.id] == event.at else dataclasses.replace(event, at=at[event.id])
+        for event in imported
+    ]
+    order = ordered(native, at)
     created = next((event for _, event in order if event.kind == K.CREATED), None)
     if fc or created is None:
         status, assignee_id = state_before(ticket, order, users)
@@ -1081,7 +1133,7 @@ def assemble(source: Source) -> list[Row]:
             users=users,
         )
     replay_native(rows, source, order, status=status, assignee_id=assignee_id)
-    moments = [event.at for event in fc] + [at for at, _ in order]
+    moments = [event.at for event in fc] + [moment for moment, _ in order]
     _finish(rows, source, max(moments, default=ticket.created_at))
     return rows
 
@@ -1124,9 +1176,10 @@ def _referenced(event: Event) -> Iterable[uuid.UUID | None]:
 async def _load(
     db: AsyncSession, states: Sequence[TicketState], now: datetime
 ) -> dict[uuid.UUID, Source]:
-    """O que a montagem lê de várias OS, numa consulta por tabela: os eventos de `created_at <
-    now` que a máquina usa, os apontamentos do Field Control (sem `worklog_added` e criados no
-    fim), os auxiliares, os nomes e papéis das pessoas e os motivos de improdutiva que existem."""
+    """O que a montagem lê de várias OS, numa consulta por tabela: os eventos que a máquina usa
+    (os nativos de `created_at < now` e todos os do Field Control), os apontamentos do Field
+    Control (sem `worklog_added` e criados no fim; todos, como os eventos dele), os auxiliares, os
+    nomes e papéis das pessoas e os motivos de improdutiva que existem."""
     sources = {state.id: Source(ticket=state) for state in states}
     ids = list(sources)
     if not ids:
@@ -1146,7 +1199,9 @@ async def _load(
         )
         .where(
             EVENTS.c.ticket_id.in_(ids),
-            EVENTS.c.created_at < now,
+            # O corte de hora só nos nativos: os do Field Control guardam a hora do Field Control
+            # (um com hora no futuro sumiria da montagem para sempre).
+            or_(EVENTS.c.created_at < now, EVENTS.c.data["source"].astext == FIELDCONTROL),
             EVENTS.c.event_type.in_(sorted(MACHINE_KINDS)),
             or_(
                 EVENTS.c.event_type != K.UPDATED,
@@ -1189,7 +1244,6 @@ async def _load(
                 WORKLOGS.c.ticket_id.in_(legacy),
                 WORKLOGS.c.ended_at.is_not(None),
                 WORKLOGS.c.created_at == WORKLOGS.c.ended_at,
-                WORKLOGS.c.created_at < now,
                 ~native_log,
             )
         )
@@ -1238,9 +1292,10 @@ async def _load(
 
 
 async def build_activities(db: AsyncSession, ticket: Ticket, now: datetime) -> None:
-    """Monta e grava as atividades da OS pelo histórico (eventos de `created_at < now`; "a OS" é a
-    de antes da operação): o Field Control, as nativas e as mistas (contrato da Etapa 2, §2.4). No
-    bloco, os dados vêm do que ele já carregou; sozinha, carrega os desta OS."""
+    """Monta e grava as atividades da OS pelo histórico (os eventos nativos de `created_at < now` e
+    todos os do Field Control; "a OS" é a de antes da operação): o Field Control, as nativas e as
+    mistas (contrato da Etapa 2, §2.4). No bloco, os dados vêm do que ele já carregou; sozinha,
+    carrega os desta OS."""
     block = db.info.get(BLOCK_KEY)
     source = None
     if isinstance(block, _Block) and block.now == now:

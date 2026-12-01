@@ -230,12 +230,32 @@ ORDERS = [
     ),
     _fc(123, _task("t123", "done", 1, "09:00", started="10:00", completed="11:00")),
     _fc(124, _task("t124", "done", 1, "09:00", started="10:00", completed="11:00")),
+    # A cancelada no instante da criação de outra task (a âncora separada vai para a concluída
+    # dela): a task sem colaborador (sem âncora própria) cancelada sem completedAt, criada junto
+    # com a de Alfa; a de Alfa cancelada às 10:00 e a de Beta criada às 10:00 em ponto.
+    _fc(
+        125,
+        _task("t125x", "canceled", None, "09:00"),
+        _task("t125b", "done", 1, "09:00", started="10:00", completed="11:00"),
+    ),
+    _fc(
+        126,
+        _task("t126a", "canceled", 1, "09:00", completed="10:00"),
+        _task("t126b", "done", 3, "10:00", started="10:30", completed="11:00"),
+    ),
     _fc(
         127,
         _task("t127a", "pending", 3, "08:30"),
         _task("t127b", "reported", 1, "09:00", started="10:00", completed="10:30"),
     ),
     _fc(128, _task("t128", "pending", 9, "09:00")),
+    # A 125 depois de uma concluída de Alfa: a 1ª task dele já foi da concluída anterior.
+    _fc(
+        129,
+        _task("t129a", "done", 1, "08:00", started="08:30", completed="09:00"),
+        _task("t129x", "canceled", None, "09:30"),
+        _task("t129b", "done", 1, "09:30", started="10:00", completed="11:00"),
+    ),
 ]
 # Tasks sobrepostas do mesmo técnico: a âncora (external_ref) é ambígua; compara o conjunto.
 AMBIGUOUS = {115, 116, 119}
@@ -306,12 +326,25 @@ def _expected(u: dict[str, uuid.UUID]) -> dict[int, list[tuple[Any, ...]]]:
             (None, F, None, _at("11:00"), "t124", _at("09:00"), "Outro Nome"),
             (a, C, _at("10:00"), _at("11:00"), None, _at("10:00"), None),
         ],
+        125: [
+            (None, X, None, _at("09:00"), None, _at("09:00"), None),
+            (a, C, _at("10:00"), _at("11:00"), "t125b", _at("09:00"), None),
+        ],
+        126: [
+            (a, X, None, _at("10:00"), "t126a", _at("09:00"), None),
+            (b, C, _at("10:30"), _at("11:00"), "t126b", _at("10:00"), None),
+        ],
         127: [
             (b, F, None, _at("09:00"), "t127a", _at("08:30"), None),
             (a, U, _at("10:00"), _at("10:30"), "t127b", _at("09:00"), None),
             (a, OP, None, None, None, _at("10:30"), None),
         ],
         128: [(None, F, None, _at("09:00"), "t128", _at("09:00"), "Técnico 9")],
+        129: [
+            (a, C, _at("08:30"), _at("09:00"), "t129a", _at("08:00"), None),
+            (None, X, None, _at("09:30"), None, _at("09:30"), None),
+            (a, C, _at("10:00"), _at("11:00"), "t129b", _at("09:30"), None),
+        ],
     }
 
 
@@ -885,12 +918,30 @@ async def test_every_write_path_equals_batch_then_operation(
         await opened_hours_ago(engine, t["id"], 1)
         t = await transition(client, an, t, "en_route")
     tid = await _remark(engine, t["id"])
+    # As horas da operação, calculadas uma vez só, aqui fora: `_same_as_batch` roda a operação
+    # duas vezes (o lote seguido dela e ela sozinha), e uma hora tirada do relógio lá dentro muda
+    # de uma vez para a outra quando as duas caem em segundos diferentes.
+    scheduled = _later(days=3)
+    closing = utcnow() + timedelta(days=settings.AUTO_CLOSE_RESOLVED_DAYS + 1)
+    sync_op = SyncOperationIn.model_validate(
+        {
+            "client_op_id": uuid.uuid4().hex,
+            "type": "transition",
+            "ticket_id": str(tid),
+            "payload": {"to_status": "en_route"},
+            "client_timestamp": _later(minutes=-10),
+        }
+    )
+    async with engine.connect() as conn:
+        arrived = await conn.scalar(
+            text("SELECT arrived_at FROM tickets WHERE id = :t"), {"t": tid}
+        )
 
     async def operation(db: AsyncSession) -> None:
         ticket = await tickets_svc.get_ticket(db, tid)
         version = ticket.version
         if path == "patch":
-            body = TicketUpdate(scheduled_start=_later(days=3), expected_version=version)
+            body = TicketUpdate(scheduled_start=scheduled, expected_version=version)
             await tickets_svc.update_ticket(db, ticket, body, await _user(db, analyst_id))
         elif path == "assign":
             await tickets_svc.assign_ticket(
@@ -911,9 +962,9 @@ async def test_every_write_path_equals_batch_then_operation(
             body = TicketUnproductive(reason_id=extra["reason"], expected_version=version)
             await tickets_svc.register_unproductive(db, ticket, body, await _user(db, alfa))
         elif path == "times":
-            assert ticket.arrived_at is not None
+            assert arrived is not None
             body = TicketTimesIn(
-                arrived_at=ticket.arrived_at - timedelta(minutes=5),
+                arrived_at=arrived - timedelta(minutes=5),
                 reason="Técnico esqueceu",
                 expected_version=version,
             )
@@ -926,19 +977,9 @@ async def test_every_write_path_equals_batch_then_operation(
         elif path == "portal":
             await portal_svc.cancel_request(db, await _user(db, requester_id), ticket, "Resolvido")
         elif path == "auto_close":
-            later = utcnow() + timedelta(days=settings.AUTO_CLOSE_RESOLVED_DAYS + 1)
-            assert await tickets_svc.auto_close_resolved(db, later) == 1
+            assert await tickets_svc.auto_close_resolved(db, closing) == 1
         elif path in ("sync", "sync_applied"):
-            payload = SyncOperationIn.model_validate(
-                {
-                    "client_op_id": uuid.uuid4().hex,
-                    "type": "transition",
-                    "ticket_id": str(tid),
-                    "payload": {"to_status": "en_route"},
-                    "client_timestamp": _later(minutes=-10),
-                }
-            )
-            await sync_svc._apply(db, ticket, payload, await _user(db, alfa))
+            await sync_svc._apply(db, ticket, sync_op, await _user(db, alfa))
         else:
             await ticket_activities.build_pending(db, ticket)
 

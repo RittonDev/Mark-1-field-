@@ -2,7 +2,11 @@
 
 Lê quem tem Configurações (padrão: administrador e supervisor; o analista só com o perfil); grava e
 aprova o administrador ou o supervisor com Configurações em Editar. Técnico e cliente: 403 (nunca
-recebem pontos). Nesta etapa o livro de pontos não tem rota: o elo de 12 meses continua valendo.
+recebem pontos). O livro de pontos (services/level_ledger.py) abre pela rota da ativação
+(`POST /level-opening/activate`, api/routes/level_opening.py), e até ela o elo de 12 meses continua
+valendo. Com o elo ativo, aprovar as faixas de pontos aqui recategoriza no livro quem mudou de
+faixa, e o saldo aparece no detalhe do técnico (`GET /technicians/{id}/level`); o extrato, o ajuste
+e o estorno na tela são da Etapa 5.
 """
 
 from typing import Annotated
@@ -61,7 +65,11 @@ async def approve_level_rules(
     {rótulo}" e 409 LEVEL_RULES_CHANGED; a já aprovada fica como está. Quem confirma só é aprovado
     com os perfis e pessoas que a tela mostrou (409 se mudaram; `confirmers` com os ids do GET); os
     perfis padrão que faltarem são criados antes. O saldo mínimo com o elo ativo ou com pontos no
-    livro: 422 LEVEL_MIN_BALANCE_LOCKED."""
+    livro: 422 LEVEL_MIN_BALANCE_LOCKED. Com o elo ativo, a aprovação que deixaria o Bônus de
+    abertura fora do que vale (as Faixas de pontos sem o bônus, ou o bônus sem as faixas): 422
+    LEVEL_RULES_TOGETHER, e nada é gravado; o bônus mudado com as faixas já aprovadas se aprova
+    sozinho. As Faixas de pontos aprovadas com o elo ativo recategorizam, na mesma transação, cada
+    técnico com saldo que mudou de faixa (0 pontos no livro, com quem aprovou)."""
     await access.ensure_system_profiles(db)
     out = await svc.approve(db, body, user)
     await db.commit()

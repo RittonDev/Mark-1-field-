@@ -418,13 +418,19 @@ export function seenOf(records: readonly Pick<LevelOpeningRecord, "activity_id" 
   return Object.fromEntries(records.map((r) => [r.activity_id, r.review?.at ?? null]));
 }
 
+/**
+ * 422 dos registros e das revisões com OS por montar (uma marca nova depois que a simulação apareceu, como a da
+ * reimportação do Field Control): relê só a página (exata), que volta a "Preparando"; a lista daria o mesmo 422.
+ */
+export const HISTORY_NOT_READY = "LEVEL_HISTORY_NOT_READY";
+
 /** Os erros em que o que a tela mostra ficou velho: OS novas por montar, o elo ativado ou outra pessoa revisou. */
-const RELOADS_OPENING: ReadonlySet<string> = new Set(["LEVEL_HISTORY_NOT_READY", "LEVEL_OPENING_CLOSED", "LEVEL_OPENING_REVIEW_CHANGED"]);
+const RELOADS_OPENING: ReadonlySet<string> = new Set([HISTORY_NOT_READY, "LEVEL_OPENING_CLOSED", "LEVEL_OPENING_REVIEW_CHANGED"]);
 
 /**
  * O erro de uma revisão (o diálogo e o "Voltar ao padrão") que relê a página: o toast com a mensagem, a página relida e o
- * diálogo fechado. 422 `LEVEL_HISTORY_NOT_READY` (marca nova depois que a simulação apareceu: a página volta a
- * "Preparando"), 422 `LEVEL_OPENING_CLOSED` (ativado em outra tela) e 409 `LEVEL_OPENING_REVIEW_CHANGED`.
+ * diálogo fechado. 422 `LEVEL_HISTORY_NOT_READY` (a página volta a "Preparando"), 422 `LEVEL_OPENING_CLOSED` (ativado em
+ * outra tela) e 409 `LEVEL_OPENING_REVIEW_CHANGED` (outra pessoa revisou: a lista relida mostra o que vale).
  */
 export function reloadsOpening(code: string | null | undefined): boolean {
   return code ? RELOADS_OPENING.has(code) : false;
