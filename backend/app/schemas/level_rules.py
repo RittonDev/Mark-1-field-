@@ -39,8 +39,24 @@ LevelMinBalance = Literal["negative", "zero"]
 LevelArrivalTime = Literal["server", "device"]
 LevelRuleAction = Literal["seed", "save", "approve"]
 
-# O nome de cada regra, na ordem da tela (= LEVEL_RULE_LABEL e LEVEL_RULE_ORDER em
-# lib/constants.ts; a sonda frontend/tests/level-rules.test.mjs lê este bloco).
+# As regras na ordem da tela e o nome de cada uma (= LEVEL_RULE_ORDER e LEVEL_RULE_LABEL em
+# lib/constants.ts). A sonda frontend/tests/level-rules.test.mjs lê os dois blocos como estão
+# escritos: ficam literais.
+RULE_KEYS: tuple[str, ...] = (
+    "count_bands",
+    "points_bands",
+    "opening_bonus",
+    "completion_gain",
+    "on_time_gain",
+    "late",
+    "abandonment_loss",
+    "rework_loss",
+    "min_balance",
+    "arrival_tolerance",
+    "arrival_time",
+    "confirmers",
+    "app_reasons",
+)
 RULE_LABELS: dict[str, str] = {
     "count_bands": "Abertura por atendimentos",
     "points_bands": "Faixas de pontos",
@@ -56,7 +72,6 @@ RULE_LABELS: dict[str, str] = {
     "confirmers": "Quem confirma abandono e retorno",
     "app_reasons": "Motivos no app",
 }
-RULE_KEYS: tuple[str, ...] = tuple(RULE_LABELS)
 
 
 # ------------------------------------------------------------------ entrada (PUT e aprovar)
