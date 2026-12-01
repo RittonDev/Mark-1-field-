@@ -3769,7 +3769,7 @@ T em t: `seq` = máximo + 1, nativa, os auxiliares de agora sem T, aberta em t; 
 
 | # | quando | o que faz |
 |---|---|---|
-| R1 | o responsável muda (a pessoa; trocar só o grupo não conta), OS resolvida ou fechada | corrige a última concluída: o técnico novo, fora dos auxiliares, `corrected_from` = o técnico dela antes, `corrected_at/by`; efeito "corrigida". Sem concluída: nada |
+| R1 | o responsável muda (a pessoa; trocar só o grupo não conta), OS resolvida ou fechada | corrige a última concluída: o técnico novo (tirar o responsável deixa a concluída sem técnico), fora dos auxiliares; `corrected_from` = o técnico dela antes (ela sem técnico: fica o `corrected_from` que já tinha, e nulo quando ficaria igual ao novo: Alfa → ninguém → Beta fica "era Alfa"; Alfa → ninguém → Alfa, sem "era"); `corrected_at/by`; efeito "corrigida" com o técnico dela antes e o novo. Sem concluída: nada |
 | R1 | idem, OS cancelada | nada |
 | R1 | idem, OS em O | fecha a aberta como `reassigned`; com o novo, abre a dele |
 | R2 | → `en_route` | garante a aberta; 1ª saída: hora do servidor e a do aparelho |
@@ -3792,29 +3792,45 @@ internet", com a distância se faltava; o fim da última concluída). O horário
 **Montagem e ganchos.** `prepare` é o 1º passo de todo caminho que grava na OS (o PATCH, atribuir, assumir, mudar a
 situação, a improdutiva, corrigir horários, o acompanhamento, o aceite da oferta, o cancelamento pelo portal, cada OS do
 fechamento automático, o sync "já aplicada" e o GET das atividades): trava a linha da OS (`SELECT id ... FOR UPDATE`, sem
-reler a OS; a versão segue conferida) e, com a marca sem falha, monta pelo histórico com a OS de antes da operação e os
-eventos anteriores a ela. Os ganchos rodam nos pontos únicos de escrita (`_change_status`, agora assíncrono, `_assign`,
+reler a OS; a versão segue conferida) e, com a marca sem falha, monta pelo histórico com a OS de antes da operação, os
+eventos nativos anteriores a ela e todos os do Field Control (abaixo, em **Histórico**). Os ganchos rodam nos pontos únicos de escrita (`_change_status`, agora assíncrono, `_assign`,
 `_set_helpers`, a agenda do PATCH e da transição, a improdutiva, os horários corrigidos): OS ainda marcada (falha
 registrada) → não mexem; senão a máquina, as linhas e os efeitos para o livro de pontos (`level_hooks.on_completed` e
 `on_corrected`), cada um no seu SAVEPOINT (erro de regra do livro ou do banco desfaz só o efeito e vai para o log;
 impasse e falha de serialização sobem). No PATCH, a agenda entra depois do técnico e antes dos auxiliares: quem sai
 fica com a agenda dele, a atividade nova pega a já gravada e os auxiliares novos caem nela. O `push` do sync trava as
 linhas de todas as OS do lote, em ordem de id, antes das operações; o fechamento automático trava as OS em ordem de id e
-pula as travadas (a OS em edição fecha na rodada seguinte), conferindo a situação sob a trava.
+pula as travadas (a OS em edição fecha na rodada seguinte), conferindo a situação sob a trava. No `push`, o impasse (40P01)
+ou a falha de serialização (40001) de uma operação sobe (`db.errors.retryable`): o lote inteiro responde 503
+`{"detail": "Outra gravação ao mesmo tempo. Tente de novo"}` (o `CONCURRENT_WRITE` de `main.py`, sem `code`) sem gravar
+nada, nem as operações anteriores do lote, nem o registro delas, nem aviso em tempo real; o app mantém a fila e reenvia o
+lote (`SERVER_DOWN` em `mobile/src/lib/sync.ts`; as operações são idempotentes por `client_op_id`). Antes virava
+`rejected`, e o app descartava a ação. Os outros erros de uma operação continuam virando `rejected`.
 
 **Histórico.** A marca (`ticket_activity_backfill`) vem da migração (toda OS que existia) e do importador do Field
-Control (cada OS que ele insere, na mesma transação; a pulada por já existir não é marcada); a OS criada pela API nasce
-com atividades e nunca é marcada. Montar uma OS: num SAVEPOINT, reivindica a marca (`DELETE ... WHERE failed_at IS NULL
-RETURNING`: duas montagens da mesma OS nunca rodam juntas), lê os eventos, monta e grava. A que falha volta ao SAVEPOINT
-(a marca também), ganha `failed_at` e `error` e vai para o log: o lote pula, o `prepare` não tenta de novo, os ganchos
-não mexem nas atividades dela, a operação segue; `retry_failed` limpa as falhas. A montagem nunca lança pontos.
+Control (cada OS que ele insere, na mesma transação; a pulada por já existir não é marcada; o `--report` conta as
+marcadas em `counts.tickets.activities_marked`); a OS criada pela API nasce com atividades e nunca é marcada. Montar uma
+OS: num SAVEPOINT, reivindica a marca (`DELETE ... WHERE failed_at IS NULL RETURNING`: duas montagens da mesma OS nunca
+rodam juntas), lê os eventos nativos anteriores à operação (`created_at < now`) e todos os eventos e apontamentos do
+Field Control (guardam a hora do Field Control: um com hora no futuro não some da montagem), monta e grava. A que falha
+volta ao SAVEPOINT (a marca também), ganha `failed_at` e `error` e vai para o log: o lote pula, o `prepare` não tenta de
+novo, os ganchos não mexem nas atividades dela, a operação segue; `retry_failed` limpa as falhas. A montagem nunca lança
+pontos.
 - Field Control (eventos com `data.source = "fieldcontrol"`): cada `assigned` é uma âncora (o id da atividade em
-  `data.task`); as concluídas, as improdutivas e as canceladas casam com elas pelo técnico (ou pelo nome, com a
-  normalização da migração `e4b6d8f0a2c3`), a chegada da concluída pelo apontamento do Field Control; âncora sem desfecho
-  fica `unfinished` (o fim é o desfecho ou a âncora seguinte, senão o último evento do Field Control da OS) ou, na OS
-  aberta com o técnico dela, a aberta. Fonte da chegada `fieldcontrol`, sem agenda nem auxiliares.
-- Nativas e as OS do Field Control com eventos nativos: os eventos alimentam a mesma máquina, em ordem (as correções de
-  horário desfeitas antes de ordenar), partindo do que o Field Control montou.
+  `data.task`); as concluídas e as improdutivas, em ordem de hora, casam com elas pelo técnico (ou pelo nome, com a
+  normalização da migração `e4b6d8f0a2c3`), e a chegada da concluída vem do apontamento do Field Control. A âncora que é
+  a única com a hora de uma cancelada fica separada (a cancelada sem completedAt fica na hora da criação da task): a
+  concluída ou a improdutiva só fica com ela quando não sobra outra (a task criada no instante do cancelamento, ou a
+  cancelada sem âncora própria). Depois as canceladas: a âncora livre de hora igual, senão a mais antiga até a hora delas.
+  Âncora sem desfecho fica `unfinished` (o fim é o desfecho ou a âncora seguinte, senão o último evento do Field Control
+  da OS) ou, na OS aberta com o técnico dela, a aberta. Fonte da chegada `fieldcontrol`, sem agenda nem auxiliares.
+- Nativas e as OS do Field Control com eventos nativos: os eventos alimentam a mesma máquina, em ordem, partindo do que o
+  Field Control montou. "Corrigir horários" move eventos de qualquer origem (a saída, a 1ª chegada e a última conclusão,
+  também os do Field Control): por isso a montagem desfaz as correções em todos os eventos antes de montar (o Field
+  Control monta com as horas de antes), e o `times_corrected` aplica a R6 na hora dele, como o gancho. A OS do Field
+  Control corrigida antes da marca (ou com a marca em falha) fica igual à corrigida depois, menos quando outro evento com
+  o mesmo destino já está na hora antiga (OS do Field Control com várias visitas: o antigo gravado é o início de outra
+  task, e a 1ª visita fica sem a chegada).
 - Lotes de até 100 OS, cada um na sua sessão e transação (`FOR UPDATE OF t SKIP LOCKED`: a OS em edição fica para o
   `prepare` dela). Job "Atividades do histórico", a última rotina das rotinas periódicas (a primeira rodada 10 min depois
   da subida): blocos até o limite ou o tempo, cada um com o seu commit. Idempotente: OS sem marca nunca é remontada.
