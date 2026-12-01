@@ -90,6 +90,19 @@ function supportText(key: LevelRuleKey, status: LevelRuleStatus | undefined): st
 }
 
 /**
+ * O pedido de aprovação: a versão lida e a regra. "Quem confirma" sai dos perfis de acesso e muda sem subir a versão:
+ * vão junto os perfis e as pessoas que a tela mostrou, e o servidor só aprova esse conjunto (mudou: 409).
+ */
+function approveBody(rules: LevelRules, key: LevelRuleKey): LevelRulesApprove {
+  const body: LevelRulesApprove = { version: rules.version, keys: [key] };
+  if (key === "confirmers") {
+    const { profiles, people } = rules.confirmers;
+    body.confirmers = { profiles: profiles.map((p) => p.id), people: people.map((p) => p.id) };
+  }
+  return body;
+}
+
+/**
  * O cartão "Elo por pontos". Com alteração não salva, uma versão nova das regras (outra tela salvou; a reconexão relê
  * tudo) não apaga o que foi digitado: o formulário fica na versão em que se baseia e avisa que as regras mudaram.
  */
@@ -233,13 +246,15 @@ function LevelRulesForm({
   };
 
   const askApprove = async (key: LevelRuleKey) => {
+    // O texto do diálogo e o pedido saem das mesmas regras (uma releitura com o diálogo aberto não troca o que vai).
     const text = rules.items[key]?.text ?? LEVEL_RULE_STATE.pending;
+    const body = approveBody(rules, key);
     const ok = await confirm({
       title: `Aprovar ${ruleLabel(key)}?`,
       description: `${text}. Fica no histórico com o seu nome.`,
       confirmLabel: "Aprovar",
     });
-    if (ok) approve.mutate(key);
+    if (ok) approve.mutate(body);
   };
 
   /** A regra: o nome em negrito, a linha de apoio, o estado e o Aprovar (o conteúdo vem em `children`). */
@@ -266,7 +281,7 @@ function LevelRulesForm({
             {canEdit && state === "to_validate" ? (
               // O title fica no envoltório: no botão desabilitado ele não aparece.
               <span title={dirty ? "Salve antes de aprovar" : undefined}>
-                <Button size="sm" onClick={() => void askApprove(key)} disabled={dirty || busy} loading={approve.isPending && approve.variables === key}>
+                <Button size="sm" onClick={() => void askApprove(key)} disabled={dirty || busy} loading={approve.isPending && approve.variables?.keys.includes(key)}>
                   Aprovar
                 </Button>
               </span>
