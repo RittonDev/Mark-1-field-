@@ -26,16 +26,18 @@ consulta por evento).
      técnico na hora do início, que fica reservado (sem ele, sem chegada); sem apontamento, o
      livre mais recente até o fim;
   3. a da improdutiva: o `in_progress` livre mais recente do autor até o fim, fora os reservados;
-  4. concluídas e improdutivas, em ordem de hora, ficam com a âncora livre mais antiga até a hora
-     delas do mesmo técnico; depois, as que sobraram, com a só com nome igual ao do autor (a
-     normalização da migração e4b6d8f0a2c3) ou, sem autor, a só com nome (a atividade guarda o
-     nome); por último as canceladas: a âncora de hora igual, senão a mais antiga até a hora
-     delas (na OS aberta, fora a mais recente do responsável: é a da task efetiva);
+  4. a cancelada na hora de uma única âncora (sem completedAt, a hora é a da criação da task)
+     fica com ela antes; concluídas e improdutivas, em ordem de hora, ficam com a âncora livre
+     mais antiga até a hora delas do mesmo técnico; depois, as que sobraram, com a só com nome
+     igual ao do autor (a normalização da migração e4b6d8f0a2c3) ou, sem autor, a só com nome (a
+     atividade guarda o nome); por último as outras canceladas: a âncora de hora igual, senão a
+     mais antiga até a hora delas (na OS aberta, fora a mais recente do responsável: é a da task
+     efetiva);
   5. âncoras sem desfecho, pelo estado do Field Control (a situação e o responsável de antes do
      1º evento nativo): `unfinished` (o fim é o 1º desfecho ou âncora seguinte, senão o último
      evento do Field Control) ou, na OS aberta com responsável T, a aberta (a âncora sem desfecho
-     mais recente, se for de T e sem concluída nem improdutiva depois dela; senão uma nova de T,
-     na hora do último evento do Field Control);
+     mais recente, se for de T e nenhuma âncora seguinte teve concluída nem improdutiva; senão
+     uma nova de T, na hora do último evento do Field Control);
   6. a chegada da aberta e de cada `unfinished` (o `in_progress` livre mais antigo do técnico
      dela na janela); fonte "Field Control" só com chegada, sem agenda nem auxiliares; `seq` por
      (abertura, fim, task, técnico).
@@ -554,8 +556,15 @@ def assemble_fieldcontrol(
         out.arrival = _take(
             arrivals, lambda actor, author=out.author: actor == author, end=out.at, latest=True
         )
-    # 4. as âncoras: concluídas e improdutivas pelo técnico, depois pelo nome; as canceladas por
-    # último.
+    # 4. as âncoras: a cancelada sem completedAt (o importador grava a hora da criação da task)
+    # fica antes com a única âncora da mesma hora (senão a concluída posterior do mesmo técnico
+    # levaria a dela); concluídas e improdutivas pelo técnico, depois pelo nome; as outras
+    # canceladas por último.
+    for out in sorted(dropped, key=lambda o: _by_time(o.event)):
+        same = [a for a in anchors if not a.taken and a.at == out.at]
+        if len(same) == 1:
+            same[0].taken = True
+            out.anchor = same[0]
     primary = sorted(
         [*done, *lost],
         key=lambda o: (o.at, o.arrival is None, o.arrival or o.at, str(o.event.id)),
@@ -580,6 +589,8 @@ def assemble_fieldcontrol(
     person = users.get(responsible) if responsible is not None else None
     responsible_name = person.name if person is not None else None
     for out in sorted(dropped, key=lambda o: _by_time(o.event)):
+        if out.anchor is not None:
+            continue
         anchor = _claim(anchors, lambda a, at=out.at: a.at == at)
         if anchor is None:
             kept = None
@@ -607,14 +618,20 @@ def assemble_fieldcontrol(
                 finished_at=out.at,
             )
         )
-    # 5. as âncoras sem desfecho.
+    # 5. as âncoras sem desfecho. "Concluída ou improdutiva depois dela": a de uma âncora seguinte
+    # (uma task posterior, como a task efetiva do importador) ou, sem âncora, de hora maior.
     free = [anchor for anchor in anchors if not anchor.taken]
+    place = {id(anchor): index for index, anchor in enumerate(anchors)}
     opened: _Anchor | None = None
     if responsible is not None and free:
         latest = free[-1]
-        if _of(latest, responsible, responsible_name) and not any(
-            out.at > latest.at for out in primary
-        ):
+
+        def after(out: _Outcome) -> bool:
+            if out.anchor is not None:
+                return place[id(out.anchor)] > place[id(latest)]
+            return out.at > latest.at
+
+        if _of(latest, responsible, responsible_name) and not any(after(o) for o in primary):
             opened = latest
     moments = sorted({out.at for out in [*primary, *dropped]} | {a.at for a in anchors})
     unfinished: list[Row] = []
