@@ -3493,6 +3493,160 @@ internos só com Editar); o arquivo sai por link assinado de 30 min, ficam as 3 
 apagada com os arquivos. Avaliações e anexos internos: só a central; nada no app nem em `/me/*`, fora do Elo. O
 `me.profile_changed` não leva dado nenhum. O aviso de privacidade "2026-11-26.2" cita tudo isso.
 
+## Elo por pontos: regras e livro
+
+**Por quê.** O documento do QA "ELO por pontos" troca o elo de 12 meses por uma categoria pelo saldo de pontos: a abertura
+sai da quantidade histórica de atendimentos concluídos e, depois, a categoria sobe ou desce com os ganhos e as perdas.
+Etapa 1 (27/11/2026): as regras em Configurações › Elo (só a central), o livro de pontos imutável (tabela, serviço e
+gatilho; sem tela nem rota) e a permissão "Elo: confirmar ocorrências". Nada muda para o técnico: o elo de 12 meses
+([Elo dos técnicos](#elo-dos-técnicos-2026-11-18)) continua valendo até a ativação (Etapa 2). Nenhum valor que o QA deixou
+pendente foi inventado (os +10/+5/−10 da conversa não entram). Código: `services/{level_rules,level_ledger}.py`,
+`api/routes/level_rules.py`, `models/level_points.py` e `schemas/level_rules.py`. Testes: `test_level_rules.py`,
+`test_level_ledger.py` e `test_level_rules_migration.py`.
+
+**Dados** (migração `d9e1f3a5b7c2`, depois de `c8f2a4e6b0d3`).
+- `system_settings["level.rules"]` (chave própria: o app lê `GET /settings/field`): `{version, activated_at,
+  activated_by, items: {chave: {value, origin ("qa"|"default"|"central"), changed_at, changed_by: {id, name}|null,
+  approved: {value, text, at, by: {id, name}}|null}}}`; `confirmers` não tem `value` (sai dos perfis de acesso). A
+  migração grava as sugestões do QA "a validar" e as pendentes vazias (`ON CONFLICT DO NOTHING`) e, se a chave entrou,
+  o 1º histórico (Sistema, "Sugestões do QA e padrões, a validar"). Sem a linha (o banco dos testes), vale o mesmo
+  documento, versão 1, e a 1ª gravação grava o seed antes.
+- `level_rule_changes` (`LevelRuleChange`): `id`, `actor_id` (users, SET NULL; null = Sistema), `action` (`seed` |
+  `save` | `approve`), `changes` (JSONB `[{item, from, to}]` com os textos da tela; `from` null no seed e na aprovação),
+  `note` e `created_at`; índice `ix_level_rule_changes_created` (created_at, id).
+- `technician_level_entries` (`TechnicianLevelEntry`), o livro (vazio nesta etapa): `technician_id` (users, RESTRICT),
+  `seq` (1, 2, 3... por técnico), `kind` (`LevelEntryKind`: `opening`, `completion`, `on_time`, `late`, `abandonment`,
+  `rework_failure`, `adjustment`, `reversal`, `recategorization`; rótulos em `LEVEL_ENTRY_KIND_LABELS` =
+  `LEVEL_ENTRY_KIND`), `points` (os aplicados, com sinal), `rule_points` (os pedidos pela regra quando o saldo mínimo
+  cortou a perda), `balance_before`/`balance_after`, `tier_before` (null só na abertura)/`tier_after`, `ticket_id`
+  (tickets, RESTRICT, indexado), `activity_id` (a FK entra na Etapa 2), `opening_count` (só na abertura), `reason`,
+  `occurrence` (até 160) com `generation` (0), `reverses_id` (o lançamento estornado; RESTRICT), `created_by_id` (users,
+  RESTRICT; null = Sistema) e `created_at`. Únicas: `uq_technician_level_entries_seq` (técnico, seq), `…_occurrence`
+  (ocorrência, geração) e `…_reverses_id`. Checks `ck_technician_level_entries_*`: `balance` (antes + pontos = depois),
+  `counters`, `first` (o 1º é a abertura, do zero e sem categoria anterior), `tier_before`, `reversal`, `author` (ajuste e
+  estorno com autor), `reason`, `opening_count`, `rule_points` e `sign` (abertura ≥ 0; conclusão e chegada no SLA > 0;
+  atraso, abandono e retorno com falha ≤ 0; ajuste ≠ 0; recategorização = 0; estorno livre).
+- Imutável: o gatilho de linha `technician_level_entries_immutable` (BEFORE UPDATE OR DELETE) recusa com o erro 23001 e o
+  nome dele, e a API responde 409 "Lançamento de pontos não muda nem se apaga: use o estorno". As FKs RESTRICT não deixam
+  apagar técnico, autor nem OS com lançamento. TRUNCATE não dispara gatilho de linha: a limpeza dos testes e a da
+  demonstração passam (o `WIPE_SQL` do importador do Field Control começa pelo livro). O banco dos testes nasce dos
+  modelos, com o gatilho (event `after_create`, o mesmo SQL da migração).
+- Volta: `alembic downgrade c8f2a4e6b0d3` apaga a chave `level.rules`, o gatilho, a função e as duas tabelas (o histórico
+  das regras se perde; o livro está vazio).
+
+**As 13 regras**, na ordem da tela (`RULE_KEYS` e `RULE_LABELS` em `schemas/level_rules.py` = `LEVEL_RULE_ORDER` e
+`LEVEL_RULE_LABEL` em `lib/constants.ts`):
+
+| chave | rótulo | valor | ao publicar | aceita |
+|---|---|---|---|---|
+| `count_bands` | Abertura por atendimentos | `{silver, gold, diamond}`, o início de cada uma; Bronze em 0 | 51 · 101 · 151 (QA) | 1 a 100.000, crescentes |
+| `points_bands` | Faixas de pontos | `{bronze, silver, gold, diamond}`; abaixo da Prata é Bronze, mesmo negativo; Diamante sem fim | 100 · 901 · 1.401 · 1.850 (QA) | 0 a 1.000.000, crescentes |
+| `opening_bonus` | Bônus de abertura | abertura = início da faixa + bônus | 100 (QA) | 0 a 1.000.000, a abertura dentro da faixa |
+| `completion_gain` | Atendimento concluído | ganho (0 = não gera) | em branco | 0 a 1.000 |
+| `on_time_gain` | Chegada dentro do SLA | ganho | em branco | 0 a 1.000 |
+| `late` | Chegada fora do SLA | `{mode: "deduct"\|"no_gain", points}` (`no_gain` grava `points` null) | em branco | `deduct`: 1 a 1.000 |
+| `abandonment_loss` | Abandono confirmado | perda | 80 (QA) | 80 a 10.000 |
+| `rework_loss` | Retorno com falha confirmada | perda | 50 (QA) | 50 a 10.000 |
+| `min_balance` | Saldo mínimo | `"negative"` \| `"zero"` | em branco | a lista |
+| `arrival_tolerance` | Tolerância do SLA de chegada | minutos (no limite conta no prazo) | em branco | 0 a 240 |
+| `arrival_time` | Hora da chegada | `"server"` \| `"device"` | em branco | a lista |
+| `confirmers` | Quem confirma abandono e retorno | o administrador, os perfis e os ajustes próprios com "Elo: confirmar ocorrências" em Editar | Supervisor | só leitura |
+| `app_reasons` | Motivos no app | booleano | `false` | — |
+
+As cinco do QA e `app_reasons` são obrigatórias; as outras podem voltar a vazio. Faixas contíguas por construção: só o
+início é guardado (o fim é o início da próxima menos 1). Estado de cada regra pelo valor comparável (o valor; no bônus,
+`{bonus, points_bands}`, e faixa nova pede nova aprovação da abertura; em quem confirma, `{profiles, people}` com os ids
+ordenados): `pending` (vazio), `approved` (igual ao aprovado; voltar ao valor aprovado volta a aprovar) e `to_validate`
+(o resto). Textos (`value_text`, com ponto de milhar; null = falta definir): "Bronze 0 a 50 · Prata 51 a 100 · Ouro 101
+a 150 · Diamante 151 ou mais", "100 pontos: Bronze 200 · Prata 1.001 · Ouro 1.501 · Diamante 1.950", "Ganha {n}
+pontos" / "Não gera pontos", "Desconta {n} pontos" / "Só deixa de ganhar", "Perde 80 pontos", "Pode ficar negativo" /
+"Para em zero", "{n} min", "Hora do servidor" / "Hora do aparelho", "Administrador · Supervisor · Ana Exemplo (ajuste
+próprio)" e "Desligado" / "Ligado (sem pontos)".
+
+**Rotas** (só a central; técnico e cliente: 403 "Sem permissão para esta ação"). Na tabela rota → tela, `setup.settings`
+ganha V: `GET /level-rules`, `/level-rules/history` e E (só administrador e supervisor): `PUT /level-rules`,
+`POST /level-rules/approve`.
+- `GET /level-rules` (Configurações, ver; padrão: administrador e supervisor, o analista só com o perfil) →
+  `LevelRulesOut {version, active, activated_at, values (os 12 valores; null = falta definir), items: {chave: {state,
+  origin (null em quem confirma), text (null = falta definir), changed: {at, by: Ref|null}|null, approved: {at, by,
+  text}|null}}, missing: {define, approve} (na ordem da tela), confirmers: {profiles: Ref[], people: Ref[]}, can_edit}`.
+  Cria os perfis padrão que faltarem e faz commit; as regras não são gravadas. `can_edit`: administrador ou supervisor com
+  Configurações em Editar.
+- `PUT /level-rules` (Configurações, editar; só administrador e supervisor) `LevelRulesIn` (os 12 valores, todos, e a
+  `version` lida; inteiros e booleano estritos) → `LevelRulesOut`. O que mudou ganha `origin` "central", quem e quando; a
+  aprovação fica guardada; `version` + 1 e uma linha `save` com o texto que mudou (o do bônus também quando mudam as
+  faixas). Nada mudou: nada é gravado. 409 `LEVEL_RULES_CHANGED` "As regras do elo mudaram em outra tela. Recarregue"
+  (outra versão); 422 `LEVEL_RULE_INVALID` com o 1º problema, na ordem da tela (abaixo).
+- `POST /level-rules/approve` (a guarda do PUT) `{version, keys}` (1 a 13 chaves) → `LevelRulesOut`: aprova as pedidas
+  que estão `to_validate` (valor, texto, quem e quando; `version` + 1 e uma linha `approve`); a aprovada fica como está
+  (nada a aprovar: nada gravado); uma vazia dá 422 `LEVEL_RULE_EMPTY` "Falta definir: {rótulo}" e nada é aprovado; 409
+  `LEVEL_RULES_CHANGED`. Quem confirma é aprovado como os perfis de acesso estão agora.
+- `GET /level-rules/history` (a guarda do GET) `?limit=` (1 a 200, padrão 50) `&before={created_at}|{id}` (os da última
+  linha recebida) → `[{id, created_at, action, actor: Ref|null (null = Sistema), note, changes: [{item, from, to}]}]`,
+  do mais novo para o mais antigo. `before` estragado: 422 "Página do histórico inválida. Recarregue a tela".
+- Gravar e aprovar: uma gravação por vez (`pg_advisory_xact_lock(hashtextextended('level-rules', 0))`), com a versão
+  conferida depois da trava.
+
+O 422 `LEVEL_RULE_INVALID` é "{rótulo}: {mensagem}", a mesma da tela com inicial minúscula e sem ponto: "Faixas de
+pontos: o início do Ouro tem de ser maior que o da Prata"; "use um número inteiro de {mín} a {máx}" (fora da faixa,
+obrigatório vazio, não inteiro, perda acima de 10.000); "use minutos inteiros de 0 a 240" (tolerância); "com este bônus,
+a abertura da Prata (1.401) passa do fim da faixa (1.400)"; "no mínimo 80 pontos" (abandono) e "no mínimo 50 pontos"
+(retorno); "escolha se o atraso desconta pontos ou só deixa de ganhar" e "informe quantos pontos o atraso desconta".
+Tipo errado (texto, decimal, null no booleano): o 422 de validação de sempre.
+
+**Trava de ativação.** `level_rules.activation_missing(doc, confirmers)` dá as regras `pending` ou `to_validate`, na
+ordem da tela: a ativação (Etapa 2) recusa com 422 `LEVEL_RULES_PENDING`. `effective(doc)` devolve só os valores
+aprovados (a mudança vale depois de aprovada, mesmo com o elo ativo; o bônus, só com as faixas aprovadas com ele). Nesta
+etapa ninguém grava `activated_at`: `active` fica falso e o livro recusa tudo.
+
+**Livro** (`services/level_ledger.py`; sem rota nesta etapa): `current(db, technician_id)` (o último `seq`) e
+`balances(db, ids)` (`DISTINCT ON`) → `Balance {technician_id, points, tier, seq, entry_id, at}`; `post(db, technician,
+*, kind, points, reason, occurrence, actor, ticket_id, activity_id)`; `open_balance(db, technician, count, actor)`;
+`adjust(db, technician, *, points, reason, actor, request_id, ticket_id)`; `reverse(db, entry_id, *, reason, actor)`.
+Todo lançamento: só técnico; só as regras aprovadas; fora a abertura, o elo ativo; um por técnico de cada vez
+(`pg_advisory_xact_lock(hashtextextended('level-points:{id}', 0))`, com o último lançamento lido depois da trava); a
+mesma `occurrence` vale uma vez por geração (estornada, a correção entra na geração seguinte); fora a abertura, pede um
+lançamento anterior; com o saldo mínimo em zero, a perda para no zero e os pontos pedidos ficam em `rule_points`; a
+categoria pelas faixas aprovadas (Diamante sem teto). Abertura: a categoria pela contagem, o saldo = início + bônus,
+`opening:{técnico}`, "Abertura: 73 atendimentos concluídos" ("1 atendimento concluído"); não pede o elo ativo (a ativação
+abre os saldos antes de gravar `activated_at`). Ajuste: −10.000 a 10.000, diferente de zero, motivo de 10 a 500
+caracteres (grava o texto limpo), autor, `adjustment:{id do diálogo}`. Estorno: motivo de 10 a 500, os pontos ao
+contrário (com o saldo mínimo), a mesma OS e atividade, `reversal:{id}` e `reverses_id`. Correção = estorno + o
+lançamento de novo.
+
+| código | HTTP | mensagem |
+|---|---|---|
+| `LEVEL_NOT_TECHNICIAN` | 422 | "Pontos só para técnicos" |
+| `LEVEL_RULES_PENDING` | 422 | "Falta aprovar as regras do elo: {rótulos}" |
+| `LEVEL_NOT_ACTIVE` | 422 | "O elo por pontos ainda não está ativo" |
+| `LEVEL_DUPLICATE` | 409 | "Esta ocorrência já foi lançada no elo" |
+| `LEVEL_NO_OPENING` | 422 | "O técnico ainda não tem saldo de abertura" |
+| `LEVEL_ADJUST_POINTS` | 422 | "Use um número inteiro de −10.000 a 10.000, diferente de zero" |
+| `LEVEL_REASON` | 422 | "Escreva o motivo com 10 a 500 caracteres" |
+| `LEVEL_ADJUST_NO_EFFECT` | 422 | "Com o saldo mínimo em zero, este ajuste não muda o saldo" |
+| `LEVEL_NOT_REVERSIBLE` | 422 | "Estorno e recategorização não se estornam" |
+| `LEVEL_ALREADY_REVERSED` | 409 | "Este lançamento já foi estornado" |
+| — | 404 | "Lançamento não encontrado" |
+
+Erros do banco (`CONSTRAINT_MESSAGES`, 409), de reserva para duas gravações juntas: o gatilho → "Lançamento de pontos não
+muda nem se apaga: use o estorno"; `uq_technician_level_entries_occurrence` → "Esta ocorrência já foi lançada no elo";
+`…_reverses_id` → "Este lançamento já foi estornado"; `…_seq` → "Outro lançamento deste técnico entrou agora. Tente de
+novo".
+
+**Permissão.** "Elo: confirmar ocorrências" (`base.level_confirm`, `/pendencias-elo`, níveis Sem acesso ou Editar, dica
+"Confirmar ou dispensar abandono e retorno"), depois de Técnicos no catálogo: supervisor Editar; analista e perfil criado
+na tela, Sem acesso; administrador sempre. Nenhuma rota usa o item até as Etapas 3 e 4 (abandono, retorno e a fila
+"Pendências do elo"); Configurações › Elo mostra quem o tem. Perfil ou ajuste com "Visualizar" nele: 422 "Elo: confirmar
+ocorrências só tem Sem acesso ou Editar". O catálogo passa a ter 20 telas.
+
+**Privacidade.** Pontos só na central (nesta etapa, as regras em Configurações › Elo; o extrato vem na Etapa 5). O app e
+`GET /me/level` não mudam e nunca recebem pontos (`lib/constants.ts`, que o app também recebe, não tem números). O aviso de
+privacidade muda na ativação (Etapa 2).
+
+**Publicação.** A API primeiro (tabelas vazias, gatilho, `level.rules` e o 1º histórico), depois a web; o app não sai.
+Até lá, a central deste ambiente fica à frente da API: `GET /level-rules` dá 404 e a seção Elo mostra o erro com "Tentar
+de novo", sem quebrar Configurações.
+
 ## Acesso: perfis por tela e visibilidade de filas
 
 O papel (`users.role`) continua decidindo o canal (web ou app), a hierarquia de cadastro (quem cria e altera
