@@ -1121,6 +1121,10 @@ async def test_minimal_order(client: AsyncClient, world: World, engine: AsyncEng
     assert r.status_code == 201, r.text
     assert r.json()["tasks"][0]["status"] == "pending"
     assert r.json()["tasks"][0]["id"] is not None  # a atividade aberta do técnico
+    # A descrição da atividade vai para o "Recado para o técnico", cortada no limite dele.
+    r = await _post(client, secret, _body(seed, tasks=[_task(description=" " + "n" * 6000)]))
+    assert r.status_code == 201, r.text
+    assert (await _detail(client, world, r.json()["id"]))["visit_note"] == "n" * 5000
 
 
 async def test_unexpected_error_is_500_with_event_id(

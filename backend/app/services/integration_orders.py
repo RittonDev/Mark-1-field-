@@ -285,8 +285,11 @@ class _Reader:
         return await self.db.get(model, found_id) if found_id is not None else None
 
     async def _by_name(self, model: Any, column: Any, name: str, *conds: Any) -> Any:
-        """O 1º por nome (busca parcial, sem acento e sem maiúsculas), em ordem de nome."""
+        """O 1º por nome (busca parcial, sem acento e sem maiúsculas), em ordem de nome. Nome que
+        fica vazio sem os acentos e os símbolos não acha nada."""
         term = fold_text(name)
+        if not term:
+            return None
         return await self.db.scalar(
             select(model)
             .where(*conds, fold_sql(column).contains(term, autoescape=True))
