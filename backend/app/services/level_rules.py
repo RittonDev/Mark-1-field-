@@ -268,7 +268,7 @@ class Confirmers:
 
 
 def confirmers_text(profiles: Iterable[str], people: Iterable[str]) -> str:
-    """"Administrador · Supervisor · Ana Exemplo (ajuste próprio)"."""
+    """O texto de quem confirma: "Administrador · Supervisor · Ana Exemplo (ajuste próprio)"."""
     own = [f"{name} ({OWN_ADJUSTMENT})" for name in people]
     return " · ".join([ADMIN_LABEL, *profiles, *own])
 
@@ -317,8 +317,8 @@ async def current_confirmers(db: AsyncSession) -> Confirmers:
 
 
 def _bands_text(starts: Mapping[str, int]) -> str:
-    """"Bronze 100 a 900 · Prata 901 a 1.400 · Ouro 1.401 a 1.849 · Diamante 1.850 ou mais": o fim
-    de cada uma é o início da próxima menos 1."""
+    """As faixas em texto ("Bronze 100 a 900 · Prata 901 a 1.400 · Ouro 1.401 a 1.849 · Diamante
+    1.850 ou mais"): o fim de cada uma é o início da próxima menos 1."""
     labels = LEVEL_TIER_LABELS
     parts = [
         f"{labels[tier]} {fmt(starts[tier])} a {fmt(starts[TIERS[i + 1]] - 1)}"
@@ -446,9 +446,7 @@ def rule_problems(values: Mapping[str, Any]) -> list[tuple[str, str]]:
     """Os problemas dos valores, na ordem da tela: (campo, mensagem da tela, com ponto). Campo =
     "count_bands.gold", "points_bands.silver", "opening_bonus", "late.mode", "late.points"..."""
     out: list[tuple[str, str]] = []
-    out += _band_problems(
-        "count_bands", values.get("count_bands"), COUNT_TIERS, 1, COUNT_MAX, None
-    )
+    out += _band_problems("count_bands", values.get("count_bands"), COUNT_TIERS, 1, COUNT_MAX, None)
     band_problems = _band_problems(
         "points_bands", values.get("points_bands"), TIERS, 0, POINTS_MAX, None
     )
@@ -500,7 +498,7 @@ def rule_problems(values: Mapping[str, Any]) -> list[tuple[str, str]]:
 
 
 def server_message(field: str, message: str) -> str:
-    """"{rótulo}: {mensagem com inicial minúscula, sem ponto}"."""
+    """A mensagem do servidor: "{rótulo}: {mensagem com inicial minúscula, sem ponto}"."""
     label = RULE_LABELS[field.split(".", 1)[0]]
     return f"{label}: {message[:1].lower()}{message[1:].removesuffix('.')}"
 

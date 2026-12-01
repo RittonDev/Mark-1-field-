@@ -8,8 +8,8 @@ estorno (`kind` "reversal", `reverses_id`) mais o lançamento de novo, com a mes
 UPDATE e DELETE (o TRUNCATE da limpeza da demonstração e dos testes não dispara gatilho de linha), e
 as FKs são RESTRICT (o lançamento não deixa apagar técnico, autor nem OS). Só a central vê pontos.
 
-level_rule_changes (`LevelRuleChange`): uma linha por gravação de Configurações › Elo ("seed", "save"
-ou "approve"), com quem (`actor_id` null = Sistema) e o texto de cada regra que mudou
+level_rule_changes (`LevelRuleChange`): uma linha por gravação de Configurações › Elo ("seed",
+"save" ou "approve"), com quem (`actor_id` null = Sistema) e o texto de cada regra que mudou
 ([{item, from, to}], services/level_rules.value_text).
 
 O gatilho nasce aqui também (event after_create): o banco dos testes vem dos modelos. A migração
@@ -98,9 +98,7 @@ class TechnicianLevelEntry(UUIDPrimaryKey, Base):
         # técnico antes; o índice fica de reserva).
         UniqueConstraint("technician_id", "seq", name="uq_technician_level_entries_seq"),
         # A mesma ocorrência vale uma vez por geração (a seguinte só depois do estorno).
-        UniqueConstraint(
-            "occurrence", "generation", name="uq_technician_level_entries_occurrence"
-        ),
+        UniqueConstraint("occurrence", "generation", name="uq_technician_level_entries_occurrence"),
         UniqueConstraint("reverses_id", name="uq_technician_level_entries_reverses_id"),
         *(CheckConstraint(sql, name=name) for name, sql in CHECKS.items()),
     )

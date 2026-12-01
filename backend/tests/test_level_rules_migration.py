@@ -22,9 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from tests.conftest import requires_db
 
 BACKEND = Path(__file__).resolve().parents[1]
-MIGRATION = (
-    BACKEND / "alembic" / "versions" / "20261127_d9e1f3a5b7c2_regras_do_elo_por_pontos.py"
-)
+MIGRATION = BACKEND / "alembic" / "versions" / "20261127_d9e1f3a5b7c2_regras_do_elo_por_pontos.py"
 
 
 def _migration() -> ModuleType:

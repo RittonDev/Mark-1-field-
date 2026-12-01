@@ -288,7 +288,8 @@ async def post(
 
 
 def opening_reason(count: int) -> str:
-    """"Abertura: 73 atendimentos concluídos" ("1 atendimento concluído")."""
+    """O motivo da abertura: "Abertura: 73 atendimentos concluídos" ("1 atendimento
+    concluído")."""
     noun = "atendimento concluído" if count == 1 else "atendimentos concluídos"
     return f"Abertura: {level_rules.fmt(count)} {noun}"
 

@@ -93,7 +93,8 @@ def test_keys_labels_and_kinds() -> None:
         "Estorno",
         "Recategorização",
     ]
-    # "Elo: confirmar ocorrências": Sem acesso ou Editar; supervisor sim, analista e perfil novo não.
+    # "Elo: confirmar ocorrências": Sem acesso ou Editar; o supervisor tem, o analista e o perfil
+    # novo não.
     item = permissions.ITEM_BY_KEY["base.level_confirm"]
     assert (item.label, item.href, item.levels) == (
         "Elo: confirmar ocorrências",
@@ -276,7 +277,8 @@ def test_messages_of_section_2_3() -> None:
         )
     ]
     assert _server(opening_bonus=900) == (
-        "Bônus de abertura: com este bônus, a abertura do Bronze (1.000) passa do fim da faixa (900)"
+        "Bônus de abertura: com este bônus, a abertura do Bronze (1.000) passa do fim da faixa "
+        "(900)"
     )
     assert _problems(opening_bonus=None) == [
         ("opening_bonus", "Use um número inteiro de 0 a 1.000.000.")
@@ -588,7 +590,10 @@ async def test_approve(client: AsyncClient, world: World) -> None:
         headers=sup,
     )
     assert r.status_code == 422
-    assert r.json() == {"detail": "Falta definir: Atendimento concluído", "code": "LEVEL_RULE_EMPTY"}
+    assert r.json() == {
+        "detail": "Falta definir: Atendimento concluído",
+        "code": "LEVEL_RULE_EMPTY",
+    }
     r = await client.post(
         f"{API}/level-rules/approve", json={"version": 1, "keys": ["nada"]}, headers=sup
     )
@@ -746,9 +751,7 @@ async def test_history_pages(client: AsyncClient, world: World) -> None:
     rest = await _history(client, sup, limit=2, before=f"{last['created_at']}|{last['id']}")
     assert [row["id"] for row in rest] == [row["id"] for row in rows[2:]]
     for odd in ("x", "2026-11-27T10:00:00|" + str(uuid.uuid4()), "2026-11-27T10:00:00+00:00|1"):
-        r = await client.get(
-            f"{API}/level-rules/history", params={"before": odd}, headers=sup
-        )
+        r = await client.get(f"{API}/level-rules/history", params={"before": odd}, headers=sup)
         assert r.status_code == 422
         assert r.json()["detail"] == "Página do histórico inválida. Recarregue a tela"
     r = await client.get(f"{API}/level-rules/history", params={"limit": 0}, headers=sup)

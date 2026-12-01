@@ -119,7 +119,9 @@ async def _adjust(db: AsyncSession, technician: User, actor: User, points: int) 
 
 
 @requires_db
-async def test_refuses_until_rules_are_approved_and_active(engine: AsyncEngine, world: World) -> None:
+async def test_refuses_until_rules_are_approved_and_active(
+    engine: AsyncEngine, world: World
+) -> None:
     """(1) Com as sugestões a validar, LEVEL_RULES_PENDING com as regras que o lançamento lê; tudo
     aprovado mas sem `activated_at` (ninguém grava nesta etapa), LEVEL_NOT_ACTIVE. A abertura não
     pede o elo ativo: a ativação abre os saldos antes de gravar `activated_at`."""
@@ -191,7 +193,12 @@ async def test_opening(engine: AsyncEngine, world: World) -> None:
         assert tech and other and analyst and sup
 
         entry = await ledger.open_balance(db, tech, 73, sup)
-        assert (entry.seq, entry.kind, entry.points, entry.rule_points) == (1, K.OPENING, 1001, None)
+        assert (entry.seq, entry.kind, entry.points, entry.rule_points) == (
+            1,
+            K.OPENING,
+            1001,
+            None,
+        )
         assert (entry.balance_before, entry.balance_after) == (0, 1001)
         assert (entry.tier_before, entry.tier_after) == (None, T.SILVER)
         assert (entry.opening_count, entry.reason) == (73, "Abertura: 73 atendimentos concluídos")
@@ -242,7 +249,9 @@ async def test_opening(engine: AsyncEngine, world: World) -> None:
         assert many.reason == "Abertura: 12.000 atendimentos concluídos"
         for count in (-1, True, 2.0):
             with pytest.raises(ValueError):
-                await ledger.open_balance(db, await _technician(db, f"Tecnico {count}"), count, None)
+                await ledger.open_balance(
+                    db, await _technician(db, f"Tecnico {count}"), count, None
+                )
 
 
 @requires_db
@@ -463,7 +472,11 @@ async def test_reversal(engine: AsyncEngine, world: World) -> None:
     async with _maker(engine)() as db:
         original = await db.get(E, gain.id)
         assert original is not None
-        assert (original.points, original.balance_before, original.balance_after) == (12, 1001, 1013)
+        assert (original.points, original.balance_before, original.balance_after) == (
+            12,
+            1001,
+            1013,
+        )
         assert (original.reverses_id, original.reason) == (None, "Atendimento concluído")
         rows = list(await db.scalars(select(E).where(E.technician_id == tech.id).order_by(E.seq)))
         assert [(e.seq, e.kind) for e in rows] == [
@@ -540,7 +553,9 @@ async def test_adjustment_needs_points_reason_and_author(engine: AsyncEngine, wo
                 )
             _coded(caught, "LEVEL_REASON", 422, "Escreva o motivo com 10 a 500 caracteres")
         with pytest.raises(ValueError):
-            await ledger.adjust(db, tech, points=5, reason=REASON, actor=None, request_id=uuid.uuid4())
+            await ledger.adjust(
+                db, tech, points=5, reason=REASON, actor=None, request_id=uuid.uuid4()
+            )
 
         request = uuid.uuid4()
         entry = await ledger.adjust(
@@ -556,9 +571,7 @@ async def test_adjustment_needs_points_reason_and_author(engine: AsyncEngine, wo
         assert (entry.reason, entry.created_by_id) == ("Ajuste combinado com a operação", sup.id)
         assert (entry.occurrence, entry.ticket_id) == (f"adjustment:{request}", ticket.id)
         with pytest.raises(CodedError) as caught:
-            await ledger.adjust(
-                db, tech, points=10, reason=REASON, actor=sup, request_id=request
-            )
+            await ledger.adjust(db, tech, points=10, reason=REASON, actor=sup, request_id=request)
         _coded(caught, "LEVEL_DUPLICATE", 409, "Esta ocorrência já foi lançada no elo")
         top = await _adjust(db, tech, sup, 10000)
         assert top.balance_after == 1001
@@ -634,7 +647,13 @@ async def test_entries_never_change(engine: AsyncEngine, world: World) -> None:
         ticket = await _ticket(db, world)
         opening = await ledger.open_balance(db, tech, 73, None)
         adjustment = await ledger.adjust(
-            db, tech, points=5, reason=REASON, actor=sup, request_id=uuid.uuid4(), ticket_id=ticket.id
+            db,
+            tech,
+            points=5,
+            reason=REASON,
+            actor=sup,
+            request_id=uuid.uuid4(),
+            ticket_id=ticket.id,
         )
         await db.commit()
 

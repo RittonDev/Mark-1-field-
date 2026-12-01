@@ -239,9 +239,7 @@ def upgrade() -> None:
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
-        sa.UniqueConstraint(
-            "technician_id", "seq", name=op.f("uq_technician_level_entries_seq")
-        ),
+        sa.UniqueConstraint("technician_id", "seq", name=op.f("uq_technician_level_entries_seq")),
         sa.UniqueConstraint(
             "occurrence", "generation", name=op.f("uq_technician_level_entries_occurrence")
         ),
@@ -260,9 +258,7 @@ def upgrade() -> None:
     op.create_table(
         "level_rule_changes",
         sa.Column("id", UUID, primary_key=True),
-        sa.Column(
-            "actor_id", UUID, sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-        ),
+        sa.Column("actor_id", UUID, sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
         sa.Column("action", sa.String(length=16), nullable=False),
         sa.Column("changes", JSONB, nullable=False),
         sa.Column("note", sa.Text(), nullable=True),
