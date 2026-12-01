@@ -568,6 +568,17 @@ CORRECTIONS: dict[str, list[tuple[tuple[str, int], Expected, Expected | None]]] 
         (("reverse", 1), (0, -10, 0, T.BRONZE), (-10, None, -800, T.BRONZE)),
         (("again", 1), (0, 10, 0, T.BRONZE), (10, None, -790, T.BRONZE)),
     ],
+    # F (além da §14.2): o E até a conclusão de novo; sai a penalidade, e a conclusão lançada de
+    # novo com 0 passa a valer os 10 dela; o estorno dela tira esses 10 (mais que os 0 aplicados).
+    "F": [
+        (("open", 0), (200, None, 200, T.BRONZE), None),
+        (("completion", 10), (10, None, 210, T.BRONZE), None),
+        (("adjust", -1000), (-210, -1000, 0, T.BRONZE), (-1000, None, -790, T.BRONZE)),
+        (("reverse", 1), (0, -10, 0, T.BRONZE), (-10, None, -800, T.BRONZE)),
+        (("again", 1), (0, 10, 0, T.BRONZE), (10, None, -790, T.BRONZE)),
+        (("reverse", 2), (210, None, 210, T.BRONZE), (1000, None, 210, T.BRONZE)),
+        (("reverse", 4), (-10, 0, 200, T.BRONZE), (-10, None, 200, T.BRONZE)),
+    ],
 }
 
 
@@ -610,11 +621,11 @@ async def _correction_step(
 async def test_corrections_follow_the_rebuilt_history(
     engine: AsyncEngine, world: World, mode: str
 ) -> None:
-    """(§14.2) Os casos A a E nos dois modos, com os números exatos: o estorno é a diferença do
-    histórico válido refeito sem o original e com ele (`rule_points` = os aplicados do original ao
-    contrário, quando outro), e o lançamento de novo (geração 1) entra no lugar da ocorrência
-    (`rule_points` = os da regra, quando outro). Em zero, a correção nunca apaga penalidade nem
-    cria pontos; em negativo, tudo é exato."""
+    """(§14.2) Os casos A a E (e o F) nos dois modos, com os números exatos: o estorno é a
+    diferença do histórico válido refeito sem o original e com ele (`rule_points` = os aplicados do
+    original ao contrário, quando outro), e o lançamento de novo (geração 1) entra no lugar da
+    ocorrência (`rule_points` = os da regra, quando outro). Em zero, a correção nunca apaga
+    penalidade nem cria pontos; em negativo, tudo é exato."""
     async with _maker(engine)() as db:
         await _activate(db, min_balance=mode)
         sup = await db.get(User, world.supervisor.user.id)

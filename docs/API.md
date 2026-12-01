@@ -3517,15 +3517,17 @@ pendente foi inventado (os +10/+5/−10 da conversa não entram). Código: `serv
 - `technician_level_entries` (`TechnicianLevelEntry`), o livro (vazio nesta etapa): `technician_id` (users, RESTRICT),
   `seq` (1, 2, 3... por técnico), `kind` (`LevelEntryKind`: `opening`, `completion`, `on_time`, `late`, `abandonment`,
   `rework_failure`, `adjustment`, `reversal`, `recategorization`; rótulos em `LEVEL_ENTRY_KIND_LABELS` =
-  `LEVEL_ENTRY_KIND`), `points` (os aplicados, com sinal), `rule_points` (os pedidos pela regra quando o saldo mínimo
-  cortou a perda), `balance_before`/`balance_after`, `tier_before` (null só na abertura)/`tier_after`, `ticket_id`
-  (tickets, RESTRICT, indexado), `activity_id` (a FK entra na Etapa 2), `opening_count` (só na abertura), `reason`,
+  `LEVEL_ENTRY_KIND`), `points` (os aplicados, com sinal), `rule_points` (os da regra quando o aplicado foi outro: a
+  perda cortada pelo saldo mínimo, o estorno e o lançamento de novo; abaixo, em **Livro**),
+  `balance_before`/`balance_after`, `tier_before` (null só na abertura)/`tier_after`, `ticket_id` (tickets, RESTRICT,
+  indexado), `activity_id` (a FK entra na Etapa 2), `opening_count` (só na abertura), `reason`,
   `occurrence` (até 160) com `generation` (0), `reverses_id` (o lançamento estornado; RESTRICT), `created_by_id` (users,
   RESTRICT; null = Sistema) e `created_at`. Únicas: `uq_technician_level_entries_seq` (técnico, seq), `…_occurrence`
   (ocorrência, geração) e `…_reverses_id`. Checks `ck_technician_level_entries_*`: `balance` (antes + pontos = depois),
   `counters`, `first` (o 1º é a abertura, do zero e sem categoria anterior), `tier_before`, `reversal`, `author` (ajuste e
-  estorno com autor), `reason`, `opening_count`, `rule_points` e `sign` (abertura ≥ 0; conclusão e chegada no SLA > 0;
-  atraso, abandono e retorno com falha ≤ 0; ajuste ≠ 0; recategorização = 0; estorno livre).
+  estorno com autor), `reason`, `opening_count`, `rule_points` (null ou diferente de `points`) e `sign` (abertura ≥ 0;
+  conclusão e chegada no SLA ≥ 0 com a regra > 0, porque o lançamento de novo pode aplicar 0; atraso, abandono e retorno
+  com falha ≤ 0; ajuste ≠ 0; recategorização = 0; estorno livre).
 - Imutável: o gatilho de linha `technician_level_entries_immutable` (BEFORE UPDATE OR DELETE) recusa com o erro 23001 e o
   nome dele, e a API responde 409 "Lançamento de pontos não muda nem se apaga: use o estorno". As FKs RESTRICT não deixam
   apagar técnico, autor nem OS com lançamento. TRUNCATE não dispara gatilho de linha: a limpeza dos testes e a da
@@ -3577,10 +3579,15 @@ ganha V: `GET /level-rules`, `/level-rules/history` e E (só administrador e sup
   aprovação fica guardada; `version` + 1 e uma linha `save` com o texto que mudou (o do bônus também quando mudam as
   faixas). Nada mudou: nada é gravado. 409 `LEVEL_RULES_CHANGED` "As regras do elo mudaram em outra tela. Recarregue"
   (outra versão); 422 `LEVEL_RULE_INVALID` com o 1º problema, na ordem da tela (abaixo).
-- `POST /level-rules/approve` (a guarda do PUT) `{version, keys}` (1 a 13 chaves) → `LevelRulesOut`: aprova as pedidas
-  que estão `to_validate` (valor, texto, quem e quando; `version` + 1 e uma linha `approve`); a aprovada fica como está
-  (nada a aprovar: nada gravado); uma vazia dá 422 `LEVEL_RULE_EMPTY` "Falta definir: {rótulo}" e nada é aprovado; 409
-  `LEVEL_RULES_CHANGED`. Quem confirma é aprovado como os perfis de acesso estão agora.
+- `POST /level-rules/approve` (a guarda do PUT) `{version, keys, confirmers?: {profiles: uuid[], people: uuid[]}}` (1 a
+  13 chaves) → `LevelRulesOut`: aprova as pedidas que estão `to_validate` (valor, texto, quem e quando; `version` + 1 e
+  uma linha `approve`); a aprovada fica como está (nada a aprovar: nada gravado); uma vazia dá 422 `LEVEL_RULE_EMPTY`
+  "Falta definir: {rótulo}" e nada é aprovado; 409 `LEVEL_RULES_CHANGED` (outra versão). Quem confirma sai dos perfis de
+  acesso e muda sem subir a versão: a tela manda em `confirmers` os ids de `confirmers.profiles` e `confirmers.people`
+  do GET que ela mostrou, e quem confirma a validar só é aprovado com esses ids iguais aos de agora (comparados como
+  texto, sem repetição e ordenados). Sem o campo ou com ids diferentes: o mesmo 409 `LEVEL_RULES_CHANGED` "As regras do
+  elo mudaram em outra tela. Recarregue", e nada é gravado, nem as outras chaves do pedido. As outras regras não pedem o
+  campo; quem confirma já aprovado fica como está, sem conferir.
 - `GET /level-rules/history` (a guarda do GET) `?limit=` (1 a 200, padrão 50) `&before={created_at}|{id}` (os da última
   linha recebida) → `[{id, created_at, action, actor: Ref|null (null = Sistema), note, changes: [{item, from, to}]}]`,
   do mais novo para o mais antigo. `before` estragado: 422 "Página do histórico inválida. Recarregue a tela".
@@ -3606,13 +3613,30 @@ etapa ninguém grava `activated_at`: `active` fica falso e o livro recusa tudo.
 Todo lançamento: só técnico; só as regras aprovadas; fora a abertura, o elo ativo; um por técnico de cada vez
 (`pg_advisory_xact_lock(hashtextextended('level-points:{id}', 0))`, com o último lançamento lido depois da trava); a
 mesma `occurrence` vale uma vez por geração (estornada, a correção entra na geração seguinte); fora a abertura, pede um
-lançamento anterior; com o saldo mínimo em zero, a perda para no zero e os pontos pedidos ficam em `rule_points`; a
-categoria pelas faixas aprovadas (Diamante sem teto). Abertura: a categoria pela contagem, o saldo = início + bônus,
-`opening:{técnico}`, "Abertura: 73 atendimentos concluídos" ("1 atendimento concluído"); não pede o elo ativo (a ativação
-abre os saldos antes de gravar `activated_at`). Ajuste: −10.000 a 10.000, diferente de zero, motivo de 10 a 500
-caracteres (grava o texto limpo), autor, `adjustment:{id do diálogo}`. Estorno: motivo de 10 a 500, os pontos ao
-contrário (com o saldo mínimo), a mesma OS e atividade, `reversal:{id}` e `reverses_id`. Correção = estorno + o
-lançamento de novo.
+lançamento anterior; os pontos aplicados (abaixo); a categoria pelas faixas aprovadas (Diamante sem teto). Abertura: a
+categoria pela contagem, o saldo = início + bônus, `opening:{técnico}`, "Abertura: 73 atendimentos concluídos" ("1
+atendimento concluído"); não pede o elo ativo (a ativação abre os saldos antes de gravar `activated_at`). Ajuste:
+−10.000 a 10.000, diferente de zero, motivo de 10 a 500 caracteres (grava o texto limpo), autor, `adjustment:{id do
+diálogo}`. Estorno: motivo de 10 a 500, a mesma OS e atividade, `reversal:{id}` e `reverses_id`.
+
+**Histórico válido refeito.** Correção = estorno + o lançamento de novo, que entra no lugar da ocorrência; o saldo é o
+do histórico válido refeito: os lançamentos que não são estorno nem foram estornados, cada um com os pontos da regra
+(`rule_points` quando houver, senão `points`), na ordem da ocorrência (o `seq` da 1ª geração daquela `occurrence` no
+livro do técnico), aplicando a partir de 0 o saldo mínimo aprovado agora a cada passo. Os pontos aplicados, sempre com
+o saldo mínimo sobre o saldo atual (`apply_floor`; em zero, a perda para no zero):
+- lançamento novo (geração 0: abertura, ajuste e os do sistema): os da regra; cortados, a regra fica em `rule_points`;
+- estorno: refeito sem o original − refeito com ele; pode dar 0 (o estorno fica registrado). `rule_points` = os
+  aplicados do original ao contrário, quando o estorno aplicou outro;
+- lançamento de novo (geração 1 em diante, por `post`, `open_balance` ou `adjust`, de uma ocorrência cuja última geração
+  foi estornada): entra no lugar da ocorrência (o `seq` da geração 0); refeito com o novo no lugar − refeito sem ele.
+  `rule_points` = os da regra, quando o aplicado foi outro. Ajuste de novo que não muda o saldo: 422
+  `LEVEL_ADJUST_NO_EFFECT`.
+
+O ganho aplicado fica entre 0 e o da regra e a perda, entre a da regra e 0. Com "Pode ficar negativo", tudo fica exato (o
+estorno é −pontos e o lançamento de novo, os pontos da regra). Com "Para em zero", a correção não apaga penalidade nem
+cria pontos: abertura 73 (1.001), abandono −80 (921), estorno da abertura −921 (`rule_points` −1.001, saldo 0) e a
+abertura de novo com 101 atendimentos aplica +1.421 (`rule_points` 1.501), Ouro com 1.421, o mesmo saldo de abrir com
+101 e perder 80.
 
 | código | HTTP | mensagem |
 |---|---|---|
