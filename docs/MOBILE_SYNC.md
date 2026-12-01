@@ -220,6 +220,10 @@ Resultado por operação:
 | `conflict` | `expected_version` desatualizada | descarta ou pergunta ao técnico; atualiza com `ticket` |
 
 - Cada operação roda isolada (SAVEPOINT): uma rejeitada não impede as outras.
+- Impasse com outra gravação (SQLSTATE 40P01 ou 40001) numa operação derruba o lote inteiro: 503 `{"detail": "Outra
+  gravação ao mesmo tempo. Tente de novo"}`, e nada do lote fica gravado. O app trata como servidor fora
+  (`SERVER_DOWN`): a fila fica, a tentativa não conta para a ação e o lote volta na rodada seguinte (desde 01/12/2026;
+  antes a operação voltava `rejected` e o app a descartava).
 - **Reenvie o lote inteiro** se a conexão cair no meio; a idempotência garante que nada duplica.
 - Envie `expected_version` só quando o técnico editou dados vendo uma versão específica.
   Para mudanças de status do próprio técnico, omitir costuma ser o desejado (última ação vale).

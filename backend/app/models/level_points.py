@@ -11,8 +11,8 @@ TRUNCATE da limpeza da demonstração e dos testes não dispara gatilho de linha
 RESTRICT (o lançamento não deixa apagar técnico, autor, OS nem atividade). Só a central vê pontos.
 
 level_rule_changes (`LevelRuleChange`): uma linha por gravação de Configurações › Elo ("seed",
-"save" ou "approve"), com quem (`actor_id` null = Sistema) e o texto de cada regra que mudou
-([{item, from, to}], services/level_rules.value_text).
+"save", "approve" ou "activate"), com quem (`actor_id` null = Sistema) e o texto de cada regra
+que mudou ([{item, from, to}], services/level_rules.value_text).
 
 O gatilho nasce aqui também (event after_create): o banco dos testes vem dos modelos. A migração
 d9e1f3a5b7c2 tem cópias do SQL (tests/test_level_rules_migration.py confere).
@@ -166,8 +166,8 @@ event.listen(
 
 
 class LevelRuleChange(UUIDPrimaryKey, Base):
-    """Histórico de Configurações › Elo: as sugestões preenchidas (seed), cada gravação (save) e
-    cada aprovação (approve)."""
+    """Histórico de Configurações › Elo: as sugestões preenchidas (seed), cada gravação (save),
+    cada aprovação (approve) e a ativação do elo (activate, com a nota)."""
 
     __tablename__ = "level_rule_changes"
     __table_args__ = (Index("ix_level_rule_changes_created", "created_at", "id"),)

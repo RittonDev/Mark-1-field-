@@ -730,7 +730,8 @@ async def prepare(db: AsyncSession, ticket: Ticket, now: datetime) -> None:
     """O 1º passo de todo caminho que grava na OS, com o `now` da operação: trava a linha da OS
     (só a coluna id: nunca relê a OS, que apagaria o que a operação já mudou; a versão segue
     conferida no flush) e, com a marca do histórico sem falha, monta as atividades pelo histórico
-    (eventos de `created_at < now`, a OS de antes da operação) num SAVEPOINT. Marca com falha: não
+    (os eventos nativos de `created_at < now` e todos os do Field Control, a OS de antes da
+    operação) num SAVEPOINT. Marca com falha: não
     tenta de novo. Sem marca: só a trava."""
     from app.services import ticket_activities_history as history
 
