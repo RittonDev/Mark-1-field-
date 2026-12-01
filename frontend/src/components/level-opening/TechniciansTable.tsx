@@ -22,7 +22,7 @@ import { OPERATIONAL_STATUS_COLOR } from "@/lib/technicians";
 import type { LevelOpeningTechnician, UUID } from "@/lib/types";
 import { OPENING_LABELS } from "./data";
 
-/** Linhas na primeira vista e a cada "Mostrar mais" (a base passa de mil técnicos). */
+/** Linhas na primeira vista e a cada "Mostrar mais" (a lista traz todos os técnicos da base). */
 const PAGE = 100;
 
 /** As categorias nos chips, da mais alta à mais baixa. */
