@@ -4,7 +4,7 @@
   ocorrência, com o técnico e a ordem dele (uq_technician_level_entries_seq), a chave da ocorrência
   com a geração (uq_technician_level_entries_occurrence), o estorno (reverses_id, único: um estorno
   por lançamento), os checks ck_technician_level_entries_* (saldo, contadores, 1º lançamento,
-  categoria anterior, estorno, autor, motivo, contagem da abertura, pontos pedidos e o sinal de cada
+  categoria anterior, estorno, autor, motivo, contagem da abertura, pontos da regra e o sinal de cada
   tipo), o índice da OS e as FKs RESTRICT (o lançamento não deixa apagar técnico, autor nem OS).
 - O gatilho technician_level_entries_immutable (BEFORE UPDATE OR DELETE FOR EACH ROW): recusa com
   o erro 23001 (restrict_violation) e o nome dele, para a API responder com a frase (409).
@@ -155,10 +155,11 @@ CHECKS: dict[str, str] = {
     "opening_count": (
         "(kind = 'opening') = (opening_count IS NOT NULL) AND coalesce(opening_count, 0) >= 0"
     ),
-    "rule_points": "rule_points IS NULL OR rule_points < points",
+    "rule_points": "rule_points IS NULL OR rule_points <> points",
     "sign": (
         "(kind = 'opening' AND points >= 0)"
-        " OR (kind IN ('completion', 'on_time') AND points > 0)"
+        " OR (kind IN ('completion', 'on_time') AND points >= 0"
+        " AND coalesce(rule_points, points) > 0)"
         " OR (kind IN ('late', 'abandonment', 'rework_failure') AND points <= 0)"
         " OR (kind = 'adjustment' AND points <> 0)"
         " OR (kind = 'recategorization' AND points = 0)"

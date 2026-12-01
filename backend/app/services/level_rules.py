@@ -20,9 +20,10 @@ abertura); em quem confirma, os ids dos perfis e das pessoas.
 
 Gravar (PUT) e aprovar sobem a versão (outra versão: 409 LEVEL_RULES_CHANGED) sob a trava
 "level-rules" e deixam uma linha em level_rule_changes com o texto das regras (`value_text`); sem a
-linha, gravam o seed antes. Nada mudou, nada é gravado. Só os valores aprovados valem
-(`effective`): o livro de pontos (services/level_ledger.py) lê só eles. Nesta etapa ninguém grava
-`activated_at`: o elo de 12 meses continua valendo e o livro recusa tudo.
+linha, gravam o seed antes. Nada mudou, nada é gravado. Quem confirma muda pelos perfis sem subir a
+versão: só é aprovado com os ids que a tela mostrou (diferentes: o mesmo 409). Só os valores
+aprovados valem (`effective`): o livro de pontos (services/level_ledger.py) lê só eles. Nesta etapa
+ninguém grava `activated_at`: o elo de 12 meses continua valendo e o livro recusa tudo.
 
 Puras (a web repete em lib/levelRules.ts; os limites são lidos pela sonda da web, por isso os
 números sem "_"): tier_for_count, tier_for_balance, opening_balance, apply_floor, value_text,
@@ -48,6 +49,7 @@ from app.models import AccessProfile, LevelRuleChange, SystemSetting, User
 from app.schemas.level_rules import (
     RULE_KEYS,
     RULE_LABELS,
+    LevelConfirmersSeen,
     LevelRulesApprove,
     LevelRulesIn,
     LevelRulesOut,
@@ -749,10 +751,24 @@ async def save(db: AsyncSession, data: LevelRulesIn, actor: User) -> LevelRulesO
     return out(doc, confirmers, can_edit=True)
 
 
+def _seen_value(seen: LevelConfirmersSeen | None) -> dict[str, list[str]] | None:
+    """Os ids de quem confirma que a tela mostrou, como o comparável (`Confirmers.value`): texto,
+    sem repetição e ordenados. None quando a tela não mandou."""
+    if seen is None:
+        return None
+    return {
+        "profiles": sorted({str(item_id) for item_id in seen.profiles}),
+        "people": sorted({str(item_id) for item_id in seen.people}),
+    }
+
+
 async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> LevelRulesOut:
     """Aprova as regras pedidas que estão a validar (com quem e quando e o texto aprovado). Regra
     a definir: 422 LEVEL_RULE_EMPTY "Falta definir: {rótulo}" e nada é aprovado; já aprovada, fica
-    como está (nada a aprovar: nada gravado). Versão lida diferente: 409 LEVEL_RULES_CHANGED."""
+    como está (nada a aprovar: nada gravado). Versão lida diferente: 409 LEVEL_RULES_CHANGED.
+    Quem confirma muda pelos perfis sem subir a versão: a validar, só é aprovado com os ids que a
+    tela mostrou (`data.confirmers`); sem eles ou diferentes dos de agora, 409 LEVEL_RULES_CHANGED
+    e nada é gravado, nem as outras regras do pedido."""
     row, doc = await _locked(db)
     _check_version(doc, data.version)
     asked = set(data.keys)
@@ -763,6 +779,8 @@ async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> Lev
         if state[key] == "pending":
             raise CodedError(RULE_EMPTY.format(label=RULE_LABELS[key]), "LEVEL_RULE_EMPTY", 422)
     todo = [key for key in keys if state[key] == "to_validate"]
+    if "confirmers" in todo and _seen_value(data.confirmers) != confirmers.value:
+        raise CodedError(RULES_CHANGED, "LEVEL_RULES_CHANGED", 409)
     if todo:
         row, at = _row_to_write(db, row)
         values = values_of(doc)

@@ -697,11 +697,12 @@ WIPE_SQL = [
 
 
 async def wipe_demo(db: AsyncSession) -> dict[str, int]:
-    """Apaga os dados de demonstração (mantém admins, equipes, categorias e configurações)."""
+    """Apaga os dados de demonstração (mantém admins, equipes, categorias e configurações). O
+    TRUNCATE não conta linhas (o asyncpg dá −1): fica 0."""
     out: dict[str, int] = {}
     for table, sql in WIPE_SQL:
         result = await db.execute(text(sql))
-        out[table] = result.rowcount or 0  # type: ignore[attr-defined]
+        out[table] = max(result.rowcount or 0, 0)  # type: ignore[attr-defined]
     return out
 
 

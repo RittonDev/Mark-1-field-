@@ -4,9 +4,10 @@ technician_level_entries (`TechnicianLevelEntry`): um lançamento por ocorrênci
 (services/level_ledger.py). O saldo e a categoria do técnico saem do último lançamento dele (o maior
 `seq`): `balance_after = balance_before + points` e `tier_after` pelas faixas aprovadas. Correção é
 estorno (`kind` "reversal", `reverses_id`) mais o lançamento de novo, com a mesma `occurrence` e a
-`generation` seguinte. Nada muda nem se apaga: o gatilho technician_level_entries_immutable recusa
-UPDATE e DELETE (o TRUNCATE da limpeza da demonstração e dos testes não dispara gatilho de linha), e
-as FKs são RESTRICT (o lançamento não deixa apagar técnico, autor nem OS). Só a central vê pontos.
+`generation` seguinte, que entra no lugar da ocorrência: o saldo é o do histórico válido refeito.
+Nada muda nem se apaga: o gatilho technician_level_entries_immutable recusa UPDATE e DELETE (o
+TRUNCATE da limpeza da demonstração e dos testes não dispara gatilho de linha), e as FKs são
+RESTRICT (o lançamento não deixa apagar técnico, autor nem OS). Só a central vê pontos.
 
 level_rule_changes (`LevelRuleChange`): uma linha por gravação de Configurações › Elo ("seed",
 "save" ou "approve"), com quem (`actor_id` null = Sistema) e o texto de cada regra que mudou
@@ -74,12 +75,14 @@ CHECKS: dict[str, str] = {
     "opening_count": (
         "(kind = 'opening') = (opening_count IS NOT NULL) AND coalesce(opening_count, 0) >= 0"
     ),
-    # O pedido pela regra só fica quando o saldo mínimo cortou a perda.
-    "rule_points": "rule_points IS NULL OR rule_points < points",
-    # O sinal de cada tipo (o estorno é livre); tipo fora da lista não entra.
+    # Os pontos da regra só ficam quando o aplicado foi outro.
+    "rule_points": "rule_points IS NULL OR rule_points <> points",
+    # O sinal de cada tipo (o estorno é livre); tipo fora da lista não entra. Conclusão e chegada
+    # no SLA: o lançamento de novo pode aplicar 0, mas a regra é sempre um ganho.
     "sign": (
         "(kind = 'opening' AND points >= 0)"
-        " OR (kind IN ('completion', 'on_time') AND points > 0)"
+        " OR (kind IN ('completion', 'on_time') AND points >= 0"
+        " AND coalesce(rule_points, points) > 0)"
         " OR (kind IN ('late', 'abandonment', 'rework_failure') AND points <= 0)"
         " OR (kind = 'adjustment' AND points <> 0)"
         " OR (kind = 'recategorization' AND points = 0)"
@@ -107,8 +110,9 @@ class TechnicianLevelEntry(UUIDPrimaryKey, Base):
     # 1, 2, 3... por técnico.
     seq: Mapped[int] = mapped_column(Integer)
     kind: Mapped[LevelEntryKind] = mapped_column(str_enum(LevelEntryKind))
-    # Os pontos aplicados (com o sinal) e, quando o saldo mínimo em zero cortou a perda, os pedidos
-    # pela regra.
+    # Os pontos aplicados (com o sinal) e os da regra quando o aplicado foi outro: a perda cortada
+    # pelo saldo mínimo em zero, o estorno (os aplicados do original ao contrário) e o lançamento de
+    # novo (a diferença no histórico válido refeito; services/level_ledger.py).
     points: Mapped[int] = mapped_column(Integer)
     rule_points: Mapped[int | None] = mapped_column(Integer)
     balance_before: Mapped[int] = mapped_column(Integer)

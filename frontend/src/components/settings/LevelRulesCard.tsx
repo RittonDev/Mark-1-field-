@@ -281,7 +281,12 @@ function LevelRulesForm({
             {canEdit && state === "to_validate" ? (
               // O title fica no envoltório: no botão desabilitado ele não aparece.
               <span title={dirty ? "Salve antes de aprovar" : undefined}>
-                <Button size="sm" onClick={() => void askApprove(key)} disabled={dirty || busy} loading={approve.isPending && approve.variables?.keys.includes(key)}>
+                <Button
+                  size="sm"
+                  onClick={() => void askApprove(key)}
+                  disabled={dirty || busy}
+                  loading={approve.isPending && approve.variables?.keys.includes(key)}
+                >
                   Aprovar
                 </Button>
               </span>

@@ -119,11 +119,21 @@ class LevelRulesIn(BaseModel):
     app_reasons: StrictBool
 
 
+class LevelConfirmersSeen(BaseModel):
+    """Os ids de quem confirma que a tela mostrou (`confirmers.profiles` e `confirmers.people` do
+    GET): quem confirma muda pelos perfis de acesso sem subir a versão."""
+
+    profiles: list[uuid.UUID]
+    people: list[uuid.UUID]
+
+
 class LevelRulesApprove(BaseModel):
-    """POST /level-rules/approve: as regras a aprovar (1 a 13) e a versão lida."""
+    """POST /level-rules/approve: as regras a aprovar (1 a 13), a versão lida e, para aprovar quem
+    confirma, os ids que a tela mostrou (sem eles ou diferentes dos de agora: 409)."""
 
     version: StrictInt = Field(ge=1)
     keys: list[LevelRuleKey] = Field(min_length=1, max_length=len(RULE_KEYS))
+    confirmers: LevelConfirmersSeen | None = None
 
 
 # ------------------------------------------------------------------ saída

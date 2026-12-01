@@ -408,8 +408,15 @@ async def _put(client: AsyncClient, headers: dict, rules: dict, **changes: Any) 
     return r.json()
 
 
+def _seen(rules: dict) -> dict[str, list[str]]:
+    """Os ids de quem confirma que a tela mostrou (o `confirmers` do GET)."""
+    shown = rules["confirmers"]
+    return {group: [ref["id"] for ref in shown[group]] for group in ("profiles", "people")}
+
+
 async def _approve(client: AsyncClient, headers: dict, rules: dict, *keys: str) -> dict:
-    body = {"version": rules["version"], "keys": list(keys)}
+    """Aprova como a tela: a versão e os ids de quem confirma lidos (`rules`)."""
+    body = {"version": rules["version"], "keys": list(keys), "confirmers": _seen(rules)}
     r = await client.post(f"{API}/level-rules/approve", json=body, headers=headers)
     assert r.status_code == 200, r.text
     return r.json()

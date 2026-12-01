@@ -57,8 +57,9 @@ async def approve_level_rules(
     body: LevelRulesApprove, db: DB, user: SettingsManager
 ) -> LevelRulesOut:
     """Aprova as regras a validar, com quem e quando: 422 LEVEL_RULE_EMPTY "Falta definir:
-    {rótulo}" e 409 LEVEL_RULES_CHANGED; a já aprovada fica como está. Quem confirma é aprovado
-    como os perfis de acesso estão agora (os padrão que faltarem são criados antes)."""
+    {rótulo}" e 409 LEVEL_RULES_CHANGED; a já aprovada fica como está. Quem confirma só é aprovado
+    com os perfis e pessoas que a tela mostrou (409 se mudaram; `confirmers` com os ids do GET); os
+    perfis padrão que faltarem são criados antes."""
     await access.ensure_system_profiles(db)
     out = await svc.approve(db, body, user)
     await db.commit()
