@@ -131,7 +131,10 @@ function lossProblem(text: string, min: number): string | null {
   return intProblem(text, min, LEVEL_RULE_LIMITS.lossMax);
 }
 
-/** Os inícios de uma tabela de categorias: cada um na faixa e maior que o de baixo (o erro da ordem fica no de cima). */
+/**
+ * Os inícios de uma tabela de categorias, como o servidor (`_band_problems`): cada um na faixa e maior que o da categoria
+ * de baixo quando esse está na faixa (o erro da ordem fica no de cima). Devolve os inícios só sem nenhum erro.
+ */
 function bandProblems<T extends LevelTier>(
   texts: Record<T, string>,
   tiers: T[],
@@ -139,22 +142,27 @@ function bandProblems<T extends LevelTier>(
   max: number,
   field: (tier: T) => LevelRuleField,
   out: LevelRuleProblems,
-): Map<T, number> {
-  const valid = new Map<T, number>();
+): Map<T, number> | null {
+  const starts = new Map<T, number>();
+  let ok = true;
+  let previous: T | null = null;
   for (const tier of tiers) {
     const problem = intProblem(texts[tier], min, max);
-    if (problem) out[field(tier)] = problem;
-    else valid.set(tier, readInt(texts[tier]) as number);
-  }
-  for (let i = 1; i < tiers.length; i++) {
-    const lower = valid.get(tiers[i - 1]);
-    const upper = valid.get(tiers[i]);
-    if (lower !== undefined && upper !== undefined && upper <= lower) {
-      out[field(tiers[i])] = `O início ${LEVEL_TIER_OF[tiers[i]]} tem de ser maior que o ${LEVEL_TIER_OF[tiers[i - 1]]}.`;
-      valid.delete(tiers[i]);
+    if (problem) {
+      out[field(tier)] = problem;
+      ok = false;
+      previous = null;
+      continue;
     }
+    const start = readInt(texts[tier]) as number;
+    if (previous !== null && start <= (starts.get(previous) as number)) {
+      out[field(tier)] = `O início ${LEVEL_TIER_OF[tier]} tem de ser maior que o ${LEVEL_TIER_OF[previous]}.`;
+      ok = false;
+    }
+    starts.set(tier, start);
+    previous = tier;
   }
-  return valid;
+  return ok ? starts : null;
 }
 
 /**
@@ -168,10 +176,11 @@ export function levelRuleProblems(draft: LevelRuleDraft): LevelRuleProblems {
   bandProblems(draft.count_bands, LEVEL_COUNT_TIERS, 1, limits.countMax, (tier) => `count_bands.${tier}`, out);
   const points = bandProblems(draft.points_bands, TIERS, 0, limits.pointsMax, (tier) => `points_bands.${tier}`, out);
 
-  // A abertura (início + bônus) fica dentro da faixa: o erro é o da primeira categoria que passa do fim.
+  // A abertura (início + bônus) fica dentro da faixa: o erro é o da primeira categoria que passa do fim (com as faixas
+  // de pontos certas; com erro nelas, a abertura espera).
   const bonusProblem = intProblem(draft.opening_bonus, 0, limits.pointsMax);
   if (bonusProblem) out.opening_bonus = bonusProblem;
-  else if (points.size === TIERS.length) {
+  else if (points) {
     const bonus = readInt(draft.opening_bonus) as number;
     for (let i = 0; i < TIERS.length - 1; i++) {
       const open = (points.get(TIERS[i]) as number) + bonus;

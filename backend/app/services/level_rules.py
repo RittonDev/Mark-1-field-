@@ -662,23 +662,20 @@ def _person(user: User) -> dict[str, str]:
     return {"id": str(user.id), "name": user.name}
 
 
-def _after(moment: datetime | None) -> datetime:
-    """Agora, sempre depois de `moment` (o seed gravado na mesma transação fica antes)."""
-    now = utcnow()
-    if moment is not None and now <= moment:
-        return moment + timedelta(microseconds=1)
-    return now
-
-
-async def _locked_row(db: AsyncSession) -> tuple[SystemSetting, datetime | None]:
-    """Trava e lê a linha; sem ela, grava o seed antes (o documento padrão e o 1º histórico, como
-    a migração). Devolve a linha e o instante do seed gravado agora (None se já havia)."""
+async def _locked(db: AsyncSession) -> tuple[SystemSetting | None, dict[str, Any]]:
+    """Trava e lê a linha (None sem ela) e o documento, completo e numa cópia nova."""
     await _lock(db)
     row = await _row(db)
+    return row, normalize(row.value if row is not None else None)
+
+
+def _row_to_write(db: AsyncSession, row: SystemSetting | None) -> tuple[SystemSetting, datetime]:
+    """A linha a gravar e o instante da gravação. Sem a linha, grava antes o seed (o documento
+    padrão e o 1º histórico, como a migração), um instante antes da gravação."""
+    now = utcnow()
     if row is not None:
-        return row, None
-    seeded = utcnow()
-    row = SystemSetting(key=SETTING_KEY, value=default_doc(), updated_at=seeded)
+        return row, now
+    row = SystemSetting(key=SETTING_KEY, value=default_doc(), updated_at=now)
     db.add(row)
     db.add(
         LevelRuleChange(
@@ -686,11 +683,10 @@ async def _locked_row(db: AsyncSession) -> tuple[SystemSetting, datetime | None]
             action="seed",
             changes=seed_changes(),
             note=SEED_NOTE,
-            created_at=seeded,
+            created_at=now,
         )
     )
-    await db.flush()
-    return row, seeded
+    return row, now + timedelta(microseconds=1)
 
 
 def _check_version(doc: Mapping[str, Any], version: int) -> None:
@@ -730,8 +726,7 @@ async def save(db: AsyncSession, data: LevelRulesIn, actor: User) -> LevelRulesO
     LEVEL_RULES_CHANGED; valor inválido: 422 LEVEL_RULE_INVALID com o 1º problema. Nada mudou,
     nada é gravado. O histórico leva o texto que mudou (a abertura também quando mudam as
     faixas)."""
-    row, seeded = await _locked_row(db)
-    doc = normalize(row.value)
+    row, doc = await _locked(db)
     _check_version(doc, data.version)
     new = values_in(data)
     validate(new)
@@ -739,7 +734,7 @@ async def save(db: AsyncSession, data: LevelRulesIn, actor: User) -> LevelRulesO
     confirmers = await current_confirmers(db)
     changed = [key for key in VALUE_KEYS if new[key] != old[key]]
     if changed:
-        at = _after(seeded)
+        row, at = _row_to_write(db, row)
         for key in changed:
             item = doc["items"][key]
             item["value"] = copy.deepcopy(new[key])
@@ -760,8 +755,7 @@ async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> Lev
     """Aprova as regras pedidas que estão a validar (com quem e quando e o texto aprovado). Regra
     a definir: 422 LEVEL_RULE_EMPTY "Falta definir: {rótulo}" e nada é aprovado; já aprovada, fica
     como está (nada a aprovar: nada gravado). Versão lida diferente: 409 LEVEL_RULES_CHANGED."""
-    row, seeded = await _locked_row(db)
-    doc = normalize(row.value)
+    row, doc = await _locked(db)
     _check_version(doc, data.version)
     asked = set(data.keys)
     keys = [key for key in RULE_KEYS if key in asked]
@@ -772,7 +766,7 @@ async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> Lev
             raise CodedError(RULE_EMPTY.format(label=RULE_LABELS[key]), "LEVEL_RULE_EMPTY", 422)
     todo = [key for key in keys if state[key] == "to_validate"]
     if todo:
-        at = _after(seeded)
+        row, at = _row_to_write(db, row)
         values = values_of(doc)
         changes: list[dict[str, Any]] = []
         for key in todo:

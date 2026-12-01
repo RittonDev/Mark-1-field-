@@ -46,6 +46,7 @@ async def get_level_rules(db: DB, user: SettingsView) -> LevelRulesOut:
 async def put_level_rules(body: LevelRulesIn, db: DB, user: SettingsManager) -> LevelRulesOut:
     """Grava os 12 valores com a versão lida: 409 LEVEL_RULES_CHANGED (outra versão) e 422
     LEVEL_RULE_INVALID ("{rótulo}: {problema}"). O que mudou fica "a validar"."""
+    await access.ensure_system_profiles(db)
     out = await svc.save(db, body, user)
     await db.commit()
     return out
@@ -56,7 +57,9 @@ async def approve_level_rules(
     body: LevelRulesApprove, db: DB, user: SettingsManager
 ) -> LevelRulesOut:
     """Aprova as regras a validar, com quem e quando: 422 LEVEL_RULE_EMPTY "Falta definir:
-    {rótulo}" e 409 LEVEL_RULES_CHANGED; a já aprovada fica como está."""
+    {rótulo}" e 409 LEVEL_RULES_CHANGED; a já aprovada fica como está. Quem confirma é aprovado
+    como os perfis de acesso estão agora (os padrão que faltarem são criados antes)."""
+    await access.ensure_system_profiles(db)
     out = await svc.approve(db, body, user)
     await db.commit()
     return out

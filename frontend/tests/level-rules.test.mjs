@@ -270,6 +270,27 @@ describe("levelRuleProblems: as mensagens da tela (as do servidor, com ponto)", 
     });
   });
 
+  it("ordem como o servidor: cada início contra o de baixo na faixa, mesmo com erro de ordem nele", () => {
+    // Prata abaixo do Bronze e Ouro abaixo da Prata: os dois erros (o Ouro compara com a Prata digitada).
+    assert.deepEqual(levelRuleProblems(withPoints({ silver: "50", gold: "40" })), {
+      "points_bands.silver": "O início da Prata tem de ser maior que o do Bronze.",
+      "points_bands.gold": "O início do Ouro tem de ser maior que o da Prata.",
+    });
+    // Prata fora da faixa: o Ouro não tem com quem comparar (só a faixa dele conta).
+    assert.deepEqual(levelRuleProblems(withPoints({ silver: "x", gold: "50" })), {
+      "points_bands.silver": "Use um número inteiro de 0 a 1.000.000.",
+    });
+    // Erro de ordem nas faixas de pontos: a abertura espera, mesmo com o bônus que passaria do fim.
+    assert.deepEqual(levelRuleProblems(draft({ points_bands: { ...draftOf(QA).points_bands, gold: "901" }, opening_bonus: "900" })), {
+      "points_bands.gold": "O início do Ouro tem de ser maior que o da Prata.",
+    });
+    // Erro só na contagem não segura a conta da abertura.
+    assert.deepEqual(levelRuleProblems(draft({ count_bands: { ...draftOf(QA).count_bands, gold: "51" }, opening_bonus: "500" })), {
+      "count_bands.gold": "O início do Ouro tem de ser maior que o da Prata.",
+      opening_bonus: "Com este bônus, a abertura da Prata (1.401) passa do fim da faixa (1.400).",
+    });
+  });
+
   it("bônus: de 0 a 1.000.000, e a abertura dentro da faixa (a primeira que passa)", () => {
     assert.deepEqual(levelRuleProblems(draft({ opening_bonus: "500" })), {
       opening_bonus: "Com este bônus, a abertura da Prata (1.401) passa do fim da faixa (1.400).",
@@ -406,6 +427,9 @@ describe("formulário", () => {
   });
 });
 
+/** O texto de um arquivo com as quebras de linha do Linux (o checkout no Windows vem com CRLF). */
+const readText = (url) => readFileSync(url, "utf8").replace(/\r\n/g, "\n");
+
 /** O inteiro de uma constante de um módulo Python: `NOME = 80`, `NOME: int = 80`, `OUTRO, NOME = 10, 500`, `NOME = 100_000`. */
 function pythonInt(text, name) {
   for (const m of text.matchAll(/^([A-Z_][A-Z0-9_]*(?:\s*,\s*[A-Z_][A-Z0-9_]*)*)\s*(?::[^=\n]*)?=\s*([^\n#]+)/gm)) {
@@ -441,6 +465,18 @@ function pythonBlock(text, name) {
 
 /** As strings de uma tupla ou lista Python, na ordem. */
 const pythonStrings = (block) => [...block.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+
+/**
+ * As chaves de `name`, na ordem: a tupla ou lista escrita (`RULE_KEYS = ("a", "b")`) ou tirada de um dict do mesmo módulo
+ * (`RULE_KEYS = tuple(RULE_LABELS)`: as chaves do dict, na ordem em que estão escritas).
+ */
+function pythonKeys(text, name) {
+  const block = pythonBlock(text, name);
+  if (block !== undefined) return pythonStrings(block);
+  const source = new RegExp(`^${name}\\b[^=\\n]*=\\s*(?:tuple|list)\\(\\s*([A-Za-z_]\\w*)\\s*\\)`, "m").exec(text);
+  const dict = source ? pythonBlock(text, source[1]) : undefined;
+  return dict === undefined ? undefined : Object.keys(pythonLabels(dict));
+}
 
 /**
  * Os pares de um dict Python de rótulos: `"chave": "Rótulo"` ou `Enum.MEMBRO: "Rótulo"` (o membro vira o valor pela classe
@@ -480,17 +516,33 @@ describe("leitura do backend (as funções da sonda)", () => {
     assert.deepEqual(pythonStrings(pythonBlock(schema, "RULE_KEYS")), ["count_bands", "points_bands"]);
     assert.deepEqual(pythonStrings(pythonBlock('PAIRS = ("a)", "b")\n', "PAIRS")), ["a)", "b"]);
     assert.deepEqual(pythonLabels(pythonBlock(schema, "RULE_LABELS")), { count_bands: "Abertura por atendimentos" });
+    assert.deepEqual(pythonKeys(schema, "RULE_KEYS"), ["count_bands", "points_bands"]);
+    const derived = 'RULE_LABELS: dict[str, str] = {\n    "late": "Chegada fora do SLA",\n    "count_bands": "Abertura por atendimentos",\n}\nRULE_KEYS: tuple[str, ...] = tuple(RULE_LABELS)\n';
+    assert.deepEqual(pythonKeys(derived, "RULE_KEYS"), ["late", "count_bands"]);
+    assert.equal(pythonKeys("RULE_KEYS = tuple(OUTRO)\n", "RULE_KEYS"), undefined);
 
-    const enums = 'class LevelEntryKind(StrEnum):\n    """Tipo."""\n\n    OPENING = "opening"\n    ON_TIME = "on_time"\n\n\nclass Outro(StrEnum):\n    OPENING = "x"\n';
+    const enums = 'class LevelEntryKind(StrEnum):\n    """Tipo."""\n\n    OPENING = "opening"\n    ON_TIME = "on_time"  # comentário\n\n\nclass Outro(StrEnum):\n    OPENING = "x"\n';
     const labels = 'LEVEL_ENTRY_KIND_LABELS = {\n    LevelEntryKind.OPENING: "Abertura",\n    LevelEntryKind.ON_TIME: "Chegada dentro do SLA",\n}\n';
     assert.deepEqual(pythonLabels(pythonBlock(labels, "LEVEL_ENTRY_KIND_LABELS"), enums), {
       opening: "Abertura",
       on_time: "Chegada dentro do SLA",
     });
+    // O valor sai da classe do enum (não do nome do membro em minúsculas).
+    const renamed = 'class LevelEntryKind(StrEnum):\n    FIX = "rework_failure"\n';
+    assert.deepEqual(pythonLabels('    LevelEntryKind.FIX: "Retorno com falha confirmada",\n', renamed), {
+      rework_failure: "Retorno com falha confirmada",
+    });
 
     const perms = 'CONFIRM: tuple[Level, ...] = ("none", "edit")\nITEMS = (\n    Item(\n        "base.level_confirm",\n        "Elo: confirmar ocorrências",\n        "/pendencias-elo",\n        CONFIRM,\n        "Confirmar ou dispensar abandono e retorno",\n    ),\n)\n';
     assert.deepEqual(pythonItem(perms, "base.level_confirm"), CONFIRM_ITEM);
     assert.equal(pythonItem(perms, "base.technicians"), undefined);
+  });
+
+  it("readText: o arquivo com CRLF lido com as quebras do Linux", () => {
+    const url = new URL("../src/lib/levelRules.ts", import.meta.url);
+    const text = readText(url);
+    assert.ok(!text.includes("\r"));
+    assert.equal(text, readFileSync(url, "utf8").replace(/\r/g, ""));
   });
 });
 

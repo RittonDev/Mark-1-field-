@@ -156,10 +156,13 @@ function LevelRulesForm({
   const confirm = useConfirm();
   const formId = useId();
   const canEdit = rules.can_edit;
-  const [draft, setDraft] = useState(() => draftOf(rules.values));
+  const initial = useMemo(() => draftOf(rules.values), [rules.values]);
+  const [draft, setDraft] = useState(initial);
   const problems = useMemo(() => levelRuleProblems(draft), [draft]);
   const values = useMemo(() => valuesOf(draft), [draft]);
-  const dirty = canEdit && !sameLevelValues(values, rules.values);
+  // Com erro na tela, alterado é o texto diferente do salvo (um valor salvo fora das regras da tela não abre a barra).
+  const dirty =
+    canEdit && (values ? !sameLevelValues(values, rules.values) : JSON.stringify(draft) !== JSON.stringify(initial));
   useLeaveGuard(dirty, "As regras do elo alteradas ainda não foram salvas.");
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
 
@@ -182,7 +185,9 @@ function LevelRulesForm({
       toast({ title: "Regras do elo salvas", tone: "success" });
     },
     onError: (error) => {
-      if (!conflict(error)) toast({ title: "Não foi possível salvar as regras", description: errorMessage(error), tone: "error" });
+      // 409: busca a versão nova por trás (o formulário fica com o digitado; Descartar já cai nela).
+      if (conflict(error)) void queryClient.invalidateQueries({ queryKey: LEVEL_RULES_KEY });
+      else toast({ title: "Não foi possível salvar as regras", description: errorMessage(error), tone: "error" });
     },
   });
 
@@ -216,7 +221,7 @@ function LevelRulesForm({
 
   const discard = () => {
     save.reset();
-    setDraft(draftOf(rules.values));
+    setDraft(initial);
   };
 
   const askApprove = async (key: LevelRuleKey) => {
@@ -719,7 +724,7 @@ function Preview({ draft, problems }: { draft: LevelRuleDraft; problems: LevelRu
       {bands ? null : <p className="text-xs font-medium text-red-600 dark:text-red-400">Corrija as faixas.</p>}
       <div className="grid gap-4 md:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <Field label="Atendimentos concluídos" error={countBad ? "Use um número inteiro." : null}>
+          <Field label="Atendimentos concluídos" error={countBad ? "Use um número inteiro a partir de 0." : null}>
             <Input
               inputMode="numeric"
               autoComplete="off"
