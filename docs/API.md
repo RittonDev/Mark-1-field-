@@ -3803,14 +3803,14 @@ improdutiva, os horários corrigidos): OS ainda marcada (falha registrada) → n
 efeitos para o livro de pontos (`level_hooks.on_completed` e `on_corrected`), cada um no seu SAVEPOINT (erro de regra do
 livro ou do banco desfaz só o efeito e vai para o log; impasse e falha de serialização sobem). No PATCH, a agenda entra
 depois do técnico e antes dos auxiliares: quem sai fica com a agenda dele, a atividade nova pega a já gravada e os
-auxiliares novos caem nela. O `push` do sync trava as linhas de todas as OS do lote, em ordem de id, antes das operações;
-o fechamento automático trava as OS em ordem de id e pula as travadas (a OS em edição fecha na rodada seguinte),
-conferindo a situação sob a trava. No `push`, o impasse (40P01) ou a falha de serialização (40001) de uma operação sobe
-(`db.errors.retryable`): o lote inteiro responde 503 `{"detail": "Outra gravação ao mesmo tempo. Tente de novo"}` (o
-`CONCURRENT_WRITE` de `main.py`, sem `code`) sem gravar nada, nem as operações anteriores do lote, nem o registro delas,
-nem aviso em tempo real; o app mantém a fila e reenvia o lote (`SERVER_DOWN` em `mobile/src/lib/sync.ts`; as operações
-são idempotentes por `client_op_id`). Antes virava `rejected`, e o app descartava a ação. Os outros erros de uma
-operação continuam virando `rejected`.
+auxiliares novos caem nela. O `push` do sync trava as linhas de todas as OS do lote, em ordem de id, antes das
+operações; o fechamento automático trava as OS em ordem de id e pula as travadas (a OS em edição fecha na rodada
+seguinte), conferindo a situação sob a trava. No `push`, o impasse (40P01) ou a falha de serialização (40001) de uma
+operação sobe (`db.errors.retryable`): o lote inteiro responde 503
+`{"detail": "Outra gravação ao mesmo tempo. Tente de novo"}` (o `CONCURRENT_WRITE` de `main.py`, sem `code`) sem
+gravar nada, nem as operações anteriores do lote, nem o registro delas, nem aviso em tempo real; o app mantém a fila e
+reenvia o lote (`SERVER_DOWN` em `mobile/src/lib/sync.ts`; as operações são idempotentes por `client_op_id`). Antes
+virava `rejected`, e o app descartava a ação. Os outros erros de uma operação continuam virando `rejected`.
 
 **Histórico.** A marca (`ticket_activity_backfill`) vem da migração (toda OS que existia) e do importador do Field
 Control (cada OS que ele insere, na mesma transação; a pulada por já existir não é marcada; o `--report` conta as
@@ -3826,16 +3826,17 @@ pontos.
   normalização da migração `e4b6d8f0a2c3`), e a chegada da concluída vem do apontamento do Field Control. A âncora que é
   a única com a hora de uma cancelada fica separada (a cancelada sem completedAt fica na hora da criação da task): a
   concluída ou a improdutiva só fica com ela quando não sobra outra (a task criada no instante do cancelamento, ou a
-  cancelada sem âncora própria). Depois as canceladas: a âncora livre de hora igual, senão a mais antiga até a hora delas.
-  Âncora sem desfecho fica `unfinished` (o fim é o desfecho ou a âncora seguinte, senão o último evento do Field Control
-  da OS) ou, na OS aberta com o técnico dela, a aberta. Fonte da chegada `fieldcontrol`, sem agenda nem auxiliares.
-- Nativas e as OS do Field Control com eventos nativos: os eventos alimentam a mesma máquina, em ordem, partindo do que o
-  Field Control montou. "Corrigir horários" move eventos de qualquer origem (a saída, a 1ª chegada e a última conclusão,
-  também os do Field Control): por isso a montagem desfaz as correções em todos os eventos antes de montar (o Field
-  Control monta com as horas de antes), e o `times_corrected` aplica a R6 na hora dele, como o gancho. A OS do Field
-  Control corrigida antes da marca (ou com a marca em falha) fica igual à corrigida depois, menos quando outro evento com
-  o mesmo destino já está na hora antiga (OS do Field Control com várias visitas: o antigo gravado é o início de outra
-  task, e a 1ª visita fica sem a chegada).
+  cancelada sem âncora própria). Depois as canceladas: a âncora livre de hora igual, senão a mais antiga até a hora
+  delas. Âncora sem desfecho fica `unfinished` (o fim é o desfecho ou a âncora seguinte, senão o último evento do Field
+  Control da OS) ou, na OS aberta com o técnico dela, a aberta. Fonte da chegada `fieldcontrol`, sem agenda nem
+  auxiliares.
+- Nativas e as OS do Field Control com eventos nativos: os eventos alimentam a mesma máquina, em ordem, partindo do
+  que o Field Control montou. "Corrigir horários" move eventos de qualquer origem (a saída, a 1ª chegada e a última
+  conclusão, também os do Field Control): por isso a montagem desfaz as correções em todos os eventos antes de montar
+  (o Field Control monta com as horas de antes), e o `times_corrected` aplica a R6 na hora dele, como o gancho. A OS do
+  Field Control corrigida antes da marca (ou com a marca em falha) fica igual à corrigida depois, menos quando outro
+  evento com o mesmo destino já está na hora antiga (OS do Field Control com várias visitas: o antigo gravado é o
+  início de outra task, e a 1ª visita fica sem a chegada).
 - Lotes de até 100 OS, cada um na sua sessão e transação (`FOR UPDATE OF t SKIP LOCKED`: a OS em edição fica para o
   `prepare` dela). Job "Atividades do histórico", a última rotina das rotinas periódicas (a primeira rodada 10 min depois
   da subida): blocos até o limite ou o tempo, cada um com o seu commit. Idempotente: OS sem marca nunca é remontada.
@@ -3903,8 +3904,8 @@ publicadas).
       marca todas as OS de novo e remonta pelo histórico) e as revisões da abertura do elo;
    2. recoloque o código antigo **e** apague do contêiner
       `/app/alembic/versions/20261201_e2a4c6e8f0b1_atividades_e_abertura_do_elo.py`: o `docker cp` por cima não apaga
-      arquivo, e com ele lá o `alembic upgrade head` do start aplica a migração de novo, sem erro e sem os ganchos (as OS
-      que o código antigo criar ficam sem marca e sem atividade, fora da abertura do elo);
+      arquivo, e com ele lá o `alembic upgrade head` do start aplica a migração de novo, sem erro e sem os ganchos
+      (as OS que o código antigo criar ficam sem marca e sem atividade, fora da abertura do elo);
    3. reinicie, confira no contêiner que `alembic current` dá `d9e1f3a5b7c2` e volte a web anterior.
 
    Depois da ativação não há volta: com uma linha em `level_openings` ou um lançamento do livro com `activity_id`,
