@@ -102,6 +102,7 @@ from app.services import (
     storage,
     tag_rules,
     technician_status,
+    ticket_activities,
 )
 from app.services import field as field_rules
 from app.services import payouts as payouts_svc
@@ -626,7 +627,7 @@ def _check_schedule(start: datetime | None, end: datetime | None) -> None:
 # --------------------------------------------------------------------------- status
 
 
-def _change_status(
+async def _change_status(
     db: AsyncSession,
     ticket: Ticket,
     to: TicketStatus,
@@ -636,7 +637,8 @@ def _change_status(
     note: str | None = None,
     data: dict[str, Any] | None = None,
 ) -> None:
-    """Aplica a mudança de status com efeitos de SLA e datas. Não valida permissão."""
+    """Aplica a mudança de status com efeitos de SLA e datas. Não valida permissão. Depois da
+    mudança, as atividades da OS acompanham (services/ticket_activities.py, R2)."""
     from_status = ticket.status
     if to in SLA_PAUSED_STATUSES and from_status not in SLA_PAUSED_STATUSES:
         sla.pause(ticket, now)
@@ -706,9 +708,10 @@ def _change_status(
         now=now,
     )
     queue_event(db, "status_changed", ticket, actor, payload)
+    await ticket_activities.on_status(db, ticket, from_status, to, actor, now=now, data=data)
 
 
-# Usado também pelo portal do cliente (cancelamento pelo próprio cliente).
+# Usado também pelo portal do cliente (cancelamento pelo próprio cliente). Assíncrono: await.
 change_status = _change_status
 
 
@@ -1027,14 +1030,20 @@ async def _assign(
     "outro técnico aceitou"). O técnico que entra precisa do acesso ao app e de estar Ativo na
     operação (_ensure_enters); salvar a OS com o mesmo responsável não confere de novo (a
     central cortou o acesso ao bloquear: a OS continua com ele), e a indisponibilidade não trava
-    (a web avisa)."""
+    (a web avisa).
+
+    OS resolvida ou fechada: trocar o técnico é corrigir quem atendeu, não entregar a OS. O novo
+    responsável só precisa ser da equipe (técnico de qualquer situação e acesso, ou da gestão), o
+    evento `assigned` leva `data.correction` e ninguém recebe push. A atividade concluída passa
+    para ele (services/ticket_activities.py, R1)."""
     prev_id = ticket.assignee_id
+    correction = ticket.status in ticket_activities.DONE_STATES
     assignee: User | None = None
     if assignee_id is not None:
         assignee = await db.get(User, assignee_id)
         if assignee is None or not assignee.is_staff:
             raise WorkflowError(ASSIGNEE_INVALID)
-        if assignee_id != prev_id:
+        if assignee_id != prev_id and not correction:
             _ensure_enters(assignee, ASSIGNEE_INVALID)
 
     team_changed = False
@@ -1059,13 +1068,18 @@ async def _assign(
     # Quem passa a responsável deixa de ser "outro técnico" da mesma visita.
     if assignee_id is not None and any(h.id == assignee_id for h in ticket.helpers):
         ticket.helpers = [h for h in ticket.helpers if h.id != assignee_id]
-    data = {
+    if prev_id != assignee_id:
+        await ticket_activities.on_assignee(db, ticket, prev_id, assignee_id, actor, now=now)
+    data: dict[str, Any] = {
         "from_name": prev_name,
         "to_name": assignee.name if assignee else None,
         "team_id": _jsonable(ticket.team_id),
     }
     if via is not None:
         data["via"] = via
+    if correction:
+        # Corrigir quem atendeu (a OS já foi concluída): sem push de "Nova OS atribuída".
+        data["correction"] = True
     record_event(
         db,
         ticket,
@@ -1087,11 +1101,11 @@ async def _assign(
 
     if assignee_id is None:
         if ticket.status in FIELD_ACTIVE:
-            _change_status(db, ticket, S.NEW, actor, now=now, note="Responsável removido")
+            await _change_status(db, ticket, S.NEW, actor, now=now, note="Responsável removido")
     elif ticket.status in (S.NEW, S.TRIAGE, S.REOPENED):
-        _change_status(db, ticket, S.ASSIGNED, actor, now=now, note=status_note)
+        await _change_status(db, ticket, S.ASSIGNED, actor, now=now, note=status_note)
     elif ticket.status in (S.EN_ROUTE, S.IN_PROGRESS) and prev_id not in (None, assignee_id):
-        _change_status(db, ticket, S.ASSIGNED, actor, now=now, note="Troca de responsável")
+        await _change_status(db, ticket, S.ASSIGNED, actor, now=now, note="Troca de responsável")
 
 
 OWNER_INVALID = "Escolha um analista ou gestor"
@@ -1311,6 +1325,8 @@ async def _set_helpers(
         {**data, "added_ids": ids["added_ids"]},
         previous_helper_ids=[h.id for h in removed],
     )
+    # Os auxiliares da atividade em aberto acompanham (R5).
+    await ticket_activities.on_helpers(db, ticket, now=now)
     return True
 
 
@@ -1510,6 +1526,9 @@ async def create_ticket(db: AsyncSession, data: TicketCreate, actor: User) -> Ti
         if not actor.can_manage_tickets and data.assignee_id != actor.id:
             raise PermissionDenied("Técnicos só podem atribuir a OS a si mesmos")
         await _assign(db, ticket, data.assignee_id, None, actor, now=now)
+        # A agenda da abertura vai para a atividade, mesmo no passado (com o carimbo de agora).
+        if ticket.scheduled_start is not None or ticket.scheduled_end is not None:
+            await ticket_activities.on_schedule(db, ticket, actor, now=now)
     return ticket
 
 
