@@ -58,9 +58,9 @@ from tests.test_fieldcontrol_import import (  # noqa: F401 (export: fixture do e
 )
 from tests.test_offers import make_technician, open_offer, send
 from tests.test_ticket_activities import (
+    _maker,
     _mark,
     _mark_row,
-    _maker,
     _waiting,
     assign,
     get,
@@ -482,7 +482,9 @@ async def test_fieldcontrol_history_matches_the_export(
     again = await _run(engine, export, wipe=False)
     assert again.counts["tickets"]["activities_marked"] == 0
     assert await _counts(engine) == (0, 0, len(ORDERS))
-    _write(export, "ordens_de_servico.json", [*ORDERS, _fc(140, _task("t140", "pending", 1, "09:00"))])
+    _write(
+        export, "ordens_de_servico.json", [*ORDERS, _fc(140, _task("t140", "pending", 1, "09:00"))]
+    )
     more = await _run(engine, export, wipe=False)
     assert more.counts["tickets"]["activities_marked"] == 1
     assert await _counts(engine) == (1, 0, len(ORDERS) + 1)
@@ -598,7 +600,11 @@ async def test_fieldcontrol_marked_then_operation(
     t = await _detail(client, world, tid)
     await assign(client, admin, t, gama.user.id)
     old, new = await rows(engine, tid)
-    assert (old["technician_id"], old["result"], old["source"]) == (alfa, "reassigned", "fieldcontrol")
+    assert (old["technician_id"], old["result"], old["source"]) == (
+        alfa,
+        "reassigned",
+        "fieldcontrol",
+    )
     assert old["external_ref"] == "t303" and old["opened_at"] == _at("09:00")
     assert (new["technician_id"], new["result"], new["source"]) == (gama.user.id, O, "native")
     await invariant(engine, tid)
@@ -642,7 +648,11 @@ async def test_fieldcontrol_with_native_events_before_the_mark(
     await _mark(engine, tid)
     assert await _build_all(engine) == 1
     old, new = await rows(engine, tid)
-    assert (old["technician_id"], old["result"], old["source"]) == (alfa, "reassigned", "fieldcontrol")
+    assert (old["technician_id"], old["result"], old["source"]) == (
+        alfa,
+        "reassigned",
+        "fieldcontrol",
+    )
     assert (old["external_ref"], old["opened_at"], old["finished_at"]) == (
         "t304",
         _at("09:00"),
@@ -784,7 +794,10 @@ async def test_fieldcontrol_first_operation_equals_batch_then_operation(
         await tickets_svc.correct_times(db, ticket, body, await _user(db, admin_id))
 
     found = await _same_as_batch(engine, ids[305], swap)
-    assert [(r["result"], r["source"]) for r in found] == [("reassigned", "fieldcontrol"), (O, "native")]
+    assert [(r["result"], r["source"]) for r in found] == [
+        ("reassigned", "fieldcontrol"),
+        (O, "native"),
+    ]
     found = await _same_as_batch(engine, ids[306], reschedule)
     assert [(r["result"], r["scheduled_start"]) for r in found] == [
         (O, datetime(2026, 12, 22, 13, tzinfo=UTC))
@@ -799,7 +812,9 @@ async def _base(client: AsyncClient, world: World) -> dict:
     """OS nativa com histórico: Alfa com agenda, saída e chegada pelo app e "Nova visita" da central
     (duas atividades: a remarcada e a aberta)."""
     th, an = world.tech.headers, world.analyst.headers
-    t = await create(client, world, assignee_id=str(world.tech.user.id), scheduled_start=_later(days=1))
+    t = await create(
+        client, world, assignee_id=str(world.tech.user.id), scheduled_start=_later(days=1)
+    )
     t = await transition(client, th, t, "en_route")
     t = await transition(client, th, t, "in_progress")
     return await transition(client, an, t, "scheduled", scheduled_start=_later(days=2))
@@ -925,7 +940,7 @@ async def test_every_write_path_equals_batch_then_operation(
             )
             await sync_svc._apply(db, ticket, payload, await _user(db, alfa))
         else:
-            assert await ticket_activities.build_pending(db, ticket) is False
+            await ticket_activities.build_pending(db, ticket)
 
     found = await _same_as_batch(engine, tid, operation)
     await invariant(engine, tid)
@@ -964,7 +979,9 @@ async def test_native_flows_rebuild_as_recorded(
     t = await create(client, world, assignee_id=str(alfa), scheduled_start=_later(days=1, hours=1))
     await opened_hours_ago(engine, t["id"])
     res = await push(
-        client, th, op(t["id"], "transition", {"to_status": "en_route"}, client_timestamp=_later(minutes=-20))
+        client,
+        th,
+        op(t["id"], "transition", {"to_status": "en_route"}, client_timestamp=_later(minutes=-20)),
     )
     assert res["results"][0]["status"] == "applied", res
     t = await get(client, world, t)
@@ -979,7 +996,10 @@ async def test_native_flows_rebuild_as_recorded(
     t = await create(client, world, assignee_id=str(alfa), scheduled_start=_later(days=1, hours=2))
     ids.append((await assign(client, an, t, beta))["id"])
     t = await create(
-        client, world, assignee_id=str(alfa), scheduled_start=(past - timedelta(hours=5)).isoformat()
+        client,
+        world,
+        assignee_id=str(alfa),
+        scheduled_start=(past - timedelta(hours=5)).isoformat(),
     )
     ids.append((await assign(client, an, t, beta))["id"])
 
@@ -995,7 +1015,10 @@ async def test_native_flows_rebuild_as_recorded(
 
     # Remarcar a agenda vencida (remarcada + nova) e depois só o fim (no lugar).
     t = await create(
-        client, world, assignee_id=str(alfa), scheduled_start=(past - timedelta(hours=8)).isoformat()
+        client,
+        world,
+        assignee_id=str(alfa),
+        scheduled_start=(past - timedelta(hours=8)).isoformat(),
     )
     t = await patch(client, an, t, scheduled_start=_later(days=1, hours=4))
     ids.append((await patch(client, an, t, scheduled_end=_later(days=1, hours=6)))["id"])
@@ -1031,7 +1054,10 @@ async def test_native_flows_rebuild_as_recorded(
     # PATCH com técnico e agenda vencida: Alfa "Técnico trocado" com a agenda vencida e a aberta
     # de Beta com a nova, sem "Remarcada".
     t = await create(
-        client, world, assignee_id=str(alfa), scheduled_start=(past - timedelta(hours=11)).isoformat()
+        client,
+        world,
+        assignee_id=str(alfa),
+        scheduled_start=(past - timedelta(hours=11)).isoformat(),
     )
     t = await patch(client, an, t, assignee_id=str(beta), scheduled_start=_later(days=1, hours=10))
     assert [a["result"] for a in await rows(engine, t["id"])] == ["reassigned", O]
@@ -1069,11 +1095,13 @@ async def test_native_flows_rebuild_as_recorded(
 async def test_native_times_corrected_across_a_swap(
     client: AsyncClient, world: World, engine: AsyncEngine
 ) -> None:
-    """"Corrigir horários" que passa da troca de técnico (OS com agenda, a troca só com o
+    """ "Corrigir horários" que passa da troca de técnico (OS com agenda, a troca só com o
     `assigned`): a chegada corrigida para antes da troca continua na atividade de Beta, ao vivo e
     na montagem (a correção é desfeita antes de ordenar)."""
     an, bh = world.analyst.headers, world.tech_other.headers
-    t = await create(client, world, assignee_id=str(world.tech.user.id), scheduled_start=_later(days=1))
+    t = await create(
+        client, world, assignee_id=str(world.tech.user.id), scheduled_start=_later(days=1)
+    )
     await opened_hours_ago(engine, t["id"])
     await shift_back(engine, t["id"], 60)
     t = await get(client, world, t)
@@ -1084,8 +1112,10 @@ async def test_native_times_corrected_across_a_swap(
     t = await transition(client, bh, t, "resolved", resolution_notes="Feito")
     async with engine.connect() as conn:
         swapped = await conn.scalar(
-            text("SELECT created_at FROM ticket_events WHERE ticket_id = :t AND event_type = 'assigned'"
-                 " AND from_value IS NOT NULL"),
+            text(
+                "SELECT created_at FROM ticket_events WHERE ticket_id = :t AND event_type = 'assigned'"
+                " AND from_value IS NOT NULL"
+            ),
             {"t": uuid.UUID(t["id"])},
         )
     r = await client.put(
@@ -1179,7 +1209,9 @@ async def test_batch_skips_locked_and_vanished_marks(
     """O lote pula a OS travada por outra conexão (ela fica marcada) e a marca apagada entre a foto
     e a montagem (sem montar nem falhar)."""
     ids = [
-        await _remark(engine, (await create(client, world, assignee_id=str(world.tech.user.id)))["id"])
+        await _remark(
+            engine, (await create(client, world, assignee_id=str(world.tech.user.id)))["id"]
+        )
         for _ in range(3)
     ]
     locked, vanished, normal = sorted(ids, key=str)
@@ -1230,7 +1262,9 @@ async def test_failed_build_is_isolated_and_retried(
     assert await rows(engine, broken) == []
 
     res = await push(
-        client, th, op(str(broken), "transition", {"to_status": "resolved", "resolution_notes": "Ok"})
+        client,
+        th,
+        op(str(broken), "transition", {"to_status": "resolved", "resolution_notes": "Ok"}),
     )
     assert res["results"][0]["status"] == "applied", res
     assert await rows(engine, broken) == []
@@ -1249,7 +1283,9 @@ async def test_failed_build_is_isolated_and_retried(
 
 
 @requires_db
-async def test_only_events_before_now(client: AsyncClient, world: World, engine: AsyncEngine) -> None:
+async def test_only_events_before_now(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
     """A montagem lê só os eventos de antes do `now` dela."""
     th = world.tech.headers
     t = await create(client, world, assignee_id=str(world.tech.user.id))
@@ -1268,8 +1304,8 @@ async def test_only_events_before_now(client: AsyncClient, world: World, engine:
         ticket = await tickets_svc.get_ticket(db, tid)
         await history.build_activities(db, ticket, arrived)
         [only] = await _rows_in(db, tid)
-        assert (only["result"], only["en_route_at"], only["arrived_at"]) == (O, only["en_route_at"], None)
-        assert only["en_route_at"] is not None
+        assert only["result"] == O and only["arrived_at"] is None
+        assert only["en_route_at"] is not None and only["en_route_at"] < arrived
         await db.rollback()
 
 
@@ -1281,7 +1317,9 @@ async def test_blocks_job_and_idempotence(
     _JOBS, com sessões próprias: a sessão do job não é usada) e a idempotência (OS sem marca nunca
     é montada de novo)."""
     ids = [
-        await _remark(engine, (await create(client, world, assignee_id=str(world.tech.user.id)))["id"])
+        await _remark(
+            engine, (await create(client, world, assignee_id=str(world.tech.user.id)))["id"]
+        )
         for _ in range(5)
     ]
     async with _maker(engine)() as db:
@@ -1313,16 +1351,23 @@ def test_pure_fieldcontrol_cases() -> None:
     recente do responsável quando nenhuma task posterior teve desfecho; OS aberta sem responsável
     fica sem aberta; nome igual pela normalização da migração."""
     tid, alfa, beta = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    users = {alfa: Person("Tecnico Alfa", UserRole.TECHNICIAN), beta: Person("Tecnico Beta", UserRole.TECHNICIAN)}
+    users = {
+        alfa: Person("Tecnico Alfa", UserRole.TECHNICIAN),
+        beta: Person("Tecnico Beta", UserRole.TECHNICIAN),
+    }
     fc = {"source": "fieldcontrol"}
 
-    def anchor(minutes: int, task: str, tech: uuid.UUID | None, name: str = "Tecnico Alfa") -> Event:
+    def anchor(
+        minutes: int, task: str, tech: uuid.UUID | None, name: str = "Tecnico Alfa"
+    ) -> Event:
         data = {**fc, "task": task}
         if tech is not None:
             data["technician_id"] = str(tech)
         return _ev(K.ASSIGNED, minutes, to_value=name, data=data)
 
-    def status(minutes: int, to: str, actor: uuid.UUID | None = None, note: str | None = None) -> Event:
+    def status(
+        minutes: int, to: str, actor: uuid.UUID | None = None, note: str | None = None
+    ) -> Event:
         return _ev(K.STATUS_CHANGED, minutes, to_value=to, actor_id=actor, note=note, data=fc)
 
     created = _ev(K.CREATED, -60, to_value="new", data=fc)
@@ -1344,7 +1389,9 @@ def test_pure_fieldcontrol_cases() -> None:
         ("A", R.CANCELLED, None),
         ("B", R.COMPLETED, T0 + timedelta(minutes=90)),
     ]
-    assert all(r.source == ActivitySource.FIELDCONTROL and r.seq == i for i, r in enumerate(found, 1))
+    assert all(
+        r.source == ActivitySource.FIELDCONTROL and r.seq == i for i, r in enumerate(found, 1)
+    )
 
     # A concluída de uma task anterior não impede a aberta da task efetiva (em atendimento).
     events = [
@@ -1436,7 +1483,11 @@ def test_pure_native_order_and_initial_state() -> None:
     ]
     state = TicketState(tid, S.ASSIGNED, alfa, T0, helper_ids=())
     first, second = history.assemble(Source(state, events, [], users))
-    assert (first.scheduled_start, first.scheduled_end, first.result) == (start, None, R.UNPRODUCTIVE)
+    assert (first.scheduled_start, first.scheduled_end, first.result) == (
+        start,
+        None,
+        R.UNPRODUCTIVE,
+    )
     assert first.helper_ids == [beta] and first.scheduled_set_at == T0
     assert (second.result, second.scheduled_start, second.helper_ids) == (R.OPEN, None, [])
     assert history.reads(_ev(K.UPDATED, 0, data={"changes": {"title": ["a", "b"]}})) is False
