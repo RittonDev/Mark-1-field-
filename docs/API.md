@@ -2194,6 +2194,15 @@ sugestões. Código: `services/technician_levels.py`, `api/routes/technician_lev
 `models/technician_level.py` e `schemas/technician_level.py`. Na API os valores ficam em inglês
 (`LevelTier` = `bronze` | `silver` | `gold` | `diamond`).
 
+**Arquivado na ativação do elo por pontos** (Etapa 2, ver
+[Elo por pontos: abertura e ativação](#elo-por-pontos-abertura-e-ativação)). Vale o que está abaixo até a ativação.
+Depois dela, a categoria vem do livro de pontos: o selo das listas e das sugestões, `GET /me/level` (os mesmos campos,
+com as métricas dos 12 meses só lidas e critérios, faixas e ocorrências vazios) e `GET /technicians/{id}/level` (mais
+`archived` e `points`). Nada mais grava a conta: a rotina "Elos dos técnicos" continua e devolve 0, a lista e as
+sugestões não recalculam, e `POST /technicians/levels/refresh`, `POST /technicians/{id}/level/waivers` e
+`DELETE /technicians/{id}/level/waivers/{waiver_id}` dão 409 `LEVEL_ARCHIVED` "O elo de 12 meses foi arquivado: a
+categoria vem dos pontos". As tabelas ficam como estavam.
+
 **O que conta** (janela rolando de 365 dias até agora, "últimos 12 meses"):
 - Atendimento (`services`): OS distintas resolvidas ou fechadas, concluídas na janela, com visita (chegada
   registrada ou OS migrada do Field Control), em que o técnico foi o responsável (`as_assignee`) ou outro técnico da
@@ -3832,6 +3841,170 @@ atividades de uma OS marcada monta antes. Depois, a web (a aba Atividades chama 
 `alembic downgrade d9e1f3a5b7c2` e a web anterior, só antes da ativação do elo (as atividades gravadas pelos ganchos se
 perdem; a nova subida remonta pelo histórico).
 
+## Elo por pontos: abertura e ativação
+
+**Por quê.** Etapa 2 do elo por pontos (01/12/2026): a categoria inicial de cada técnico sai do histórico de
+atendimentos concluídos (por atividade, a visita: [Atividades da OS](#atividades-da-os-2026-12-01)), com as exceções
+revisadas pela central, a simulação antes de ativar e a ativação numa transação, que abre o saldo de todos e registra a
+abertura. Depois dela, a conclusão ganha pontos, a correção do técnico de uma OS concluída move o ganho, quem chega
+depois abre pelo registro, faixas novas recategorizam, o selo sai do livro e o elo de 12 meses
+([Elo dos técnicos](#elo-dos-técnicos-2026-11-18)) fica arquivado. A ativação só roda com a chave do servidor ligada
+(`LEVEL_ACTIVATION_ENABLED`, desligada até a Etapa 6). Código: `services/level_opening.py`, `services/level_hooks.py`,
+`api/routes/level_opening.py`, `schemas/level_opening.py` e `models/level_opening.py`. Testes: `test_level_opening.py`,
+`test_level_hooks.py` e o `LEVEL_RULES_TOGETHER` de `test_level_rules.py`.
+
+**Dados** (migração `e2a4c6e8f0b1`, com as atividades).
+- `level_opening_reviews` (`LevelOpeningReview`): uma revisão por atividade (`activity_id` PK, FK `ticket_activities`
+  CASCADE): `decision` (`count` | `exclude`), `technician_id` (o escolhido no "Contar"; users, RESTRICT; só com
+  `count`, check `ck_level_opening_reviews_technician`), `kind` (o motivo da exceção na hora da revisão; null = contava
+  por padrão), `activity_technician_id` (o técnico da atividade na hora, sem FK), `reason` (10 a 500, o texto limpo),
+  `decided_by_id` (users, RESTRICT) e `decided_at`. A nova substitui; "Voltar ao padrão" apaga. Congeladas depois da
+  ativação.
+- `level_openings` (`LevelOpening`, uma linha: `uq_level_openings_singleton`): `activated_at` = `cutoff_at` (o corte),
+  `activated_by_id`, `fingerprint`, `rules` (as três regras da abertura com o texto), `totals` (`{totals,
+  reconciliation, context}`) e `technicians` (a lista da simulação que gerou a impressão: `[{technician_id, counted,
+  pending, helper, file_count, tier, opening_points}]`).
+- `level_opening_records` (`LevelOpeningRecord`, só INSERT): um por atendimento recebido na ativação, com
+  `ticket_id` (cópia sem FK: filtro e máscara de fila; uma FK pegaria a linha da OS na ativação), `technician_id`,
+  `credited_id` (quem recebe o atendimento; null fora dos considerados), `status` (`counted`, `included`, `excluded`,
+  `pending`), `kind` e `finished_at`.
+
+**O que conta.** Recebidos = atividades concluídas com o fim até o corte (agora na simulação; o instante da ativação no
+registro), fora as OS ainda marcadas para montar pelo histórico, na ordem (fim, `seq`, id). Cada uma cai na 1ª regra que
+valer (`kind`, rótulos em `OPENING_EXCEPTION_LABELS` = `OPENING_EXCEPTION`): 1. `no_technician` "Sem técnico
+identificável"; 2. `not_technician` "Responsável não é técnico" (gestão que pegou a OS, e-mail do escritório no Field
+Control); 3. `cancelled_ticket` "OS cancelada"; 4. `no_arrival` "Concluída sem chegada" (só nativa: a do Field Control
+sem chegada conta); 5. `duplicate` "Mesmo técnico de novo na OS" (a 1ª do técnico na OS que passou nas regras 1 a 4
+conta; as seguintes esperam revisão, e a revisão não muda quem é a 1ª); senão conta (`kind` null). Auxiliar não conta
+(aparece como informação). A revisão vale enquanto a atividade tem o mesmo `kind` e o mesmo técnico da hora da revisão
+e, no "Contar" com técnico escolhido, ele ainda tem papel técnico; senão fica desatualizada (`stale`) e vale a situação
+de agora. Situação final: `counted` (por padrão, creditada ao técnico), `included` (contada na revisão, para o técnico
+dela ou o escolhido), `excluded` ou `pending` (exceção sem revisão: fica fora). Considerados = `counted` + `included`,
+pelo creditado.
+
+**Por técnico** (todos com papel técnico, de qualquer situação e acesso): `counted` (os considerados creditados a ele),
+`pending` (as exceções da atividade dele), `helper` (como auxiliar), `file_count` (a contagem de hoje até o corte: o
+atendimento das Estatísticas, `attended_clause` sem janela, numa consulta agrupada; explica a diferença), `tier`
+(`tier_for_count` com a Abertura por atendimentos) e `opening_points` (início da faixa de pontos + bônus). A impressão
+(`fingerprint`) = 16 hex do sha256 de `{rules: {count_bands, points_bands, opening_bonus}, techs: [[id, tier]…]}`
+(ordenado): a contagem que muda sem mudar a categoria não muda a impressão. Nomes repetidos: técnicos com o mesmo nome
+sem acento nem maiúsculas (`core.text.fold`), com os considerados de cada cadastro.
+
+**Rotas** (Configurações; Técnicos em Visualizar conferido no serviço, antes de travar ou gravar: sem ele, 403
+`MODULE_FORBIDDEN` do item `base.technicians`, menos no preparar; técnico e cliente: 403).
+- `GET /level-opening` (Configurações, ver) → `LevelOpeningOut {active, activated_at, activated_by: Ref|null,
+  activation_enabled, can_edit, cutoff, rules: {approved, missing: {define, approve}, count_bands, points_bands,
+  opening_bonus}, preparation: {pending, total, failed, failed_tickets: [{ticket: {id, code, hidden}}]}, fingerprint,
+  totals: {technicians, tiers: [{tier, technicians, opening_points}]}, reconciliation: {received, counted: {total,
+  by_default, by_review}, excluded, pending: [{kind, count}]}, context: {tickets, tickets_with_completed, activities,
+  results: {resultado: n}}, technicians: [{technician: Ref, email, operational_status, counted, pending, helper,
+  file_count, tier, opening_points}], repeated_names: [{name, technicians: [{technician: Ref, counted}]}]}`. Com as 13
+  regras aprovadas, os valores que valem; senão os de agora, com `approved` falso e o `missing` de `GET /level-rules`.
+  `preparation.failed_tickets`: as primeiras 50 OS com falha, por id. Com OS por montar (`pending` > 0): `technicians`
+  vazio e `totals`, `reconciliation`, `context` e `fingerprint` null (a simulação parcial não aparece; os considerados
+  dos nomes repetidos ficam 0); só com falhas, a simulação aparece sem elas. Com o elo ativo: o registro da ativação
+  (regras, totais, conciliação, contexto, corte, impressão e os técnicos gravados, com o nome, o e-mail e a situação de
+  agora), `preparation` zerada; aberturas posteriores e correções da abertura não entram. `can_edit`: administrador ou
+  supervisor com Configurações em Editar e Técnicos em Visualizar. Cria os perfis padrão que faltarem.
+- `GET /level-opening/records` (a guarda do GET) `?status=` (`pending`, padrão; `reviewed` = `included` + `excluded`;
+  `counted`, `included`, `excluded`, `all`) `&kind=` `&technician_id=` (o da atividade ou o creditado) `&page=` (≥ 1)
+  `&page_size=` (1 a 5.000, padrão 50) → `{items: [{activity_id, ticket: {id, code, hidden}, seq, technician: Ref|null,
+  technician_name, credited: Ref|null, finished_at, source, kind, status, review: {decision, reason, technician:
+  Ref|null, by: Ref, at, stale}|null}], total, page, page_size, kinds: [{kind, count}]}`, do fim mais recente para o mais
+  antigo (depois `seq`). `kinds`: a contagem por motivo com a situação e o técnico do filtro, sem o de motivo. Com o elo
+  ativo, o registro congelado (o técnico, a situação e o motivo gravados; `stale` = a decisão não bate com a situação
+  gravada). Com OS por montar: 422 `LEVEL_HISTORY_NOT_READY`.
+- `POST /level-opening/prepare` (Configurações, editar; só administrador e supervisor; não confere Técnicos)
+  `{retry_failed?}` → `{pending, total, failed}`: um bloco do histórico (até 100 OS) e o progresso; com `retry_failed`,
+  as OS que falharam voltam à fila antes.
+- `POST /level-opening/reviews` (a guarda do preparar, mais Técnicos) `{activity_ids (1 a 1.000, sem repetir), decision:
+  count|exclude|clear, technician_id?, reason?, duplicate?, seen: {activity_id: decided_at|null}}` → `{updated}`, tudo
+  ou nada: Técnicos (403, antes da trava); a trava exclusiva das regras e, depois dela, elo ativo 422
+  `LEVEL_OPENING_CLOSED` e OS por montar 422 `LEVEL_HISTORY_NOT_READY`; cada atendimento: inexistente 404 "Atendimento
+  não encontrado", OS de outra fila 403 `QUEUE_FORBIDDEN` (o lote todo), não recebido 422 `LEVEL_OPENING_RECORD`; a
+  revisão gravada diferente da que a tela mostrou (`seen`): 409 `LEVEL_OPENING_REVIEW_CHANGED`; `clear` apaga (sem
+  motivo); `exclude` vale para qualquer recebido, sem `technician_id` (422 `LEVEL_OPENING_TECHNICIAN`); `count`: nas
+  regras 1 e 2, `technician_id` obrigatório e com papel técnico; técnico da atividade com nome repetido, `technician_id`
+  opcional e de outro cadastro do mesmo grupo (vale também para o que conta por padrão, que sai do cadastro original);
+  sem `technician_id`, as regras 3 a 5 contam para o técnico da atividade e o que conta por padrão (inclusive revisado
+  para não contar, que volta por "Voltar ao padrão") dá 422 `LEVEL_OPENING_COUNT_DEFAULT`; `technician_id` fora desses
+  casos ou fora do grupo, 422 `LEVEL_OPENING_TECHNICIAN`; creditar ao escolhido numa OS em que ele já tem atendimento
+  considerado (inclusive outro item do pedido) pede `duplicate: true` (422 `LEVEL_OPENING_DUPLICATE`); motivo de 10 a
+  500 (422 `LEVEL_REASON`). Grava com o motivo da exceção e o técnico da atividade de agora.
+- `POST /level-opening/activate` (a guarda das revisões) `{fingerprint}` → `LevelOpeningOut` (ativo), numa transação:
+  Técnicos (403); a chave `LEVEL_ACTIVATION_ENABLED` (422 `LEVEL_ACTIVATION_DISABLED`); a trava exclusiva das regras e
+  o corte = o relógio do servidor logo depois dela; ativo 409 `LEVEL_ALREADY_ACTIVE`; regra a definir ou a validar 422
+  `LEVEL_RULES_PENDING`; OS por montar ou com falha 422 `LEVEL_HISTORY_NOT_READY`; livro com qualquer lançamento 409
+  `LEVEL_LEDGER_NOT_EMPTY`; a simulação com as regras que valem e o corte; impressão diferente 409
+  `LEVEL_OPENING_CHANGED`; as aberturas de todos os técnicos pelo INSERT do Core em blocos de até 1.000 (o mesmo
+  lançamento de `open_balance`, com quem ativou); o registro (`level_openings` e um `level_opening_records` por
+  recebido, em blocos); o documento (`activated_at` = o corte, `activated_by`, versão + 1 e a linha `activate` com a
+  nota "Abertura de 12 técnicos: Bronze 9 · Prata 2 · Ouro 1 · Diamante 0") com flush logo depois. As exceções sem
+  revisão ficam fora (a tela diz quantas).
+
+**Depois da ativação** (`services/level_hooks.py`; cada efeito no seu SAVEPOINT: erro de regra do livro ou do banco
+desfaz só o efeito e fica no log, e a operação da OS segue; impasse e falha de serialização sobem).
+- Conclusão (R2): o técnico da atividade com papel técnico, a atividade com chegada (sem chegada não ganha: fica para a
+  fila da Etapa 3) e o ganho aprovado maior que 0 → a abertura dele, se falta, e `completion` com o ganho,
+  `completion:{atividade}:{técnico}`, "Atendimento concluído: OS-000123 · atividade 2", Sistema, a OS e a atividade. O
+  mesmo lançamento repetido é ignorado.
+- Correção do técnico de uma OS concluída (R1): o ganho que vale do antigo (última geração sem estorno; sem ele, nada)
+  é estornado ("Correção do técnico da atividade 2 da OS-000123", quem corrigiu; também de quem não é mais técnico) e o
+  novo, se técnico, ganha os pontos da regra do original; da gestão, só o estorno. De volta ao antigo, a geração
+  seguinte dele, no lugar.
+- Abertura de quem chega depois: sem lançamento, abre com os atendimentos do registro congelado creditados a ele
+  (considerados); sem registro, 0 (Bronze). Não reconta o histórico de agora.
+- Faixas de pontos aprovadas: cada técnico com saldo cuja categoria muda ganha `recategorization` (0 pontos,
+  `recategorization:{versão}:{técnico}`, "Faixas de pontos aprovadas: {texto}", quem aprovou), em ordem de id; quem não
+  é mais técnico fica como está. As faixas e o bônus se aprovam juntos (422 `LEVEL_RULES_TOGETHER`).
+- Selo (`LevelSummary`, as mesmas 3 chaves): a categoria do livro, `since` = o último lançamento que mudou a categoria
+  (`level_ledger.tier_since`, uma consulta para a lista toda), `at_risk` falso; sem lançamento, Bronze.
+- `GET /me/level` (`MyLevel`, os mesmos campos): a categoria do livro (Bronze sem abertura), `since` (ou a ativação),
+  `at_risk` null, as métricas dos 12 meses só lidas, critérios, faixas e ocorrências vazios, `next` null e `rules` =
+  ["A categoria muda conforme os atendimentos."]; sem pontos nem saldo. `GET /technicians/{id}/level` também, com
+  `computed_tier` = `tier`, `waived` 0, os motivos de verdade e mais `archived: true` e `points: {balance, tier, since,
+  opening_count, opened_at}` (null sem abertura; só a central).
+- O elo de 12 meses fica arquivado: a rotina devolve 0, `ensure_computed`, `mark_stale` e o recálculo de um técnico
+  não gravam, e `POST /technicians/levels/refresh` e as desconsiderações dão 409 `LEVEL_ARCHIVED`.
+
+**Travas.** `level-rules` exclusiva em salvar, aprovar (com a recategorização), revisar e ativar; compartilhada
+(`pg_advisory_xact_lock_shared`) no começo de todo lançamento e de todo efeito, antes de ler se o elo está ativo (também
+inativo: aí o efeito só pega a trava, lê o documento e sai) e antes de qualquer `level-points:*`. Ordem: as linhas das OS
+(em ordem de id) → as regras (compartilhada) → os técnicos (em ordem de id). Assim, toda conclusão ou entra na contagem
+da ativação ou ganha depois, nunca as duas e nunca nenhuma, e nenhum lançamento usa faixa velha durante uma aprovação.
+Nada que salvar, aprovar, revisar ou ativar grava aponta para `tickets`. A abertura em lote da ativação não trava
+técnico (o livro vazio é conferido sob a exclusiva).
+
+**A chave.** `LEVEL_ACTIVATION_ENABLED` (padrão `false`; no `docker-compose.yml` da raiz,
+`${LEVEL_ACTIVATION_ENABLED:-false}`, e no `.env.example`): sem ela, a página simula e revisa, e ativar dá 422
+`LEVEL_ACTIVATION_DISABLED` (`activation_enabled` diz à tela). Fica desligada em produção até a Etapa 6 (o aviso de
+privacidade e o app da Etapa 5); na homologação, ligar é passo do dono.
+
+| código | HTTP | mensagem |
+|---|---|---|
+| `LEVEL_ACTIVATION_DISABLED` | 422 | "A ativação do elo por pontos ainda não foi liberada neste servidor" |
+| `LEVEL_ALREADY_ACTIVE` | 409 | "O elo por pontos já está ativo" |
+| `LEVEL_HISTORY_NOT_READY` | 422 | "O histórico ainda não está pronto: faltam {n} OS" (as marcas, com e sem falha) |
+| `LEVEL_LEDGER_NOT_EMPTY` | 409 | "Já há lançamentos no livro de pontos: a ativação não roda" |
+| `LEVEL_OPENING_CHANGED` | 409 | "A simulação mudou: confira de novo antes de ativar" |
+| `LEVEL_OPENING_CLOSED` | 422 | "A abertura já foi registrada: não muda mais aqui" |
+| `LEVEL_OPENING_RECORD` | 422 | "Só atendimentos concluídos entram na abertura" |
+| `LEVEL_OPENING_COUNT_DEFAULT` | 422 | "Este atendimento já conta" |
+| `LEVEL_OPENING_TECHNICIAN` | 422 | "Escolha o técnico que fez o atendimento"; sobrando: "Só sem técnico identificável, com responsável que não é técnico ou com nome repetido se escolhe o técnico"; fora do grupo: "Escolha outro cadastro com o mesmo nome" |
+| `LEVEL_OPENING_DUPLICATE` | 422 | "Este técnico já tem um atendimento contado nesta OS" |
+| `LEVEL_OPENING_REVIEW_CHANGED` | 409 | "Outra pessoa revisou estes atendimentos agora: confira de novo" |
+| `LEVEL_RULES_TOGETHER` | 422 | "Com o elo ativo, aprove junto: Faixas de pontos e Bônus de abertura" |
+| `LEVEL_ARCHIVED` | 409 | "O elo de 12 meses foi arquivado: a categoria vem dos pontos" |
+| — | 404 | "Atendimento não encontrado" |
+
+**Fila.** Os atendimentos de OS de outra fila vêm mascarados (`ticket: {id: null, code: null, hidden: true}`, sem o
+motivo da revisão; ficam a decisão, o técnico escolhido, quem e quando), como as OS com falha na preparação; revisar
+nelas dá 403 `QUEUE_FORBIDDEN`. Contagens, totais e conciliação ficam globais.
+
+**Publicação.** Com a API das atividades (migração `e2a4c6e8f0b1`), antes da web; a chave fica desligada. Conferir só
+lendo: a página "Abertura do elo" em "Preparando…" e depois com os números; Configurações › Elo "Ainda não ativo". Depois
+da ativação não há volta (o livro aponta para as atividades).
+
 ## Acesso: perfis por tela e visibilidade de filas
 
 O papel (`users.role`) continua decidindo o canal (web ou app), a hierarquia de cadastro (quem cria e altera
@@ -3884,7 +4057,8 @@ que ele já cuidava (analista e cliente) e os grupos técnicos; "Editar" no Cale
 |---|---|
 | `{"detail": "Sem acesso a Pagamentos.", "code": "MODULE_FORBIDDEN", "item": "commercial.payouts", "module": "commercial", "required": "view"}` | tela fora do perfil |
 | `{"detail": "Seu acesso a Orçamentos é só de visualização.", "code": "MODULE_FORBIDDEN", "item": "commercial.quotes", "module": "commercial", "required": "edit"}` | gravação com Visualizar |
-| `{"detail": "Esta OS é de outra fila.", "code": "QUEUE_FORBIDDEN"}` | OS fora da fila de quem pede (qualquer rota da OS, as ações por orçamento ou custo e as desconsiderações do elo) |
+| `{"detail": "Esta OS é de outra fila.", "code": "QUEUE_FORBIDDEN"}` | OS fora da fila de quem pede (qualquer rota da OS, as ações por orçamento ou custo, as desconsiderações do elo e, desde 01/12/2026, as revisões da abertura do elo) |
+| `{"detail": "Sem acesso a Técnicos.", "code": "MODULE_FORBIDDEN", "item": "base.technicians", "module": "base", "required": "view"}` | desde 01/12/2026, a abertura do elo (`/level-opening`, menos o preparar) sem Técnicos: a rota pede Configurações, e o serviço confere Técnicos antes de travar ou gravar |
 | `{"detail": "Seu acesso mostra só a sua fila.", "code": "QUEUE_FORBIDDEN"}` | `GET /my-queue?user_id=<outro>` com "Somente a própria fila" |
 | `{"detail": "Você não pode dar mais acesso do que tem.", "code": "ACCESS_CAP"}` | supervisor dando acesso acima do dele |
 | `{"detail": "Só o administrador troca a senha ou o e-mail de quem tem mais acesso que você.", "code": "ACCESS_CAP"}` | supervisor trocando a senha ou o e-mail de quem tem mais acesso que ele |
@@ -3975,6 +4149,10 @@ Vale em:
   da reabertura e com `waiver.note` null). `POST /technicians/{id}/level/waivers` e
   `DELETE /technicians/{id}/level/waivers/{waiver_id}` em OS de outra fila: 403 `QUEUE_FORBIDDEN`. As contagens do elo
   continuam globais (agregado).
+- Abertura do elo por pontos (desde 01/12/2026): `GET /level-opening/records` mascara o atendimento de OS de outra fila
+  (`ticket: {id: null, code: null, hidden: true}`, `review.reason` null; ficam a decisão, o técnico escolhido, quem e
+  quando), e `GET /level-opening` as OS com falha na preparação; `POST /level-opening/reviews` com um atendimento de
+  outra fila: 403 `QUEUE_FORBIDDEN` para o lote todo. Contagens, totais, conciliação e `kinds` continuam globais.
 - Ficam globais, por serem agregados: `/users/assignable` (carga), OS abertas por técnico, sugestões de técnico.
 - Passar a OS para outra fila (`PATCH owner_id`) continua permitido; depois disso a OS some para quem passou.
 
@@ -4040,7 +4218,7 @@ V = Visualizar, E = Editar; "a \| b" = basta uma das telas.
 | `setup.messages` | V: `GET /message-templates`. E: `PUT /message-templates`, `POST /message-templates/reset` |
 | `setup.service_types` | E: `POST /service-types`, `PATCH /service-types/{id}`, `POST /service-types/{id}/apply-observed` |
 | `setup.users` | V: `GET /access/profiles`. E: `POST /users`, `PATCH /users/{id}` (admin e supervisor), `POST`/`PATCH /teams` |
-| `setup.settings` | V: `GET /level-rules`, `/level-rules/history`. E: `PUT /settings/company`, `/settings/expenses`, `/settings/field`, `/ticket-tag-rules`, `POST`/`PATCH /categories`, `POST`/`PATCH /violation-reasons`, `POST /technician-tools`, `PATCH`/`DELETE /technician-tools/{id}`, `POST /technician-areas`, `PATCH`/`DELETE /technician-areas/{id}`, `POST /technician-skills`, `PATCH`/`DELETE /technician-skills/{id}`; `PUT /level-rules` e `POST /level-rules/approve` (E e só admin e supervisor) |
+| `setup.settings` | V: `GET /level-rules`, `/level-rules/history`; `GET /level-opening` e `/level-opening/records` (e Técnicos, no serviço). E: `PUT /settings/company`, `/settings/expenses`, `/settings/field`, `/ticket-tag-rules`, `POST`/`PATCH /categories`, `POST`/`PATCH /violation-reasons`, `POST /technician-tools`, `PATCH`/`DELETE /technician-tools/{id}`, `POST /technician-areas`, `PATCH`/`DELETE /technician-areas/{id}`, `POST /technician-skills`, `PATCH`/`DELETE /technician-skills/{id}`; `PUT /level-rules` e `POST /level-rules/approve` (E e só admin e supervisor); `POST /level-opening/prepare`, e `POST /level-opening/reviews` e `/level-opening/activate` (e Técnicos, no serviço) (E e só admin e supervisor) |
 
 Sem tela (toda a gestão): as leituras que a Nova OS, o editor, a OS, os filtros, a Minha fila e o Início usam
 (`/customers`, `/customers/{id}/locations`, `/locations`, `/locations/{id}`, `/intake/context`,

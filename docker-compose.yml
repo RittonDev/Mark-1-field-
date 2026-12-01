@@ -70,6 +70,8 @@ services:
       MAIL_FROM_NAME: ${MAIL_FROM_NAME:-}
       MAIL_RETRY_SECONDS: ${MAIL_RETRY_SECONDS:-60}
       TECH_APP_URL: ${TECH_APP_URL:-}
+      # Elo por pontos: libera a ativação (Configurações › Elo › Abertura do elo). Desligada por padrão.
+      LEVEL_ACTIVATION_ENABLED: ${LEVEL_ACTIVATION_ENABLED:-false}
     ports:
       - "8000:8000"
     volumes:
