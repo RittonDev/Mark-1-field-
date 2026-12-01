@@ -3862,11 +3862,49 @@ não gera push ("Nova OS atribuída" nem "saiu da sua lista"). A web busca em `G
 `uq_ticket_activities_open` → "Esta OS já tem uma atividade em aberto. Tente de novo"; `uq_level_openings_singleton` → "A
 abertura do elo já foi registrada".
 
-**Publicação e volta.** A API antiga para antes da migração (`docker compose up -d` recria o contêiner, que migra ao
-subir e marca todas as OS); o job monta o histórico a partir de 10 min depois da subida, e a 1ª escrita ou leitura das
-atividades de uma OS marcada monta antes. Depois, a web (a aba Atividades chama a rota nova). Volta:
-`alembic downgrade d9e1f3a5b7c2` e a web anterior, só antes da ativação do elo (as atividades gravadas pelos ganchos se
-perdem; a nova subida remonta pelo histórico).
+**Publicação e volta** (a cadeia `c8f2a4e6b0d3` → `d9e1f3a5b7c2` → `e2a4c6e8f0b1`: só depois da Entrega 2 e da Etapa 1
+publicadas).
+1. **Backup antes**: o `pg_dump -Fc` do banco direto para o host, conferido com `pg_restore -l`, como no
+   [Cadastro V2](#cadastro-v2-2026-11-25) (**Publicação**, item 1).
+2. **A API primeiro, com a antiga parada antes da migração.** O deploy deste ambiente é o `docker cp` de `backend/app` e
+   `backend/alembic` para o contêiner da API e o `docker restart` dele (o comando do contêiner roda `alembic upgrade
+   head` ao subir), ou o `docker compose up -d --build`. Nunca o `docker compose up -d` sem `--build` depois de um
+   `docker cp`: ele recria o contêiner pela imagem e joga fora o código copiado (a linha nova `LEVEL_ACTIVATION_ENABLED`
+   do `docker-compose.yml` força essa recriação). A migração marca todas as OS; o job monta o histórico a partir de 10
+   min depois da subida, e a 1ª escrita ou leitura das atividades de uma OS marcada monta antes. Depois, a web (a aba
+   Atividades chama a rota nova em toda OS); o app não sai (as cópias de `lib/` vão no próximo build). A chave
+   `LEVEL_ACTIVATION_ENABLED` fica desligada.
+3. **Conferir só lendo**: a aba Atividades numa OS do Field Control e numa nativa; a página "Abertura do elo" em
+   "Preparando…" e depois com os números; Configurações › Elo "Ainda não ativo"; o app do técnico igual; se há "Corrigir
+   horários" em OS do Field Control (só para saber: a montagem desfaz, acima em **Histórico**). E, logo depois de
+   **toda** subida da API nova, nenhuma OS sem marca, sem atividade e com `assigned` para uma pessoa (no `psql` do
+   banco):
+
+   ```sql
+   SELECT t.id FROM tickets t
+   WHERE NOT EXISTS (SELECT 1 FROM ticket_activity_backfill b WHERE b.ticket_id = t.id)
+     AND NOT EXISTS (SELECT 1 FROM ticket_activities a WHERE a.ticket_id = t.id)
+     AND EXISTS (SELECT 1 FROM ticket_events e WHERE e.ticket_id = t.id
+                 AND e.event_type = 'assigned' AND e.to_value IS NOT NULL);
+   ```
+
+   Se houver (OS gravada por uma API sem os ganchos, como o código antigo rodando com a migração aplicada), marque essas
+   OS para a montagem pelo histórico: `INSERT INTO ticket_activity_backfill (ticket_id, created_at) SELECT t.id, now()
+   FROM tickets t WHERE` (as mesmas três condições) `ON CONFLICT DO NOTHING`. A que continua na lista depois de montada
+   não tem atividade mesmo (por exemplo, o técnico entrou com a OS já cancelada).
+4. **Para voltar, só antes da ativação do elo** (a API nova não sobe ou dá um erro grave):
+   1. com o código **novo** ainda no contêiner da API (nele mesmo, com `docker exec`; um contêiner novo da imagem pode
+      ter o código antigo), `alembic downgrade d9e1f3a5b7c2`. Perde as atividades gravadas pelos ganchos (a nova subida
+      marca todas as OS de novo e remonta pelo histórico) e as revisões da abertura do elo;
+   2. recoloque o código antigo **e** apague do contêiner
+      `/app/alembic/versions/20261201_e2a4c6e8f0b1_atividades_e_abertura_do_elo.py`: o `docker cp` por cima não apaga
+      arquivo, e com ele lá o `alembic upgrade head` do start aplica a migração de novo, sem erro e sem os ganchos (as OS
+      criadas nesses dias ficam sem marca e sem atividade, fora da abertura do elo);
+   3. reinicie, confira no contêiner que `alembic current` dá `d9e1f3a5b7c2` e volte a web anterior.
+
+   Depois da ativação não há volta: com uma linha em `level_openings` ou um lançamento do livro com `activity_id`,
+   `alembic downgrade d9e1f3a5b7c2` recusa antes de apagar qualquer coisa (`RuntimeError` "O elo por pontos já foi
+   ativado: a e2a4c6e8f0b1 não desce (o livro aponta para as atividades)"), e o banco continua em `e2a4c6e8f0b1`.
 
 ## Elo por pontos: abertura e ativação
 
@@ -3975,10 +4013,25 @@ desfaz só o efeito e fica no log, e a operação da OS segue; impasse e falha d
   fila da Etapa 3) e o ganho aprovado maior que 0 → a abertura dele, se falta, e `completion` com o ganho,
   `completion:{atividade}:{técnico}`, "Atendimento concluído: OS-000123 · atividade 2", Sistema, a OS e a atividade. O
   mesmo lançamento repetido é ignorado.
-- Correção do técnico de uma OS concluída (R1): o ganho que vale do antigo (última geração sem estorno; sem ele, nada)
-  é estornado ("Correção do técnico da atividade 2 da OS-000123", quem corrigiu; também de quem não é mais técnico) e o
-  novo, se técnico, ganha os pontos da regra do original; da gestão, só o estorno. De volta ao antigo, a geração
-  seguinte dele, no lugar.
+- Correção do técnico de uma OS concluída (R1; o antigo ou o novo podem faltar: o responsável tirado de OS resolvida
+  ou fechada, ou a concluída sem técnico): a trava compartilhada, o elo ativo e os técnicos em ordem de id; sem autor,
+  nada (fica no log).
+  - Com o ganho que vale do antigo (`completion:{atividade}:{antigo}`, a última geração sem estorno): o estorno
+    ("Correção do técnico da atividade 2 da OS-000123", quem corrigiu; também de quem não é mais técnico), e o novo
+    leva os pontos da regra desse ganho (`rule_points`, senão `points`).
+  - Sem ele (o antigo nulo, da gestão ou já estornado), sem estorno, pelas conclusões desta atividade no livro (por
+    `activity_id`) e os estornos delas: alguma ainda vale (de outro técnico), nada (fica no log; não duplica); todas
+    estornadas, o novo leva os pontos da regra da última; nenhuma, o ganho aprovado de agora, menos na atividade
+    recebida na ativação (no registro `level_opening_records`: corrigir a abertura é da Etapa 5), sem chegada (a fila
+    da Etapa 3) ou com o ganho aprovado que não é maior que 0.
+  - O novo com papel técnico (de qualquer situação e acesso): a abertura dele, se falta, e
+    `completion:{atividade}:{novo}` com esses pontos, quem corrigiu e o motivo da conclusão; nulo ou da gestão, só o
+    estorno, se houve. De volta a quem já ganhou, a geração seguinte dele, no lugar. Assim Alfa → gestão → Alfa, Alfa
+    → ninguém → Alfa e a visita concluída pela gestão e corrigida para o técnico (também sem acesso ao app) terminam
+    com o ganho no técnico certo.
+  - "Antes da ativação" é estar no registro, nunca a hora do fim: "Corrigir horários" pode levar o fim de uma conclusão
+    de depois da ativação para antes do `activated_at`, e a conclusão que esperou a trava exclusiva da ativação termina
+    antes dela; nenhuma das duas está no registro, e a correção delas segue as regras acima.
 - Abertura de quem chega depois: sem lançamento, abre com os atendimentos do registro congelado creditados a ele
   (considerados); sem registro, 0 (Bronze). Não reconta o histórico de agora.
 - Faixas de pontos aprovadas: cada técnico com saldo cuja categoria muda ganha `recategorization` (0 pontos,
