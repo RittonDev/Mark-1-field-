@@ -971,10 +971,15 @@ async def test_open_activity_constraint_message(
 
 
 async def _waiting(engine: AsyncEngine) -> None:
-    """Até alguém esperar uma trava (pg_locks com granted falso)."""
+    """Até alguém deste banco esperar uma trava (pg_locks com granted falso)."""
     async with engine.connect() as conn:
         while True:
-            found = await conn.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted"))
+            found = await conn.scalar(
+                text(
+                    "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid"
+                    " WHERE NOT l.granted AND a.datname = current_database()"
+                )
+            )
             if found:
                 return
             await asyncio.sleep(0.05)
