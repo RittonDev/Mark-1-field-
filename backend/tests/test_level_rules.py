@@ -8,6 +8,7 @@ PostgreSQL dos testes, que nasce sem a linha level.rules (a primeira gravação 
 import copy
 import re
 import uuid
+from collections.abc import Callable
 from typing import Any, get_args
 
 import pytest
@@ -23,6 +24,7 @@ from app.core.security import hash_password
 from app.models import LevelRuleChange, SystemSetting, User
 from app.schemas.level_rules import RULE_KEYS, RULE_LABELS, LevelRuleKey
 from app.schemas.technician_level import MyLevel
+from app.services import level_ledger as ledger
 from app.services import level_rules as lr
 from app.services.errors import CodedError
 from tests.conftest import World, requires_db
@@ -899,6 +901,98 @@ async def test_everything_approved_still_inactive(client: AsyncClient, world: Wo
     assert done["active"] is False and done["activated_at"] is None
     assert {item["state"] for item in done["items"].values()} == {"approved"}
     assert done["items"]["arrival_tolerance"]["approved"]["text"] == "15 min"
+
+
+LOCKED = {
+    "detail": "Depois da ativação do elo, o saldo mínimo não muda",
+    "code": "LEVEL_MIN_BALANCE_LOCKED",
+}
+
+
+async def _edit_doc(engine: AsyncEngine, change: Callable[[dict[str, Any]], None]) -> None:
+    """Muda o documento gravado por fora da tela (a ativação da Etapa 2, um documento estranho)."""
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as db:
+        row = await db.get(SystemSetting, lr.SETTING_KEY)
+        assert row is not None
+        doc = lr.normalize(row.value)
+        change(doc)
+        row.value = doc
+        await db.commit()
+
+
+@requires_db
+async def test_min_balance_locked_after_activation(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
+    """(14.7) Com o elo ativo ou com pontos no livro, o saldo mínimo não muda (o livro refaz o
+    histórico com o aprovado agora): o PUT que muda e o aprovar dele dão 422
+    LEVEL_MIN_BALANCE_LOCKED e nada é gravado; as outras regras seguem. Antes, muda à vontade."""
+    sup = world.supervisor.headers
+    url = f"{API}/level-rules"
+    rules = await _put(client, sup, await _get(client, sup), **FILLED)
+    done = await _approve(client, sup, rules, *RULE_KEYS)
+    zero = await _put(client, sup, done, min_balance="zero")
+    assert zero["items"]["min_balance"]["state"] == "to_validate"
+    done = await _put(client, sup, zero, min_balance="negative")
+    assert done["items"]["min_balance"]["state"] == "approved"
+
+    def activate(doc: dict[str, Any]) -> None:
+        doc["activated_at"] = "2026-11-27T12:00:00+00:00"
+        doc["activated_by"] = {"id": str(world.supervisor.user.id), "name": "Super"}
+
+    await _edit_doc(engine, activate)
+    active = await _get(client, sup)
+    assert active["active"] is True
+    rows = len(await _history(client, sup))
+    for value in ("zero", None):
+        r = await client.put(url, json=_body(active, min_balance=value), headers=sup)
+        assert (r.status_code, r.json()) == (422, LOCKED), value
+    assert (await _get(client, sup))["version"] == active["version"]
+    assert len(await _history(client, sup)) == rows
+    # As outras regras seguem (a mudança vale depois de aprovada).
+    nine = await _put(client, sup, active, completion_gain=9)
+    assert nine["items"]["completion_gain"]["state"] == "to_validate"
+    assert nine["values"]["min_balance"] == "negative"
+
+    # Saldo mínimo a validar com o elo ativo (um documento mudado por fora): aprovar dá o mesmo
+    # 422, e nada é aprovado, nem a outra regra do pedido.
+    def odd_value(doc: dict[str, Any]) -> None:
+        doc["items"]["min_balance"]["value"] = "zero"
+
+    await _edit_doc(engine, odd_value)
+    odd = await _get(client, sup)
+    assert odd["items"]["min_balance"]["state"] == "to_validate"
+    body = {
+        "version": odd["version"],
+        "keys": ["completion_gain", "min_balance"],
+        "confirmers": _seen(odd),
+    }
+    r = await client.post(f"{url}/approve", json=body, headers=sup)
+    assert (r.status_code, r.json()) == (422, LOCKED)
+    after = await _get(client, sup)
+    assert after["version"] == odd["version"]
+    assert after["items"]["completion_gain"]["state"] == "to_validate"
+    assert len(await _history(client, sup)) == rows + 1  # só o save do ganho 9
+
+    # Sem `activated_at`, mas com pontos no livro (a abertura da ativação entra antes dele): o
+    # mesmo 422.
+    def inactive(doc: dict[str, Any]) -> None:
+        doc["activated_at"] = doc["activated_by"] = None
+        doc["items"]["min_balance"]["value"] = "negative"
+
+    await _edit_doc(engine, inactive)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as db:
+        tech = await db.get(User, world.tech.user.id)
+        assert tech is not None
+        await ledger.open_balance(db, tech, 0, None)
+        await db.commit()
+    booked = await _get(client, sup)
+    assert booked["active"] is False and booked["items"]["min_balance"]["state"] == "approved"
+    r = await client.put(url, json=_body(booked, min_balance="zero"), headers=sup)
+    assert (r.status_code, r.json()) == (422, LOCKED)
+    assert (await _get(client, sup))["version"] == booked["version"]
 
 
 @requires_db

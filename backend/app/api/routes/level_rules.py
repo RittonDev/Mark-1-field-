@@ -44,8 +44,9 @@ async def get_level_rules(db: DB, user: SettingsView) -> LevelRulesOut:
 
 @router.put("/level-rules", response_model=LevelRulesOut)
 async def put_level_rules(body: LevelRulesIn, db: DB, user: SettingsManager) -> LevelRulesOut:
-    """Grava os 12 valores com a versão lida: 409 LEVEL_RULES_CHANGED (outra versão) e 422
-    LEVEL_RULE_INVALID ("{rótulo}: {problema}"). O que mudou fica "a validar"."""
+    """Grava os 12 valores com a versão lida: 409 LEVEL_RULES_CHANGED (outra versão), 422
+    LEVEL_RULE_INVALID ("{rótulo}: {problema}") e 422 LEVEL_MIN_BALANCE_LOCKED (o saldo mínimo
+    depois da ativação). O que mudou fica "a validar"."""
     await access.ensure_system_profiles(db)
     out = await svc.save(db, body, user)
     await db.commit()
@@ -59,7 +60,8 @@ async def approve_level_rules(
     """Aprova as regras a validar, com quem e quando: 422 LEVEL_RULE_EMPTY "Falta definir:
     {rótulo}" e 409 LEVEL_RULES_CHANGED; a já aprovada fica como está. Quem confirma só é aprovado
     com os perfis e pessoas que a tela mostrou (409 se mudaram; `confirmers` com os ids do GET); os
-    perfis padrão que faltarem são criados antes."""
+    perfis padrão que faltarem são criados antes. O saldo mínimo depois da ativação: 422
+    LEVEL_MIN_BALANCE_LOCKED."""
     await access.ensure_system_profiles(db)
     out = await svc.approve(db, body, user)
     await db.commit()

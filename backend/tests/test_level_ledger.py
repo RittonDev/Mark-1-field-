@@ -676,6 +676,47 @@ async def test_corrections_follow_the_rebuilt_history(
         await db.commit()
 
 
+@requires_db
+@pytest.mark.parametrize(("before", "after"), [("zero", "negative"), ("negative", "zero")])
+async def test_corrections_refuse_a_history_that_no_longer_matches(
+    engine: AsyncEngine, world: World, before: str, after: str
+) -> None:
+    """(14.7) O saldo mínimo trocado com pontos no livro (a central recusa, 422
+    LEVEL_MIN_BALANCE_LOCKED; aqui, direto no documento): o saldo gravado deixa de ser o do
+    histórico refeito, e o estorno e o lançamento de novo dão 409 LEVEL_HISTORY_MISMATCH sem lançar
+    nada (de zero para negativo, o estorno da perda cortada criaria 800 pontos; de negativo para
+    zero, a penalidade estornada ficaria). O lançamento novo segue sobre o saldo gravado."""
+    async with _maker(engine)() as db:
+        await _activate(db, min_balance=before)
+        sup = await db.get(User, world.supervisor.user.id)
+        assert sup is not None
+        tech = await _technician(db, "Tecnico Troca")
+        await ledger.open_balance(db, tech, 0, None)  # Bronze, 200
+        penalty = await _adjust(db, tech, sup, -1000)
+        dialog = {"reason": REASON, "actor": sup, "request_id": uuid.uuid4()}
+        gain = await ledger.adjust(db, tech, points=100, **dialog)
+        await ledger.reverse(db, gain.id, reason=REASON, actor=sup)
+        stored = await ledger.current(db, tech.id)
+        assert stored is not None and stored.points == (0 if before == "zero" else -800)
+        await db.commit()
+
+        await _activate(db, min_balance=after)
+        attempts = (
+            lambda: ledger.reverse(db, penalty.id, reason=REASON, actor=sup),
+            lambda: ledger.adjust(db, tech, points=100, **dialog),
+        )
+        for attempt in attempts:
+            with pytest.raises(CodedError) as caught:
+                await attempt()
+            _coded(caught, "LEVEL_HISTORY_MISMATCH", 409, ledger.HISTORY_MISMATCH)
+        count = select(func.count()).select_from(E).where(E.technician_id == tech.id)
+        assert await db.scalar(count) == 4
+
+        more = await _adjust(db, tech, sup, 50)
+        assert (more.balance_before, more.balance_after) == (stored.points, stored.points + 50)
+        await db.commit()
+
+
 def _opening_points(count: int) -> int:
     """A abertura com as sugestões do QA: o início da faixa da contagem + 100."""
     return 1950 if count >= 151 else 1501 if count >= 101 else 1001 if count >= 51 else 200

@@ -69,7 +69,9 @@ ADJUST_NO_EFFECT = "Com o saldo mínimo em zero, este ajuste não muda o saldo"
 NOT_REVERSIBLE = "Estorno e recategorização não se estornam"
 ALREADY_REVERSED = "Este lançamento já foi estornado"
 ENTRY_NOT_FOUND = "Lançamento não encontrado"
-HISTORY_MISMATCH = "O saldo do técnico não confere com o histórico do elo: a correção não foi lançada"
+HISTORY_MISMATCH = (
+    "O saldo do técnico não confere com o histórico do elo: a correção não foi lançada"
+)
 
 LOCK_KEY = "level-points:{technician_id}"
 # As regras que cada lançamento lê (as aprovadas).
