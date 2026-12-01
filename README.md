@@ -230,11 +230,11 @@ atividades, as marcas do histórico e as tabelas da abertura, marca todas as OS 
 (FK de `activity_id`). Vale o mesmo cuidado (o `pg_dump` antes, a migration só no start da API nova, com a antiga
 parada); depois de um `docker cp`, suba com `docker restart` ou `docker compose up -d --build`, nunca `up -d` sem
 `--build` (recria o contêiner pela imagem e joga fora o código copiado). Logo depois de toda subida, confira que não
-há OS sem marca e sem atividade com técnico atribuído. Para voltar, só antes da ativação do elo: o
-`alembic downgrade d9e1f3a5b7c2` com o código novo (perde as atividades gravadas pelos ganchos e as revisões da
-abertura), o código antigo com o arquivo da migration apagado do contêiner e o `alembic current` conferido. Depois da
-ativação, a descida recusa. O roteiro completo está em [docs/API.md](docs/API.md#atividades-da-os-2026-12-01),
-**Publicação e volta**.
+há OS sem marca e sem atividade que já teve responsável (a consulta está no roteiro). Para voltar, só antes da
+ativação do elo: o `alembic downgrade d9e1f3a5b7c2` com o código novo (perde as atividades gravadas pelos ganchos e
+as revisões da abertura), o código antigo com o arquivo da migration apagado do contêiner e o `alembic current`
+conferido. Depois da ativação, a descida recusa. O roteiro completo está em
+[docs/API.md](docs/API.md#atividades-da-os-2026-12-01), **Publicação e volta**.
 
 ## Pré-visualização ao vivo (web e app)
 
