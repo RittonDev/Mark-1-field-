@@ -3853,10 +3853,10 @@ Control), e só o técnico tem ficha.
 **Aba "Atividades"** (na OS, depois de "Prazos"; só leitura; chave `["ticket", id, "activities"]`, relida pelas mutações
 da OS e pelo tempo real): "**Atividade {seq}** · {responsável}" (+ "e mais N" auxiliares) · {resultado} (· motivo); as
 horas (Combinado ou Aberta, Saída, Chegada, Fim); "Técnico corrigido em {dd/mm} por {nome} (era {nome})", "Horários
-corrigidos em {dd/mm}" e "Field Control". O nome leva à ficha só com `technician_role` = `technician` (e com Técnicos);
-o da gestão fica só com o nome, sem cadastro vem o nome do Field Control e, sem os dois, "Sem técnico". Vazio: "Nenhuma
-atividade ainda." e, só com a OS aberta, "A atividade começa quando a OS ganha um técnico." (na resolvida, fechada ou
-cancelada, ganhar um técnico não abre atividade).
+corrigidos em {dd/mm}" e "Field Control". O nome leva à ficha só com `technician_role` = `technician` (e com acesso a
+Técnicos); o da gestão fica só com o nome, sem cadastro vem o nome do Field Control e, sem os dois, "Sem técnico".
+Vazio: "Nenhuma atividade ainda." e, só com a OS aberta, "A atividade começa quando a OS ganha um técnico." (na
+resolvida, fechada ou cancelada, ganhar um técnico não abre atividade).
 
 **Corrigir quem atendeu.** Com a OS resolvida ou fechada, `POST /tickets/{id}/assign` (e `assignee_id` no `PATCH`) aceita
 qualquer pessoa da equipe, sem acesso ao app e fora de Ativo inclusive; o evento `assigned` leva `data.correction: true` e
@@ -3904,7 +3904,7 @@ publicadas).
    2. recoloque o código antigo **e** apague do contêiner
       `/app/alembic/versions/20261201_e2a4c6e8f0b1_atividades_e_abertura_do_elo.py`: o `docker cp` por cima não apaga
       arquivo, e com ele lá o `alembic upgrade head` do start aplica a migração de novo, sem erro e sem os ganchos (as OS
-      criadas nesses dias ficam sem marca e sem atividade, fora da abertura do elo);
+      que o código antigo criar ficam sem marca e sem atividade, fora da abertura do elo);
    3. reinicie, confira no contêiner que `alembic current` dá `d9e1f3a5b7c2` e volte a web anterior.
 
    Depois da ativação não há volta: com uma linha em `level_openings` ou um lançamento do livro com `activity_id`,
@@ -4031,9 +4031,9 @@ desfaz só o efeito e fica no log, e a operação da OS segue; impasse e falha d
     da Etapa 3) ou com o ganho aprovado que não é maior que 0.
   - O novo com papel técnico (de qualquer situação e acesso): a abertura dele, se falta, e
     `completion:{atividade}:{novo}` com esses pontos, quem corrigiu e o motivo da conclusão; nulo ou da gestão, só o
-    estorno, se houve. De volta a quem já ganhou, a geração seguinte dele, no lugar. Assim Alfa → gestão → Alfa, Alfa
-    → ninguém → Alfa e a visita concluída pela gestão e corrigida para o técnico (também sem acesso ao app) terminam
-    com o ganho no técnico certo.
+    estorno, se houve. De volta a quem já ganhou, a geração seguinte dele, no lugar. Assim Alfa → gestão → Alfa,
+    Alfa → ninguém → Alfa e a visita concluída pela gestão e corrigida para o técnico (também sem acesso ao app)
+    terminam com o ganho no técnico certo.
   - "Antes da ativação" é estar no registro, nunca a hora do fim: "Corrigir horários" pode levar o fim de uma conclusão
     de depois da ativação para antes do `activated_at`, e a conclusão que esperou a trava exclusiva da ativação termina
     antes dela; nenhuma das duas está no registro, e a correção delas segue as regras acima.
