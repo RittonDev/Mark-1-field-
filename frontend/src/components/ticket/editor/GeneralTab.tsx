@@ -26,6 +26,7 @@ import { TechnicianLink } from "@/components/technicians/TechnicianLink";
 import { AcceptedOfferLine, OfferDialog, OffersBlock } from "@/components/ticket/OffersCard";
 import { PayoutLine } from "@/components/ticket/PayoutsCard";
 import { RatingCard } from "@/components/ticket/RatingCard";
+import { TicketLink } from "@/components/ticket/TicketLink";
 import { busyTitle, isVersionConflict } from "@/components/ticket/useConflictHandler";
 import { useNow } from "@/components/useNow";
 import { Button, buttonClassName, Card, CardHeader, ErrorBox, Field, Input, SectionTitle, Select, Textarea } from "@/components/ui";
@@ -42,8 +43,9 @@ import {
   TICKET_SOURCE,
   unavailableBetween,
 } from "@/lib/constants";
-import { dayKey, formatDateTime, formatDocument, formatMinutes, formatMoney, fromLocalInput, toLocalInput } from "@/lib/format";
+import { dayKey, formatDate, formatDateTime, formatDocument, formatMinutes, formatMoney, fromLocalInput, toLocalInput } from "@/lib/format";
 import { useDebounced } from "@/lib/hooks";
+import { coordsMapsUrl, coordsText, deadlineValue, identificationExtras } from "@/lib/integration";
 import { useCan } from "@/lib/permissions";
 import { useProjects } from "@/lib/projects";
 import { useAssignable, useCategories, useCityFavorites, useCustomers, useServiceTypes } from "@/lib/queries";
@@ -132,6 +134,8 @@ interface FormState {
   endTime: string;
   resolutionNotes: string;
   timesReason: string;
+  /** Prazo da OS ("AAAA-MM-DD"; vazio: sem prazo). */
+  deadline: string;
 }
 
 function initial(t: TicketDetail): FormState {
@@ -166,6 +170,7 @@ function initial(t: TicketDetail): FormState {
     endTime: end.time,
     resolutionNotes: t.resolution_notes ?? "",
     timesReason: "",
+    deadline: deadlineValue(t.deadline_at),
   };
 }
 
@@ -207,6 +212,7 @@ const GROUPS: { keys: Key[]; label: string; schedule?: boolean }[] = [
   { keys: ["serviceAddress"], label: "endereço do atendimento" },
   { keys: ["startDate", "startTime", "endDate", "endTime"], label: "horários reais" },
   { keys: ["resolutionNotes"], label: "descrição da conclusão" },
+  { keys: ["deadline"], label: "prazo" },
 ];
 
 const SCHEDULE_KEYS: Key[] = ["date", "time", "estimated"];
@@ -699,6 +705,8 @@ export function GeneralTab({
     if (form.ownerId !== base.ownerId) p.owner_id = form.ownerId || null;
     if (form.projectId !== base.projectId) p.project_id = form.projectId || null;
     if (!sameValue("resolutionNotes", form, base)) p.resolution_notes = form.resolutionNotes.trim() || null;
+    // Prazo: vazio apaga (null); omitido, a API mantém.
+    if (form.deadline !== base.deadline) p.deadline_at = form.deadline || null;
     if (!sameValue("tags", form, base)) {
       // Com os nomes carregados, a API aplica só o que mudou aqui: o "Custo Extra" (ou o lote) que
       // entrou com o editor aberto fica, e o "Pendente Envio PGTO" que saiu com o pagamento não volta.
@@ -950,6 +958,9 @@ export function GeneralTab({
   const saveError = save.error
     ? `${isVersionConflict(save.error) ? "Esta OS mudou enquanto você salvava. Atualizamos os dados e suas alterações continuam aqui: confira e salve de novo." : errorMessage(save.error)}${partial ? " O restante das alterações já foi salvo." : ""}`
     : null;
+  // Dados que vêm da integração, só leitura (aparecem quando a OS tem).
+  const osCoords = coordsText(server.latitude, server.longitude);
+  const readOnlyExtras = identificationExtras(server);
 
   return (
     <>
@@ -1115,6 +1126,21 @@ export function GeneralTab({
                     </p>
                   ) : null}
                 </div>
+              ) : null}
+              {/* Só leitura: as coordenadas que a integração mandou para a OS (o mapa continua com as do local). */}
+              {osCoords && server.latitude != null && server.longitude != null ? (
+                <p className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-ink-muted">
+                  <span className="font-semibold text-ink/80">Coordenadas da OS</span>
+                  <a
+                    href={coordsMapsUrl(server.latitude, server.longitude)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-brand-ink tabular-nums hover:underline"
+                    aria-label={`Ver no mapa as coordenadas da OS: ${osCoords}`}
+                  >
+                    {osCoords}
+                  </a>
+                </p>
               ) : null}
             </div>
 
@@ -1469,6 +1495,14 @@ export function GeneralTab({
                       ))}
                   </Select>
                 </Field>
+                <Field label="Prazo" hint="Data limite da OS. Não muda o SLA." className="col-span-12 @xl:col-span-6">
+                  <Input type="date" value={form.deadline} onChange={(e) => set("deadline", e.target.value)} />
+                </Field>
+                {readOnlyExtras.map((item) => (
+                  <Field key={item.key} label={item.label} className="col-span-12 @xl:col-span-6">
+                    <Input value={item.value} readOnly className={clsx("bg-surface-2 text-ink-muted", item.key === "external" && "font-mono")} />
+                  </Field>
+                ))}
               </div>
             </div>
 
@@ -1538,6 +1572,20 @@ export function GeneralTab({
                     placeholder="(11) 90000-0000"
                   />
                 </Field>
+                {server.request_ticket ? (
+                  <div className="col-span-12 flex flex-col gap-1.5 @xl:col-span-4">
+                    <FieldLabel id={fieldId("request")}>Solicitação vinculada</FieldLabel>
+                    <span className="flex h-9 items-center">
+                      <TicketLink
+                        ticketId={server.request_ticket.id}
+                        label={`Abrir a solicitação vinculada ${server.request_ticket.code}`}
+                        className="rounded font-mono text-sm font-semibold text-brand-ink underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-brand/45 focus-visible:outline-none"
+                      >
+                        {server.request_ticket.code}
+                      </TicketLink>
+                    </span>
+                  </div>
+                ) : null}
               </div>
             </div>
 

@@ -155,6 +155,8 @@ type FormState = {
   longitude: string;
   notes: string;
   is_active: boolean;
+  /** Local principal do cliente (vai à parte de bodyOf: só quando marcado ou mudado). */
+  is_primary: boolean;
 };
 
 const asText = (v: string | number | null | undefined) => (v === null || v === undefined ? "" : String(v));
@@ -174,6 +176,7 @@ function initialForm(location: Location | null, customerId: UUID | null): FormSt
     longitude: asText(location?.longitude),
     notes: asText(location?.notes),
     is_active: location?.is_active ?? true,
+    is_primary: location?.is_primary ?? false,
   };
 }
 
@@ -282,6 +285,8 @@ export function LocationDialog({
       void queryClient.invalidateQueries({ queryKey: ["locations"] });
       void queryClient.invalidateQueries({ queryKey: ["customers"] });
       void queryClient.invalidateQueries({ queryKey: ["customer"] });
+      // Marcar um local como principal desmarca o anterior do mesmo cliente: a ficha dele relê.
+      if (saved.is_primary) void queryClient.invalidateQueries({ queryKey: ["location"] });
       toast({ title: `Local ${saved.name} ${editing ? "atualizado" : "cadastrado"}`, tone: "success" });
       onClose();
     },
@@ -293,6 +298,7 @@ export function LocationDialog({
     const body = bodyOf(form);
     if (!location) {
       delete body.is_active;
+      if (form.is_primary) body.is_primary = true;
       mutation.mutate({ ...body, contacts: contactsPayload(contacts) });
       return;
     }
@@ -304,6 +310,7 @@ export function LocationDialog({
       ),
     );
     if (!sameContacts(contacts, initialContacts)) changed.contacts = contactsPayload(contacts);
+    if (form.is_primary !== initial.is_primary) changed.is_primary = form.is_primary;
     if (Object.keys(changed).length === 0) {
       onClose();
       return;
@@ -427,6 +434,12 @@ export function LocationDialog({
           {docTwin && checked.document === cleanDocument(form.document) ? (
             <TwinNotice twin={docTwin}>Este CNPJ já está em outra loja deste cliente (pode ser andar ou sala do mesmo prédio):</TwinNotice>
           ) : null}
+          <div className="flex flex-col gap-1">
+            <Checkbox label="Local principal" checked={form.is_primary} onChange={(v) => set("is_primary", v)} />
+            <p className="pl-6 text-xs text-ink-subtle">
+              Vale quando a integração abre OS sem o local. Um por cliente: marcar este desmarca o outro.
+            </p>
+          </div>
         </section>
 
         <section className="flex flex-col gap-3">
