@@ -1,10 +1,17 @@
 """Livro de pontos do elo (Etapa 1): o saldo e a categoria saem dele; nada muda nem se apaga.
 
 Cada lançamento (models/level_points.py) guarda o técnico, a ordem dele (`seq`), o tipo, os pontos
-aplicados (e os pedidos pela regra quando o saldo mínimo cortou a perda), o saldo e a categoria
-antes e depois, a OS e a atividade, o motivo, a chave da ocorrência com a geração, o estorno e quem
-lançou. Correção = estorno (`reverse`) + o lançamento de novo, que entra na geração seguinte: a
-mesma ocorrência nunca vale duas vezes ao mesmo tempo.
+aplicados (e os da regra quando o aplicado foi outro), o saldo e a categoria antes e depois, a OS e
+a atividade, o motivo, a chave da ocorrência com a geração, o estorno e quem lançou.
+
+O saldo do técnico é sempre o do histórico válido refeito: os lançamentos que não são estorno nem
+foram estornados, cada um com os pontos da regra (`rule_points` quando houver, senão `points`), na
+ordem da ocorrência (o `seq` da 1ª geração dela), aplicando a partir de 0 o saldo mínimo aprovado
+agora a cada passo. Correção = estorno (`reverse`) + o lançamento de novo, que entra no lugar da
+ocorrência (na geração seguinte: a mesma ocorrência nunca vale duas vezes ao mesmo tempo); o saldo
+é o do histórico válido refeito. Com "Pode ficar negativo" tudo fica exato (o estorno é −pontos e
+o lançamento de novo, os pontos da regra); com "Para em zero", o ganho aplicado fica entre 0 e o da
+regra e a perda, entre a da regra e 0.
 
 `post` (e `open_balance`, `adjust` e `reverse`, que passam por ele):
 1. só técnico (422 LEVEL_NOT_TECHNICIAN);
@@ -17,7 +24,11 @@ mesma ocorrência nunca vale duas vezes ao mesmo tempo.
 5. a mesma ocorrência: a última geração sem estorno é repetida (409 LEVEL_DUPLICATE); estornada, o
    lançamento novo entra na geração seguinte;
 6. fora a abertura, exige um lançamento anterior (422 LEVEL_NO_OPENING);
-7. saldo mínimo em zero: a perda para no zero e os pontos pedidos ficam em `rule_points`;
+7. os pontos aplicados, sempre com o saldo mínimo sobre o saldo atual (em zero, a perda para no
+   zero): no lançamento novo (geração 0), os da regra; no estorno, a diferença do histórico válido
+   refeito sem o original e com ele; no lançamento de novo (geração 1 em diante), a diferença com o
+   novo no lugar da ocorrência e sem ele. `rule_points` guarda o pedido quando o aplicado foi outro
+   (no estorno, os aplicados do original ao contrário);
 8. a categoria depois pelas faixas aprovadas (o Diamante não tem teto), `seq` + 1, INSERT e flush.
 
 Sem rotas nesta etapa: a ativação (Etapa 2), o SLA e o abandono (Etapa 3), o retorno (Etapa 4) e o
@@ -25,7 +36,7 @@ extrato, o ajuste e o estorno na tela (Etapa 5) chamam estas funções. Só a ce
 """
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -134,7 +145,7 @@ def _reason(raw: Any) -> str:
 
 
 def _sign_ok(kind: LevelEntryKind, points: int) -> bool:
-    """O sinal de cada tipo (o mesmo do check ck_technician_level_entries_sign)."""
+    """O sinal dos pontos da regra de cada tipo (o do check ck_technician_level_entries_sign)."""
     if kind == K.OPENING:
         return points >= 0
     if kind in (K.COMPLETION, K.ON_TIME):
@@ -192,6 +203,66 @@ async def _generation(db: AsyncSession, occurrence: str) -> int:
     return int(last[1]) + 1
 
 
+# ------------------------------------------------------------------ histórico válido refeito
+
+
+@dataclass(frozen=True)
+class _Past:
+    """Um lançamento do técnico como o histórico refeito o lê."""
+
+    id: uuid.UUID
+    seq: int
+    kind: LevelEntryKind
+    occurrence: str
+    # Os pontos da regra: `rule_points` quando houver, senão `points`.
+    rule: int
+    reverses_id: uuid.UUID | None
+
+
+async def _history(db: AsyncSession, technician_id: uuid.UUID) -> list[_Past]:
+    """Os lançamentos do técnico por `seq` (lidos depois da trava, já com os do outro pedido)."""
+    rows = await db.execute(
+        select(E.id, E.seq, E.kind, E.occurrence, E.points, E.rule_points, E.reverses_id)
+        .where(E.technician_id == technician_id)
+        .order_by(E.seq)
+    )
+    return [
+        _Past(entry_id, seq, LevelEntryKind(kind), occurrence, points if rule is None else rule, of)
+        for entry_id, seq, kind, occurrence, points, rule, of in rows.all()
+    ]
+
+
+def _rebuilt(
+    history: Sequence[_Past],
+    min_balance: str,
+    *,
+    without: uuid.UUID | None = None,
+    insert: tuple[str, int] | None = None,
+) -> int:
+    """O saldo do histórico válido refeito: os lançamentos que não são estorno nem foram
+    estornados, cada um com os pontos da regra, na ordem da ocorrência (o `seq` da 1ª geração dela
+    no livro do técnico), aplicando a partir de 0 o saldo mínimo de agora a cada passo. `without`
+    tira um lançamento; `insert` = (ocorrência, pontos da regra) põe um pedido novo no lugar da
+    ocorrência (no fim, quando ela ainda não passou pelo livro do técnico)."""
+    first: dict[str, int] = {}
+    for past in history:
+        first[past.occurrence] = min(first.get(past.occurrence, past.seq), past.seq)
+    reversed_ids = {past.reverses_id for past in history if past.reverses_id is not None}
+    steps = [
+        (first[past.occurrence], past.rule)
+        for past in history
+        if past.kind != K.REVERSAL and past.id not in reversed_ids and past.id != without
+    ]
+    if insert is not None:
+        occurrence, points = insert
+        end = max((past.seq for past in history), default=0) + 1
+        steps.append((first.get(occurrence, end), points))
+    balance = 0
+    for _, points in sorted(steps, key=lambda step: step[0]):
+        balance += level_rules.apply_floor(min_balance, balance, points)[0]
+    return balance
+
+
 # ------------------------------------------------------------------ lançar
 
 
@@ -210,7 +281,8 @@ async def _post(
     reverses: TechnicianLevelEntry | None = None,
     rules: tuple[dict[str, Any], dict[str, Any]] | None = None,
 ) -> TechnicianLevelEntry:
-    """Os passos 1 a 8 do módulo; devolve o lançamento gravado (flush)."""
+    """Os passos 1 a 8 do módulo; devolve o lançamento gravado (flush). `points` = os da regra (no
+    estorno, os aplicados do original ao contrário)."""
     technician = _require_technician(technician)
     doc, effective = rules if rules is not None else await _rules(db, kind)
     if kind != K.OPENING and not level_rules.is_active(doc):
@@ -223,7 +295,19 @@ async def _post(
     if kind != K.OPENING and last is None:
         raise CodedError(NO_OPENING, "LEVEL_NO_OPENING", 422)
     balance = last.points if last is not None else 0
-    applied, rule_points = level_rules.apply_floor(effective["min_balance"], balance, points)
+    floor = effective["min_balance"]
+    if reverses is None and generation == 0:
+        applied, rule_points = level_rules.apply_floor(floor, balance, points)
+    else:
+        # Estorno e lançamento de novo: a diferença que fazem no histórico válido refeito.
+        history = await _history(db, technician.id)
+        before = _rebuilt(history, floor)
+        if reverses is not None:
+            change = _rebuilt(history, floor, without=reverses.id) - before
+        else:
+            change = _rebuilt(history, floor, insert=(occurrence, points)) - before
+        applied = level_rules.apply_floor(floor, balance, change)[0]
+        rule_points = points if points != applied else None
     if kind == K.ADJUSTMENT and applied == 0:
         raise CodedError(ADJUST_NO_EFFECT, "LEVEL_ADJUST_NO_EFFECT", 422)
     after = balance + applied
@@ -299,8 +383,9 @@ async def open_balance(
 ) -> TechnicianLevelEntry:
     """A abertura pelo histórico: a categoria pela quantidade de atendimentos concluídos (faixas
     de abertura aprovadas) e o saldo = início da faixa de pontos + bônus. Uma por técnico
-    (`opening:{id}`; repetida, 409 LEVEL_DUPLICATE). Não pede o elo ativo: a ativação abre os
-    saldos antes de gravar `activated_at`."""
+    (`opening:{id}`; repetida, 409 LEVEL_DUPLICATE; estornada, a de novo entra no lugar dela no
+    histórico válido refeito). Não pede o elo ativo: a ativação abre os saldos antes de gravar
+    `activated_at`."""
     _require_technician(technician)
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
         raise ValueError(f"Contagem de abertura inválida: {count!r}")
@@ -365,11 +450,14 @@ async def adjust(
 async def reverse(
     db: AsyncSession, entry_id: uuid.UUID, *, reason: str, actor: User
 ) -> TechnicianLevelEntry:
-    """Estorna um lançamento: os pontos ao contrário (com o saldo mínimo), a mesma OS e atividade,
-    `reverses_id` e a ocorrência `reversal:{id}`; motivo de 10 a 500 caracteres e autor. O
-    original fica como está. 404 "Lançamento não encontrado"; estorno e recategorização: 422
-    LEVEL_NOT_REVERSIBLE; já estornado: 409 LEVEL_ALREADY_REVERSED. A correção é o estorno mais o
-    lançamento de novo (na geração seguinte)."""
+    """Estorna um lançamento: os pontos são a diferença do histórico válido refeito sem o original
+    e com ele (com o saldo mínimo sobre o saldo atual; podem dar 0, e o estorno fica registrado),
+    com `rule_points` = os aplicados do original ao contrário quando o estorno aplicou outro; a
+    mesma OS e atividade, `reverses_id` e a ocorrência `reversal:{id}`; motivo de 10 a 500
+    caracteres e autor. O original fica como está. 404 "Lançamento não encontrado"; estorno e
+    recategorização: 422 LEVEL_NOT_REVERSIBLE; já estornado: 409 LEVEL_ALREADY_REVERSED. Correção
+    = o estorno + o lançamento de novo (na geração seguinte), que entra no lugar da ocorrência; o
+    saldo é o do histórico válido refeito."""
     entry = await db.get(TechnicianLevelEntry, entry_id)
     if entry is None:
         raise NotFound(ENTRY_NOT_FOUND)
