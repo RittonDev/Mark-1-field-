@@ -73,14 +73,18 @@ const ruleLabel = (key: LevelRuleKey) => LEVEL_RULE_LABEL[key] ?? key;
 const stampText = (verb: string, stamp: LevelRuleStamp) =>
   `${verb}${stamp.by ? ` por ${stamp.by.name}` : ""} em ${formatDate(stamp.at)}`;
 
-/** A linha de apoio da regra: quem aprovou, que mudou depois da aprovação, quem alterou, ou de onde veio o valor. */
+/**
+ * A linha de apoio da regra: quem aprovou, que mudou depois da aprovação, quem alterou, ou de onde veio o valor. As
+ * faixas de abertura por atendimentos são regra do QA (mudar é deliberado e passa pela aprovação); os outros valores do
+ * QA são sugestões.
+ */
 function supportText(key: LevelRuleKey, status: LevelRuleStatus | undefined): string | null {
   if (!status) return null;
   if (status.state === "approved" && status.approved) return stampText("Aprovado", status.approved);
   if (status.approved) return key === "confirmers" ? "Os perfis mudaram depois da aprovação" : "Mudou depois da aprovação";
   if (status.changed) return stampText("Alterado", status.changed);
   if (key === "confirmers") return "Pelos perfis de acesso";
-  if (status.origin === "qa") return "Sugestão do QA";
+  if (status.origin === "qa") return key === "count_bands" ? "Regra do QA" : "Sugestão do QA";
   if (status.origin === "default") return "Padrão do sistema";
   return null;
 }
@@ -97,8 +101,12 @@ export function LevelRulesCard() {
   // A versão do formulário e as recargas (Recarregar recria o formulário mesmo na mesma versão).
   const [base, setBase] = useState<LevelRules | undefined>(latest);
   const [round, setRound] = useState(0);
-  if (latest && latest !== base && (!base || !dirty || latest.version === base.version)) setBase(latest);
-  const stale = !!latest && !!base && latest.version !== base.version;
+  // Adota a leitura da API na mesma versão (relida) ou numa mais nova sem alteração não salva (com alteração, avisa).
+  // Uma mais velha (uma leitura que saiu antes de salvar ou aprovar e chegou depois) nunca volta para a tela.
+  if (latest && latest !== base && (!base || latest.version === base.version || (!dirty && latest.version > base.version))) {
+    setBase(latest);
+  }
+  const stale = !!latest && !!base && latest.version > base.version;
 
   const reload = async () => {
     const result = await rules.refetch();
@@ -172,7 +180,10 @@ function LevelRulesForm({
   const setPoints = (tier: LevelTier, value: string) => setDraft((d) => ({ ...d, points_bands: { ...d.points_bands, [tier]: value } }));
   const setLate = (patch: Partial<LevelRuleDraft["late"]>) => setDraft((d) => ({ ...d, late: { ...d.late, ...patch } }));
   const conflict = (error: unknown) => apiErrorCode(error) === "LEVEL_RULES_CHANGED";
-  const adopt = (saved: LevelRules) => {
+  const adopt = async (saved: LevelRules) => {
+    // Uma leitura que saiu antes (reconexão, a busca depois de um 409) traria a versão anterior depois desta: é
+    // cancelada antes de a resposta entrar no cache.
+    await queryClient.cancelQueries({ queryKey: LEVEL_RULES_KEY });
     queryClient.setQueryData(LEVEL_RULES_KEY, saved);
     void queryClient.invalidateQueries({ queryKey: LEVEL_RULES_HISTORY_KEY });
     onSaved(saved);
@@ -180,8 +191,8 @@ function LevelRulesForm({
 
   const save = useMutation({
     mutationFn: (body: LevelRulesIn) => api.put<LevelRules>("/level-rules", body),
-    onSuccess: (saved) => {
-      adopt(saved);
+    onSuccess: async (saved) => {
+      await adopt(saved);
       toast({ title: "Regras do elo salvas", tone: "success" });
     },
     onError: (error) => {
@@ -192,13 +203,10 @@ function LevelRulesForm({
   });
 
   const approve = useMutation({
-    mutationFn: (key: LevelRuleKey) => {
-      const body: LevelRulesApprove = { version: rules.version, keys: [key] };
-      return api.post<LevelRules>("/level-rules/approve", body);
-    },
-    onSuccess: (saved, key) => {
-      adopt(saved);
-      toast({ title: `Aprovado: ${ruleLabel(key)}`, tone: "success" });
+    mutationFn: (body: LevelRulesApprove) => api.post<LevelRules>("/level-rules/approve", body),
+    onSuccess: async (saved, body) => {
+      await adopt(saved);
+      toast({ title: `Aprovado: ${body.keys.map(ruleLabel).join(", ")}`, tone: "success" });
     },
     onError: (error) => {
       if (!conflict(error)) toast({ title: "Não foi possível aprovar", description: errorMessage(error), tone: "error" });
