@@ -230,6 +230,18 @@ class AcceptedOffer(BaseModel):
     scope_read_at: datetime | None
 
 
+class LinkedRequestRef(ORMModel):
+    """A solicitação do portal vinculada à OS pela integração: `{id, code}`."""
+
+    id: uuid.UUID
+    number: int = Field(exclude=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def code(self) -> str:
+        return format_ticket_code(self.number)
+
+
 class ReportLinkOut(BaseModel):
     """Link público do relatório da OS concluída (para o cliente)."""
 
@@ -295,6 +307,16 @@ class TicketDetail(TicketListItem):
     recurrence: TicketRecurrence | None = None
     # OS migrada (Field Control): valores, itens, solicitação original e arquivos. Só a equipe.
     legacy: dict[str, Any] | None = None
+    # Integração no formato do Field Control (2026-12-01): o "Prazo" (data), o id externo, as
+    # coordenadas que vieram na OS, o acordo de atendimento, o tipo de atividade e a solicitação do
+    # portal vinculada. O técnico recebe null no prazo, no id externo, no acordo e na solicitação.
+    deadline_at: date | None = None
+    external_id: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    service_agreement: Ref | None = None
+    task_type: Ref | None = None
+    request_ticket: LinkedRequestRef | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -377,6 +399,8 @@ class TicketCreate(BaseModel):
     # Sem informar (ou null), com `forms`: todos os ligados fora da lista ficam de fora (a Nova OS
     # anterior a este campo).
     forms_left_out: list[uuid.UUID] | None = Field(default=None, max_length=20)
+    # "Prazo" da OS (uma data, separada dos prazos de resposta e solução do SLA). Opcional.
+    deadline_at: date | None = None
 
 
 # Campos que a OS sempre tem: null na edição é recusado com uma mensagem clara.
@@ -433,6 +457,8 @@ class TicketUpdate(BaseModel):
     )
     expected_version: int | None = None
     allow_conflict: bool = False
+    # "Prazo" da OS: omitido mantém, null apaga.
+    deadline_at: date | None = None
 
     @model_validator(mode="after")
     def _required_stay_filled(self) -> "TicketUpdate":

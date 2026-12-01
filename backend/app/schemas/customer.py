@@ -148,6 +148,8 @@ class LocationOut(ORMModel, TicketStats):
     is_active: bool
     contacts: list[ContactOut] = []
     legacy: dict[str, Any] | None = None
+    # Local principal do cliente (um por cliente): a integração usa quando a OS vem sem local.
+    is_primary: bool = False
 
 
 class IntakeLastVisit(BaseModel):
@@ -224,6 +226,9 @@ class LocationCreate(BaseModel):
     contact_phone: str | None = Field(default=None, max_length=40)
     notes: str | None = None
     contacts: list[ContactIn] | None = Field(default=None, max_length=50)
+    # Local principal do cliente (opcional; null é recusado). Marcar desmarca o anterior do mesmo
+    # cliente na mesma transação.
+    is_primary: bool = False
 
 
 class LocationUpdate(LocationCreate):

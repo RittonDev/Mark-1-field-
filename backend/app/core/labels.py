@@ -43,6 +43,7 @@ SOURCE_LABELS = {
     TicketSource.WHATSAPP: "WhatsApp",
     TicketSource.MONITORING: "Monitoramento",
     TicketSource.PORTAL: "Portal do cliente",
+    TicketSource.INTEGRATION: "Integração",
 }
 
 ASSET_TYPE_LABELS = {

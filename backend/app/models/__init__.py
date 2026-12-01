@@ -5,10 +5,12 @@ from app.models.account_token import AccountToken
 from app.models.asset import Asset
 from app.models.catalog import (
     Category,
+    ServiceAgreement,
     ServiceArea,
     ServiceType,
     Skill,
     SlaPolicy,
+    TaskType,
     TechnicianTool,
     UnproductiveReason,
     ViolationReason,
@@ -17,6 +19,7 @@ from app.models.customer import Customer, Location
 from app.models.email_outbox import EmailOutbox
 from app.models.expense import SystemSetting, TicketExpense
 from app.models.forms import FormTemplate, TicketForm
+from app.models.integration import IntegrationKey
 from app.models.invoice import TechnicianInvoice
 from app.models.legacy import LegacyRef
 from app.models.level_opening import LevelOpening, LevelOpeningRecord, LevelOpeningReview
@@ -35,6 +38,7 @@ from app.models.technician_favorite import TechnicianFavorite
 from app.models.technician_level import TechnicianLevel, TechnicianLevelWaiver
 from app.models.technician_rating import TechnicianRating
 from app.models.ticket import (
+    RequestTicketRef,
     Ticket,
     TicketAttachment,
     TicketComment,
@@ -55,6 +59,7 @@ __all__ = [
     "DeviceToken",
     "EmailOutbox",
     "FormTemplate",
+    "IntegrationKey",
     "LegacyRef",
     "LevelOpening",
     "LevelOpeningRecord",
@@ -68,12 +73,15 @@ __all__ = [
     "RepairEvent",
     "RepairOrder",
     "RepairPhoto",
+    "RequestTicketRef",
+    "ServiceAgreement",
     "ServiceArea",
     "ServiceType",
     "Skill",
     "SlaPolicy",
     "SyncOperation",
     "SystemSetting",
+    "TaskType",
     "Team",
     "Ticket",
     "TicketActivity",

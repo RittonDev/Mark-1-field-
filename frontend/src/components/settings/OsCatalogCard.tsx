@@ -37,8 +37,8 @@ function IdCell({ item, cfg }: { item: Item; cfg: OsCatalogConfig }) {
     const ok = await copyText(item.id);
     toast(
       ok
-        ? { title: `Id de “${item.name}” copiado`, description: `Vai no campo ${cfg.apiField} da integração.`, tone: "success" }
-        : { title: "Não deu para copiar o id", description: "O navegador não liberou a área de transferência. Tente de novo.", tone: "error" },
+        ? { title: `ID de “${item.name}” copiado`, description: `Vai no campo ${cfg.apiField} da integração.`, tone: "success" }
+        : { title: "Não deu para copiar o ID", description: "O navegador não liberou a área de transferência. Tente de novo.", tone: "error" },
     );
   };
   return (
@@ -49,8 +49,8 @@ function IdCell({ item, cfg }: { item: Item; cfg: OsCatalogConfig }) {
       <button
         type="button"
         onClick={() => void copy()}
-        aria-label={`Copiar o id de ${item.name}`}
-        title="Copiar o id"
+        aria-label={`Copiar o ID de ${item.name}`}
+        title="Copiar o ID"
         className="inline-flex size-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/45 focus-visible:outline-none"
       >
         <Copy aria-hidden className="size-3.5" />
@@ -106,7 +106,7 @@ export function OsCatalogCard({ kind, readOnly = false }: { kind: OsCatalogKind;
                 <thead>
                   <tr>
                     <Th>{cfg.column}</Th>
-                    <Th>Id</Th>
+                    <Th>ID</Th>
                     <Th>Situação</Th>
                     {readOnly ? null : <Th edit>Editar</Th>}
                   </tr>

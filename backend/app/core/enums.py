@@ -66,6 +66,8 @@ class TicketSource(StrEnum):
     WHATSAPP = "whatsapp"
     MONITORING = "monitoring"
     PORTAL = "portal"  # portal do cliente (solicitação aberta pelo próprio cliente)
+    # API de integração no formato do "Criar OS" do Field Control (POST /orders, 2026-12-01).
+    INTEGRATION = "integration"
 
 
 class AssetType(StrEnum):

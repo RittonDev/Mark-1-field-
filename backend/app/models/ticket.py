@@ -1,10 +1,11 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
     Boolean,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -33,9 +34,15 @@ from app.core.enums import (
 from app.db.base import Base, Timestamps, UUIDPrimaryKey, created_at_column
 from app.models._types import str_enum
 from app.models.asset import Asset
-from app.models.catalog import Category, ServiceType, ViolationReason
+from app.models.catalog import Category, ServiceAgreement, ServiceType, TaskType, ViolationReason
 from app.models.customer import Customer, Location
 from app.models.user import Team, User
+
+# Id externo da OS (integração), único quando preenchido (índice único parcial; a migração
+# f4a6c8e0b2d5 tem cópias).
+EXTERNAL_ID_INDEX = "uq_tickets_external_id"
+EXTERNAL_ID_WHERE = "external_id IS NOT NULL"
+EXTERNAL_ID_MAX = 100
 
 # Outros técnicos da visita, além do responsável: veem a OS no app e registram fotos,
 # acompanhamentos e horas. Iniciar, concluir e colher a assinatura ficam com o responsável.
@@ -55,6 +62,9 @@ class Ticket(UUIDPrimaryKey, Timestamps, Base):
     __table_args__ = (
         Index("ix_tickets_status_priority", "status", "priority"),
         Index("ix_tickets_updated_at", "updated_at"),
+        Index(
+            EXTERNAL_ID_INDEX, "external_id", unique=True, postgresql_where=text(EXTERNAL_ID_WHERE)
+        ),
     )
 
     # Número sequencial legível (exibido como OS-000123). Identity do PostgreSQL.
@@ -204,6 +214,25 @@ class Ticket(UUIDPrimaryKey, Timestamps, Base):
     # e o número antigo. Só a equipe vê (TicketDetail.legacy).
     legacy: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
+    # Integração no formato do "Criar OS" do Field Control (2026-12-01). "Prazo" da OS (uma data,
+    # separada dos prazos de resposta e solução do SLA); id externo (o `external.id`); as
+    # coordenadas que vieram na OS (as do local ficam no local); o acordo de atendimento e o tipo
+    # de atividade (cadastros mínimos, sem regra de cálculo); a solicitação do portal vinculada
+    # (nada muda nela).
+    deadline_at: Mapped[date | None] = mapped_column(Date)
+    external_id: Mapped[str | None] = mapped_column(String(EXTERNAL_ID_MAX))
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    service_agreement_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("service_agreements.id", ondelete="SET NULL")
+    )
+    task_type_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("task_types.id", ondelete="SET NULL")
+    )
+    request_ticket_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("tickets.id", ondelete="SET NULL"), index=True
+    )
+
     # Concorrência otimista) (web e mobile editando a mesma OS).
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
 
@@ -230,6 +259,18 @@ class Ticket(UUIDPrimaryKey, Timestamps, Base):
     resolution_violation_reason: Mapped[ViolationReason | None] = relationship(
         foreign_keys=[resolution_violation_reason_id], lazy="selectin"
     )
+    service_agreement: Mapped[ServiceAgreement | None] = relationship(lazy="selectin")
+    task_type: Mapped[TaskType | None] = relationship(lazy="selectin")
+    # A solicitação vinculada só com o id e o nº (RequestTicketRef, abaixo): sem carregar a outra
+    # OS inteira com as relações dela.
+    request_ticket: Mapped["RequestTicketRef | None"] = relationship(
+        "RequestTicketRef",
+        primaryjoin="Ticket.request_ticket_id == RequestTicketRef.id",
+        foreign_keys="Ticket.request_ticket_id",
+        remote_side="RequestTicketRef.id",
+        viewonly=True,
+        lazy="selectin",
+    )
 
     forms: Mapped[list["TicketForm"]] = relationship(  # noqa: F821
         lazy="selectin", order_by="TicketForm.created_at", viewonly=True
@@ -245,6 +286,14 @@ class Ticket(UUIDPrimaryKey, Timestamps, Base):
     )
 
     __mapper_args__ = {"version_id_col": version, "eager_defaults": True}
+
+
+class RequestTicketRef(Base):
+    """Leitura da tabela tickets só com o id e o nº: a solicitação do portal vinculada à OS
+    (Ticket.request_ticket), para o `{id, code}` da OS completa. Nunca grava."""
+
+    __table__ = Ticket.__table__
+    __mapper_args__ = {"include_properties": ["id", "number"]}
 
 
 class TicketComment(UUIDPrimaryKey, Base):

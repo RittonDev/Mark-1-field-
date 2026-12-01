@@ -71,6 +71,8 @@ FIELD_LABELS: dict[str, str] = {
     "technician_ids": "Técnicos",
     "amount": "Valor",
     "expires_at": "Prazo para responder",
+    # "Prazo" da OS (integração no formato do Field Control, 2026-12-01).
+    "deadline_at": "Prazo",
 }
 
 # Partes do caminho que não são campo (corpo da requisição, query, índice de lista...).

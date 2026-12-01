@@ -402,6 +402,8 @@ FIELD_LABELS: dict[str, str] = {
     "score": "Nota",
     "comment": "Comentário",
     "rater_name": "Quem avaliou",
+    # Integração no formato do Field Control (2026-12-01): o local principal.
+    "is_primary": "Local principal",
 }
 
 
@@ -604,6 +606,14 @@ CONSTRAINT_MESSAGES: dict[str, str] = {
     # aberto por OS) e a ativação trava as regras; os índices ficam de reserva.
     "uq_ticket_activities_open": "Esta OS já tem uma atividade em aberto. Tente de novo",
     "uq_level_openings_singleton": "A abertura do elo já foi registrada",
+    # Integração no formato do Field Control (2026-12-01): os cadastros mínimos e o local principal
+    # (o serviço confere ou desmarca antes; os índices ficam de reserva para duas gravações juntas).
+    # O id externo repetido na integração volta no formato do Field Control (routes/integration.py).
+    "uq_service_agreements_name": "Já existe um acordo de atendimento com este nome",
+    "uq_task_types_name": "Já existe um tipo de atividade com este nome",
+    "uq_locations_primary": "Este cliente já tem outro local principal. Tente de novo",
+    "uq_tickets_external_id": "Já existe uma OS com este id externo",
+    "uq_integration_keys_key_hash": "Chave repetida. Tente de novo",
 }
 CONFLICT = "Conflito de dados: registro duplicado ou referência inválida"
 

@@ -393,6 +393,12 @@ def field_view(detail: TicketDetail) -> TicketDetail:
         "open_offers": 0,
         "next_offer_expires_at": None,
         "accepted_offer": None,
+        # Integração (2026-12-01): o prazo, o id externo, o acordo de atendimento e a solicitação
+        # vinculada são da gestão.
+        "deadline_at": None,
+        "external_id": None,
+        "service_agreement": None,
+        "request_ticket": None,
     }
     for key, value in blank.items():
         setattr(detail, key, value)
@@ -468,6 +474,9 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, uuid.UUID):
         return str(value)
     if isinstance(value, datetime):
+        return value.isoformat()
+    # Data sem hora (o "Prazo" da OS, deadline_at): AAAA-MM-DD no histórico.
+    if isinstance(value, date):
         return value.isoformat()
     return value
 
@@ -1476,6 +1485,8 @@ async def create_ticket(db: AsyncSession, data: TicketCreate, actor: User) -> Ti
         signature_required=forms_svc.opening_asks_signature(
             chosen_forms, linked_forms, unchecked_forms
         ),
+        # "Prazo" da OS (opcional).
+        deadline_at=data.deadline_at,
         created_at=now,
         updated_at=now,
     )

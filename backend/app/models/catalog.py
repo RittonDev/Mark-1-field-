@@ -123,6 +123,30 @@ class UnproductiveReason(UUIDPrimaryKey, Timestamps, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
 
 
+# ------------------------------- integração no formato do Field Control (2026-12-01)
+# Cadastros mínimos de Configurações: só o nome e se está ativo, sem regra de cálculo. A OS guarda
+# o escolhido (tickets.service_agreement_id e tickets.task_type_id); quem manda é a integração
+# (POST /orders). Desativado, some das escolhas e fica nas OS que já o têm.
+
+
+class ServiceAgreement(UUIDPrimaryKey, Timestamps, Base):
+    """Acordo de atendimento (o `serviceAgreement` do Field Control)."""
+
+    __tablename__ = "service_agreements"
+
+    name: Mapped[str] = mapped_column(String(160), unique=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+
+class TaskType(UUIDPrimaryKey, Timestamps, Base):
+    """Tipo de atividade (o `taskType` da atividade do Field Control)."""
+
+    __tablename__ = "task_types"
+
+    name: Mapped[str] = mapped_column(String(160), unique=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+
+
 # ------------------------------------------- catálogos de Configurações › Técnicos (Entrega 2)
 # Ferramental, Áreas de atuação e Aptidões: uma regra só (services/technician_catalogs.py). A
 # central inclui, renomeia e desativa; exclui só o que nunca foi usado. Sem ordem manual: as listas

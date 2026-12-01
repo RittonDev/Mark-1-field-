@@ -142,7 +142,7 @@ export interface OsCatalogConfig {
 export const OS_CATALOGS: Record<OsCatalogKind, OsCatalogConfig> = {
   agreements: {
     title: "Acordos de atendimento",
-    description: "A integração grava o acordo na OS pelo id (serviceAgreement).",
+    description: "A integração grava o acordo na OS pelo ID (serviceAgreement).",
     column: "Acordo",
     newLabel: "Novo acordo",
     editTitle: "Editar acordo",
@@ -157,7 +157,7 @@ export const OS_CATALOGS: Record<OsCatalogKind, OsCatalogConfig> = {
   },
   taskTypes: {
     title: "Tipos de atividade",
-    description: "A integração grava o tipo na OS pelo id (taskType).",
+    description: "A integração grava o tipo na OS pelo ID (taskType).",
     column: "Tipo",
     newLabel: "Novo tipo",
     editTitle: "Editar tipo de atividade",
