@@ -226,10 +226,11 @@ async def _history(db: AsyncSession, technician_id: uuid.UUID) -> list[_Past]:
         .where(E.technician_id == technician_id)
         .order_by(E.seq)
     )
-    return [
-        _Past(entry_id, seq, LevelEntryKind(kind), occurrence, points if rule is None else rule, of)
-        for entry_id, seq, kind, occurrence, points, rule, of in rows.all()
-    ]
+    out: list[_Past] = []
+    for entry_id, seq, kind, occurrence, points, rule_points, reverses_id in rows.all():
+        rule = points if rule_points is None else rule_points
+        out.append(_Past(entry_id, seq, LevelEntryKind(kind), occurrence, rule, reverses_id))
+    return out
 
 
 def _rebuilt(
