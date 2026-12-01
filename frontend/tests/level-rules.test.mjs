@@ -505,7 +505,7 @@ function pythonItem(text, key) {
 }
 
 describe("leitura do backend (as funções da sonda)", () => {
-  it("pythonInt, pythonBlock, pythonLabels e pythonItem", () => {
+  it("pythonInt, pythonBlock, pythonKeys, pythonLabels e pythonItem", () => {
     const source = 'COUNT_MAX = 100000\nPOINTS_MAX: int = 1_000_000\nREASON_MIN, REASON_MAX = 10, 500\nX = f"{COUNT_MAX}"\n';
     assert.equal(pythonInt(source, "COUNT_MAX"), 100000);
     assert.equal(pythonInt(source, "POINTS_MAX"), 1000000);
