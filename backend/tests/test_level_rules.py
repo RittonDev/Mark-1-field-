@@ -1037,6 +1037,69 @@ async def test_min_balance_locked_after_activation(
     assert len(await _history(client, sup)) == count
 
 
+TOGETHER = {
+    "detail": "Com o elo ativo, aprove junto: Faixas de pontos e Bônus de abertura",
+    "code": "LEVEL_RULES_TOGETHER",
+}
+
+
+@requires_db
+async def test_points_bands_and_bonus_together_when_active(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
+    """(Etapa 2, §4.4) Antes da ativação, as faixas de pontos se aprovam sozinhas (o bônus volta a
+    validar). Com o elo ativo e faixas novas salvas, aprovar só as faixas ou só o bônus dá 422
+    LEVEL_RULES_TOGETHER e nada é gravado, nem a outra regra do pedido; as duas juntas aprovam. O
+    bônus mudado com as faixas já aprovadas aprova sozinho."""
+    sup = world.supervisor.headers
+    url = f"{API}/level-rules/approve"
+    rules = await _put(client, sup, await _get(client, sup), **FILLED)
+    done = await _approve(client, sup, rules, *RULE_KEYS)
+    bands = {"bronze": 150, "silver": 1100, "gold": 1401, "diamond": 1850}
+    moved = await _put(client, sup, done, points_bands=bands)
+    alone = await _approve(client, sup, moved, "points_bands")
+    assert alone["items"]["points_bands"]["state"] == "approved"
+    assert alone["items"]["opening_bonus"]["state"] == "to_validate"
+    done = await _approve(client, sup, alone, "opening_bonus")
+    assert done["missing"] == {"define": [], "approve": []}
+
+    def activate(doc: dict[str, Any]) -> None:
+        doc["activated_at"] = "2026-11-27T12:00:00+00:00"
+        doc["activated_by"] = {"id": str(world.supervisor.user.id), "name": "Super"}
+
+    await _edit_doc(engine, activate)
+    active = await _get(client, sup)
+    assert active["active"] is True
+    assert active["activated_by"] == {"id": str(world.supervisor.user.id), "name": "Super"}
+    newer = {"bronze": 100, "silver": 901, "gold": 1401, "diamond": 1850}
+    saved = await _put(client, sup, active, points_bands=newer, completion_gain=9)
+    rows = len(await _history(client, sup))
+    for keys in (["points_bands"], ["opening_bonus"], ["points_bands", "completion_gain"]):
+        body = {"version": saved["version"], "keys": keys, "confirmers": _seen(saved)}
+        r = await client.post(url, json=body, headers=sup)
+        assert (r.status_code, r.json()) == (422, TOGETHER), keys
+    after = await _get(client, sup)
+    assert after["version"] == saved["version"]
+    assert {after["items"][k]["state"] for k in ("points_bands", "opening_bonus")} == {
+        "to_validate"
+    }
+    assert after["items"]["completion_gain"]["state"] == "to_validate"
+    assert len(await _history(client, sup)) == rows
+
+    both = await _approve(client, sup, saved, "points_bands", "opening_bonus")
+    assert both["version"] == saved["version"] + 1
+    assert both["items"]["points_bands"]["state"] == "approved"
+    assert both["items"]["opening_bonus"]["state"] == "approved"
+    assert both["items"]["opening_bonus"]["approved"]["text"].startswith("100 pontos: Bronze 200")
+
+    # Só o bônus mudado, com as faixas já aprovadas: aprova sozinho.
+    bonus = await _put(client, sup, both, opening_bonus=120)
+    assert bonus["items"]["opening_bonus"]["state"] == "to_validate"
+    ok = await _approve(client, sup, bonus, "opening_bonus")
+    assert ok["items"]["opening_bonus"]["state"] == "approved"
+    assert ok["items"]["opening_bonus"]["approved"]["text"].startswith("120 pontos")
+
+
 @requires_db
 async def test_technician_sees_nothing_new(client: AsyncClient, world: World) -> None:
     """(13) O app não muda: /me/level com as mesmas chaves e sem pontos; /level-rules, 403."""
