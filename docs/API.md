@@ -3580,11 +3580,11 @@ próprio)" e "Desligado" / "Ligado (sem pontos)".
 ganha V: `GET /level-rules`, `/level-rules/history` e E (só administrador e supervisor): `PUT /level-rules`,
 `POST /level-rules/approve`.
 - `GET /level-rules` (Configurações, ver; padrão: administrador e supervisor, o analista só com o perfil) →
-  `LevelRulesOut {version, active, activated_at, values (os 12 valores; null = falta definir), items: {chave: {state,
-  origin (null em quem confirma), text (null = falta definir), changed: {at, by: Ref|null}|null, approved: {at, by,
-  text}|null}}, missing: {define, approve} (na ordem da tela), confirmers: {profiles: Ref[], people: Ref[]}, can_edit}`.
-  Cria os perfis padrão que faltarem e faz commit; as regras não são gravadas. `can_edit`: administrador ou supervisor com
-  Configurações em Editar.
+  `LevelRulesOut {version, active, activated_at, activated_by: Ref|null (desde a Etapa 2: quem ativou), values (os 12
+  valores; null = falta definir), items: {chave: {state, origin (null em quem confirma), text (null = falta definir),
+  changed: {at, by: Ref|null}|null, approved: {at, by, text}|null}}, missing: {define, approve} (na ordem da tela),
+  confirmers: {profiles: Ref[], people: Ref[]}, can_edit}`. Cria os perfis padrão que faltarem e faz commit; as regras
+  não são gravadas. `can_edit`: administrador ou supervisor com Configurações em Editar.
 - `PUT /level-rules` (Configurações, editar; só administrador e supervisor) `LevelRulesIn` (os 12 valores, todos, e a
   `version` lida; inteiros e booleano estritos) → `LevelRulesOut`. O que mudou ganha `origin` "central", quem e quando; a
   aprovação fica guardada; `version` + 1 e uma linha `save` com o texto que mudou (o do bônus também quando mudam as
@@ -3601,12 +3601,19 @@ ganha V: `GET /level-rules`, `/level-rules/history` e E (só administrador e sup
   texto, sem repetição e ordenados). Sem o campo ou com ids diferentes: o mesmo 409 `LEVEL_RULES_CHANGED` "As regras do
   elo mudaram em outra tela. Recarregue", e nada é gravado, nem as outras chaves do pedido. As outras regras não pedem o
   campo; quem confirma já aprovado fica como está, sem conferir. O saldo mínimo a validar com o elo ativo ou com pontos
-  no livro: o mesmo 422 `LEVEL_MIN_BALANCE_LOCKED` do PUT, e nada é gravado.
+  no livro: o mesmo 422 `LEVEL_MIN_BALANCE_LOCKED` do PUT, e nada é gravado. Desde a Etapa 2, com o elo ativo: a
+  aprovação que deixaria o Bônus de abertura fora do que vale (as faixas de pontos sem o bônus, ou o bônus sem as faixas)
+  dá 422 `LEVEL_RULES_TOGETHER` "Com o elo ativo, aprove junto: Faixas de pontos e Bônus de abertura", e nada é gravado,
+  nem as outras chaves do pedido (o bônus mudado com as faixas já aprovadas aprova sozinho); faixas de pontos aprovadas
+  recategorizam, na mesma transação, quem mudou de faixa (ver
+  [Elo por pontos: abertura e ativação](#elo-por-pontos-abertura-e-ativação)).
 - `GET /level-rules/history` (a guarda do GET) `?limit=` (1 a 200, padrão 50) `&before={created_at}|{id}` (os da última
   linha recebida) → `[{id, created_at, action, actor: Ref|null (null = Sistema), note, changes: [{item, from, to}]}]`,
-  do mais novo para o mais antigo. `before` estragado: 422 "Página do histórico inválida. Recarregue a tela".
-- Gravar e aprovar: uma gravação por vez (`pg_advisory_xact_lock(hashtextextended('level-rules', 0))`), com a versão
-  conferida depois da trava.
+  do mais novo para o mais antigo. `before` estragado: 422 "Página do histórico inválida. Recarregue a tela". `action`:
+  `seed`, `save`, `approve` e, desde a Etapa 2, `activate` (a ativação: `changes` vazio e a nota "Abertura de 12
+  técnicos: Bronze 9 · Prata 2 · Ouro 1 · Diamante 0").
+- Gravar e aprovar: uma gravação por vez (`pg_advisory_xact_lock(hashtextextended('level-rules', 0))`, a trava
+  exclusiva das regras), com a versão conferida depois da trava.
 
 O 422 `LEVEL_RULE_INVALID` é "{rótulo}: {mensagem}", a mesma da tela com inicial minúscula e sem ponto: "Faixas de
 pontos: o início do Ouro tem de ser maior que o da Prata"; "use um número inteiro de {mín} a {máx}" (fora da faixa,
@@ -3619,15 +3626,22 @@ Tipo errado (texto, decimal, null no booleano): o 422 de validação de sempre.
 ordem da tela: a ativação (Etapa 2) recusa com 422 `LEVEL_RULES_PENDING`. `effective(doc)` devolve só os valores
 aprovados (a mudança vale depois de aprovada, mesmo com o elo ativo; o bônus, só com as faixas aprovadas com ele). O
 saldo mínimo é a exceção: com o elo ativo ou com pontos no livro ele não muda (422 `LEVEL_MIN_BALANCE_LOCKED`), porque o
-livro refaz o histórico com o aprovado agora e os saldos gravados seguiram o de antes. Nesta etapa ninguém grava
-`activated_at`: `active` fica falso e o livro recusa tudo menos a abertura (que só a ativação da Etapa 2 chama).
+livro refaz o histórico com o aprovado agora e os saldos gravados seguiram o de antes. `activated_at` e `activated_by` só
+a ativação grava (Etapa 2, `POST /level-opening/activate`); antes dela, `active` fica falso e o livro recusa tudo menos a
+abertura.
 
-**Livro** (`services/level_ledger.py`; sem rota nesta etapa): `current(db, technician_id)` (o último `seq`) e
+**Livro** (`services/level_ledger.py`; sem rota): `current(db, technician_id)` (o último `seq`) e
 `balances(db, ids)` (`DISTINCT ON`) → `Balance {technician_id, points, tier, seq, entry_id, at}`; `post(db, technician,
-*, kind, points, reason, occurrence, actor, ticket_id, activity_id)`; `open_balance(db, technician, count, actor)`;
-`adjust(db, technician, *, points, reason, actor, request_id, ticket_id)`; `reverse(db, entry_id, *, reason, actor)`.
-Todo lançamento: só técnico; só as regras aprovadas; fora a abertura, o elo ativo; um por técnico de cada vez
-(`pg_advisory_xact_lock(hashtextextended('level-points:{id}', 0))`, com o último lançamento lido depois da trava); a
+*, kind, points, reason, occurrence, actor, ticket_id, activity_id, rules)`; `open_balance(db, technician, count,
+actor)`; `adjust(db, technician, *, points, reason, actor, request_id, ticket_id)`; `reverse(db, entry_id, *, reason,
+actor)`; desde a Etapa 2, `tier_since(db, ids)` (o "desde" da categoria de vários técnicos numa consulta: o último
+lançamento que mudou a categoria), `valid_entry(db, occurrence)` (a última geração, se não foi estornada),
+`opening_entry(db, technician_id)` e `open_balances(...)` (a abertura em lote, só da ativação).
+Todo lançamento: primeiro a trava compartilhada das regras (`pg_advisory_xact_lock_shared(hashtextextended('level-rules',
+0))`, antes de ler as regras; salvar, aprovar, revisar e ativar pegam a exclusiva); só técnico, menos no estorno (o
+lançamento original existe: o estorno vale mesmo que a pessoa não seja mais técnica); só as regras aprovadas; fora a
+abertura, o elo ativo; um por técnico de cada vez (`pg_advisory_xact_lock(hashtextextended('level-points:{id}', 0))`,
+com o último lançamento lido depois da trava; dois técnicos, em ordem de id e depois da compartilhada); a
 mesma `occurrence` vale uma vez por geração (estornada, a correção entra na geração seguinte); fora a abertura, pede um
 lançamento anterior; os pontos aplicados (abaixo); a categoria pelas faixas aprovadas (Diamante sem teto). Abertura: a
 categoria pela contagem, o saldo = início + bônus, `opening:{técnico}`, "Abertura: 73 atendimentos concluídos" ("1
@@ -3688,7 +3702,8 @@ ocorrências só tem Sem acesso ou Editar". O catálogo passa a ter 20 telas.
 
 **Privacidade.** Pontos só na central (nesta etapa, as regras em Configurações › Elo; o extrato vem na Etapa 5). O app e
 `GET /me/level` não mudam e nunca recebem pontos (`lib/constants.ts`, que o app também recebe, não tem números). O aviso de
-privacidade muda na ativação (Etapa 2).
+privacidade muda antes de ligar a ativação em produção (Etapa 6: `LEVEL_ACTIVATION_ENABLED` só liga com ele e o app da
+Etapa 5).
 
 **Publicação.** A API primeiro (tabelas vazias, gatilho, `level.rules` e o 1º histórico), depois a web; o app não sai.
 Até lá, a central deste ambiente fica à frente da API: `GET /level-rules` dá 404 e a seção Elo mostra o erro com "Tentar
