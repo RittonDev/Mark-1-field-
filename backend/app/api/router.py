@@ -14,6 +14,7 @@ from app.api.routes import (
     field,
     forms,
     home,
+    integration,
     invoices,
     level_opening,
     level_rules,
@@ -104,3 +105,8 @@ api_router.include_router(quotes.public)
 api_router.include_router(client_report.public)
 # Busca de CEP dos formulários de endereço (sem login; logado, o limite é por pessoa).
 api_router.include_router(cep.public)
+# Integração no formato do "Criar OS" do Field Control (2026-12-01): os cadastros mínimos e a
+# administração da API (/service-agreements, /task-types, /integration) e a rota com a chave no
+# X-Api-Key, com os erros no formato do Field Control só nela (POST /orders).
+api_router.include_router(integration.router)
+api_router.include_router(integration.orders)

@@ -198,6 +198,12 @@ GUARDED: dict[tuple[str, str], tuple[tuple[str, ...], str] | tuple[tuple[str, ..
     ("POST", "/technician-skills"): (("setup.settings",), E),
     ("PATCH", "/technician-skills/{skill_id}"): (("setup.settings",), E),
     ("DELETE", "/technician-skills/{skill_id}"): (("setup.settings",), E),
+    # Integração no formato do Field Control: acordos de atendimento e tipos de atividade
+    # (incluir, renomear e desativar).
+    ("POST", "/service-agreements"): (("setup.settings",), E),
+    ("PATCH", "/service-agreements/{agreement_id}"): (("setup.settings",), E),
+    ("POST", "/task-types"): (("setup.settings",), E),
+    ("PATCH", "/task-types/{task_type_id}"): (("setup.settings",), E),
 }
 
 # Consultas compartilhadas: toda a gestão (nunca por tela).
@@ -227,6 +233,9 @@ SHARED = {
     ("GET", "/settings/expenses"),
     ("GET", "/portal/inbox-count"),
     ("GET", "/access/catalog"),
+    # Acordos de atendimento e tipos de atividade (o editor da OS e Configurações leem).
+    ("GET", "/service-agreements"),
+    ("GET", "/task-types"),
 }
 
 # Núcleo da gestão (sem tela): o gate da gestão mais a visibilidade de filas.
@@ -314,6 +323,11 @@ OTHER: dict[tuple[str, str], str] = {
     ("PATCH", "/access/profiles/{profile_id}"): "ADMIN",
     ("POST", "/access/profiles/{profile_id}/reset"): "ADMIN",
     ("DELETE", "/access/profiles/{profile_id}"): "ADMIN",
+    # API de integração no formato do Field Control: liga/desliga e as chaves.
+    ("GET", "/integration"): "ADMIN",
+    ("PUT", "/integration"): "ADMIN",
+    ("POST", "/integration/keys"): "ADMIN",
+    ("POST", "/integration/keys/{key_id}/revoke"): "ADMIN",
     # App do técnico
     ("POST", "/tracking/consent"): "TECHNICIAN",
     ("DELETE", "/tracking/consent"): "TECHNICIAN",
@@ -387,6 +401,9 @@ OTHER: dict[tuple[str, str], str] = {
     ("POST", "/auth/password-reset/check"): "PUB",
     ("POST", "/auth/password-reset"): "PUB",
     ("POST", "/auth/verify-email"): "PUB",
+    # Integração no formato do Field Control: sem login, com a chave no X-Api-Key (a dependência
+    # integration_caller; tests/test_integration_orders.py confere).
+    ("POST", "/orders"): "PUB",
     ("WS", "/ws"): "WS",
 }
 
