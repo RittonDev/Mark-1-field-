@@ -430,7 +430,9 @@ class _Reader:
             # Sem local: o principal do cliente; sem ele, o único local ativo.
             found = await location_primary.primary_or_only(self.db, customer.id)
             if found is None:
-                self.issues.required(prop, "Informe a localização: o cliente não tem local principal")
+                self.issues.required(
+                    prop, "Informe a localização: o cliente não tem local principal"
+                )
             return found
         if found is None:
             self.issues.not_found(prop, "Localização não encontrada")
@@ -898,7 +900,9 @@ async def create_order(db: AsyncSession, plan: OrderPlan, actor: User) -> Ticket
         await db.flush()  # os formulários da abertura
         forms = {
             form.template_id: form
-            for form in await db.scalars(select(TicketForm).where(TicketForm.ticket_id == ticket.id))
+            for form in await db.scalars(
+                select(TicketForm).where(TicketForm.ticket_id == ticket.id)
+            )
         }
         for template_id, values in plan.answers.items():
             form = forms.get(template_id)
@@ -947,7 +951,9 @@ async def order_out(db: AsyncSession, ticket: Ticket, plan: OrderPlan) -> dict[s
                     else "pending"
                 ),
                 "employee": (
-                    {"id": str(employee.id), "name": employee.name} if employee is not None else None
+                    {"id": str(employee.id), "name": employee.name}
+                    if employee is not None
+                    else None
                 ),
                 "taskType": (
                     {"id": str(plan.task_type.id)} if plan.task_type is not None else None

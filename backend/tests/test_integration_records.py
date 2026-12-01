@@ -44,7 +44,9 @@ async def test_catalog_crud_and_guards(
     r = await client.post(url, json={"name": "Ouro"}, headers=world.tech.headers)
     assert r.status_code == 403, r.text
 
-    r = await client.post(url, json={"name": "  Contrato   Ouro "}, headers=world.supervisor.headers)
+    r = await client.post(
+        url, json={"name": "  Contrato   Ouro "}, headers=world.supervisor.headers
+    )
     assert r.status_code == 201, r.text
     gold = r.json()
     assert set(gold) == {"id", "name", "is_active"}
@@ -72,7 +74,9 @@ async def test_catalog_crud_and_guards(
         f"{url}/{gold['id']}", json={"name": "Contrato Ouro Plus"}, headers=world.admin.headers
     )
     assert r.json()["name"] == "Contrato Ouro Plus"
-    r = await client.patch(f"{url}/{uuid.uuid4()}", json={"name": "Nada"}, headers=world.admin.headers)
+    r = await client.patch(
+        f"{url}/{uuid.uuid4()}", json={"name": "Nada"}, headers=world.admin.headers
+    )
     assert (r.status_code, r.json()["detail"]) == (404, missing)
 
     listed = (await client.get(url, headers=world.analyst.headers)).json()
@@ -144,9 +148,7 @@ async def test_primary_location_is_one_per_customer(
         )
         assert r.status_code == 200 and r.json()["is_primary"] is True
     async with async_sessionmaker(engine)() as db:
-        flags = {
-            str(loc.id): loc.is_primary for loc in await db.scalars(select(Location))
-        }
+        flags = {str(loc.id): loc.is_primary for loc in await db.scalars(select(Location))}
     assert flags == {
         world.location_id: True,
         first["id"]: False,

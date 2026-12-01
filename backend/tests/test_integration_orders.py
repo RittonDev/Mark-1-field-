@@ -105,7 +105,9 @@ async def _seed(engine: AsyncEngine) -> Seed:
         other_service = ServiceType(
             name="Instalação de rede", estimated_minutes=60, customer_id=other.id, is_active=True
         )
-        inactive_service = ServiceType(name="Vistoria antiga", estimated_minutes=30, is_active=False)
+        inactive_service = ServiceType(
+            name="Vistoria antiga", estimated_minutes=30, is_active=False
+        )
         policy = SlaPolicy(
             priority=TicketPriority.HIGH, response_minutes=60, resolution_minutes=240
         )
@@ -172,7 +174,9 @@ async def _seed(engine: AsyncEngine) -> Seed:
 
 async def _new_secret(client: AsyncClient, world: World, name: str = "ERP Exemplo") -> str:
     """Chave nova do administrador: a chave inteira (só volta na criação)."""
-    r = await client.post(f"{API}/integration/keys", json={"name": name}, headers=world.admin.headers)
+    r = await client.post(
+        f"{API}/integration/keys", json={"name": name}, headers=world.admin.headers
+    )
     assert r.status_code == 201, r.text
     return r.json()["secret"]
 
@@ -213,9 +217,7 @@ def _body(seed: Seed, **over: Any) -> dict[str, Any]:
     return body
 
 
-async def _post(
-    client: AsyncClient, secret: str | None, body: Any, **headers: str
-) -> Response:
+async def _post(client: AsyncClient, secret: str | None, body: Any, **headers: str) -> Response:
     sent = dict(headers)
     if secret is not None:
         sent["X-Api-Key"] = secret
@@ -256,7 +258,9 @@ def _tomorrow_local(hour: int) -> datetime:
 # ------------------------------------------------------------------ administração
 
 
-async def test_admin_switch_and_keys(client: AsyncClient, world: World, engine: AsyncEngine) -> None:
+async def test_admin_switch_and_keys(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
     """Só o administrador: sem linha a integração está desligada; a chave inteira só aparece na
     criação (mfk_ + token), o banco guarda o sha256 e o começo; revogar não volta."""
     for actor in (world.supervisor, world.analyst, world.tech):
@@ -269,7 +273,9 @@ async def test_admin_switch_and_keys(client: AsyncClient, world: World, engine: 
     r = await client.get(f"{API}/integration", headers=world.admin.headers)
     assert r.json() == {"enabled": False, "keys": []}
 
-    r = await client.post(f"{API}/integration/keys", json={"name": " ab "}, headers=world.admin.headers)
+    r = await client.post(
+        f"{API}/integration/keys", json={"name": " ab "}, headers=world.admin.headers
+    )
     assert r.status_code == 422, r.text
     r = await client.post(
         f"{API}/integration/keys", json={"name": "  ERP   Exemplo "}, headers=world.admin.headers
@@ -309,9 +315,7 @@ async def test_admin_switch_and_keys(client: AsyncClient, world: World, engine: 
     r = await client.put(f"{API}/integration", json={"enabled": None}, headers=world.admin.headers)
     assert r.status_code == 422, r.text
 
-    r = await client.post(
-        f"{API}/integration/keys/{key['id']}/revoke", headers=world.admin.headers
-    )
+    r = await client.post(f"{API}/integration/keys/{key['id']}/revoke", headers=world.admin.headers)
     assert r.status_code == 200, r.text
     revoked_at = r.json()["revoked_at"]
     assert revoked_at is not None
@@ -660,7 +664,9 @@ async def test_contract_agreement_external_and_request(
         ("not found", "@.ticket", "Solicitação não encontrada"),
         ("not found", "@.tasks[0].taskType", "Tipo de atividade não encontrado"),
     }
-    r = await _post(client, secret, _body(seed, serviceAgreement={"id": seed.inactive_agreement_id}))
+    r = await _post(
+        client, secret, _body(seed, serviceAgreement={"id": seed.inactive_agreement_id})
+    )
     assert _errors(r) == [
         ("not found", "@.serviceAgreement", "Acordo de atendimento não encontrado")
     ]
@@ -862,12 +868,12 @@ async def test_task_rules(client: AsyncClient, world: World, engine: AsyncEngine
         ("invalid value", f"{here}.archived", "Envie true ou false"),
     ]
     r = await _post(client, secret, _body(seed, tasks=[_task(duration=10081)]))
-    assert _errors(r) == [("invalid value", f"{here}.duration", "A duração vai de 1 a 10.080 minutos")]
+    assert _errors(r) == [
+        ("invalid value", f"{here}.duration", "A duração vai de 1 a 10.080 minutos")
+    ]
 
     # Colaborador: pelo id (o name não liga); as regras de hoje de quem recebe OS.
-    r = await _post(
-        client, secret, _body(seed, tasks=[_task(employee={"id": str(uuid.uuid4())})])
-    )
+    r = await _post(client, secret, _body(seed, tasks=[_task(employee={"id": str(uuid.uuid4())})]))
     assert _errors(r) == [("not found", f"{here}.employee", "Colaborador não encontrado")]
     r = await _post(client, secret, _body(seed, tasks=[_task(employee={"name": "Tecnico"})]))
     assert _errors(r) == [("required", f"{here}.employee.id", "Informe o id do colaborador")]
@@ -1145,14 +1151,17 @@ async def test_constants_and_messages() -> None:
     assert integration.KEY_NAME_MAX == 80 and integration.KEY_HASH_LENGTH == 64
     assert ticket.EXTERNAL_ID_MAX == 100
     assert CONSTRAINT_MESSAGES["uq_tickets_external_id"] == "Já existe uma OS com este id externo"
-    assert orders_svc.service_address(
-        {
-            "street": "Rua A",
-            "number": None,
-            "complement": None,
-            "neighborhood": None,
-            "city": "Cidade",
-            "state": None,
-            "zip": None,
-        }
-    ) == "Rua A, Cidade"
+    assert (
+        orders_svc.service_address(
+            {
+                "street": "Rua A",
+                "number": None,
+                "complement": None,
+                "neighborhood": None,
+                "city": "Cidade",
+                "state": None,
+                "zip": None,
+            }
+        )
+        == "Rua A, Cidade"
+    )

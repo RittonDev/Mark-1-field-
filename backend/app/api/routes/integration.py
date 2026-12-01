@@ -66,7 +66,8 @@ SettingsEdit = access_user("setup.settings", level="edit")
 async def list_service_agreements(
     db: DB, _: TicketManagerUser, q: str | None = None, include_inactive: bool = False
 ) -> list[ServiceAgreement]:
-    """Acordos de atendimento por nome (`q`: parte do nome; sem `include_inactive`, só os ativos)."""
+    """Acordos de atendimento por nome (`q`: parte do nome; sem `include_inactive`, só os
+    ativos)."""
     return await svc.list_catalog(db, ServiceAgreement, q, include_inactive)  # type: ignore[return-value]
 
 
@@ -102,7 +103,9 @@ async def list_task_types(
     return await svc.list_catalog(db, TaskType, q, include_inactive)  # type: ignore[return-value]
 
 
-@router.post("/task-types", response_model=IntegrationCatalogOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/task-types", response_model=IntegrationCatalogOut, status_code=status.HTTP_201_CREATED
+)
 async def create_task_type(body: IntegrationCatalogCreate, db: DB, _: SettingsEdit) -> TaskType:
     """Tipo novo, já ativo. Nome repetido (sem diferença de acento ou maiúsculas): 409."""
     item = await svc.create_catalog(db, TaskType, body.name)

@@ -14,9 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Customer, Location
 
 
-async def clear(
-    db: AsyncSession, customer_id: uuid.UUID, *, keep: uuid.UUID | None = None
-) -> None:
+async def clear(db: AsyncSession, customer_id: uuid.UUID, *, keep: uuid.UUID | None = None) -> None:
     """Tira a marca de principal dos locais do cliente (menos `keep`, o que vai ser marcado)."""
     await db.execute(select(Customer.id).where(Customer.id == customer_id).with_for_update())
     stmt = update(Location).where(
