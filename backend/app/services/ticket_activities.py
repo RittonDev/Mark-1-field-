@@ -664,7 +664,9 @@ async def _context(db: AsyncSession, ticket: Ticket, hook: str) -> tuple[list[Ro
     from app.services import ticket_activities_history as history
 
     if await history.mark_state(db, ticket.id) != "none":
-        log.info("Atividades da OS %s: ainda marcada para o histórico, %s não mexeu", ticket.id, hook)
+        log.info(
+            "Atividades da OS %s: ainda marcada para o histórico, %s não mexeu", ticket.id, hook
+        )
         return None
     return await load_rows(db, ticket.id), await facts_of(db, ticket)
 
@@ -696,7 +698,9 @@ async def _dispatch(
                         db, ticket, activity, effect.old_id, effect.new_id, actor, now
                     )
         except CodedError as exc:
-            log.warning("Elo: o efeito da atividade %s não entrou no livro (%s)", activity.id, exc.code)
+            log.warning(
+                "Elo: o efeito da atividade %s não entrou no livro (%s)", activity.id, exc.code
+            )
         except DBAPIError as exc:
             if retryable(exc):
                 raise
@@ -742,7 +746,12 @@ async def listing(db: AsyncSession, ticket_id: uuid.UUID) -> list[TicketActivity
     for row in rows:
         wanted.update(
             i
-            for i in (row.technician_id, row.corrected_from_id, row.corrected_by_id, *row.helper_ids)
+            for i in (
+                row.technician_id,
+                row.corrected_from_id,
+                row.corrected_by_id,
+                *row.helper_ids,
+            )
             if i is not None
         )
     names: dict[uuid.UUID, str] = {}
@@ -860,7 +869,9 @@ async def on_helpers(db: AsyncSession, ticket: Ticket, *, now: datetime) -> None
     await save_rows(db, rows, now)
 
 
-async def on_schedule(db: AsyncSession, ticket: Ticket, actor: User | None, *, now: datetime) -> None:
+async def on_schedule(
+    db: AsyncSession, ticket: Ticket, actor: User | None, *, now: datetime
+) -> None:
     """R3, com a agenda nova já gravada na OS."""
     context = await _context(db, ticket, "on_schedule")
     if context is None:

@@ -2272,9 +2272,7 @@ async def add_comment(
         and ticket.status == S.ON_HOLD_CUSTOMER
         and ticket.assignee_id is not None
     ):
-        await _change_status(
-            db, ticket, S.ASSIGNED, actor, now=now, note="Retorno do solicitante"
-        )
+        await _change_status(db, ticket, S.ASSIGNED, actor, now=now, note="Retorno do solicitante")
     await db.flush()
     return comment
 
@@ -3263,7 +3261,9 @@ async def register_unproductive(
     if ticket.arrived_at is None:
         await field_rules.recompute_arrival_due(db, ticket, await field_rules.rules(db))
     # A atividade com a agenda já decidida e antes da mudança de status (R4).
-    await ticket_activities.on_unproductive(db, ticket, actor, now=now, data=data, visit_at=visit_at)
+    await ticket_activities.on_unproductive(
+        db, ticket, actor, now=now, data=data, visit_at=visit_at
+    )
     target = S.SCHEDULED if keep_schedule else S.ASSIGNED
     if ticket.status != target:
         await _change_status(

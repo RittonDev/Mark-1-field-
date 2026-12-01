@@ -113,7 +113,9 @@ def upgrade() -> None:
             "ticket_id",
             UUID,
             sa.ForeignKey(
-                "tickets.id", ondelete="CASCADE", name=op.f("fk_ticket_activities_ticket_id_tickets")
+                "tickets.id",
+                ondelete="CASCADE",
+                name=op.f("fk_ticket_activities_ticket_id_tickets"),
             ),
             nullable=False,
         ),

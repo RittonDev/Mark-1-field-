@@ -53,12 +53,11 @@ function dayMonth(fmt: ActivityFormat, iso: ISODate): string {
   return match ? `${match[2]}/${match[1]}` : day;
 }
 
-/** "a 80 m da loja", "a 3,4 km da loja". */
-function storeDistance(meters: number): string {
-  return meters < 1000
-    ? `a ${Math.round(meters).toLocaleString("pt-BR")} m da loja`
-    : `a ${(meters / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} km da loja`;
-}
+/** "a 80 m da loja", "a 1.000 m da loja" (até o limite, sempre em metros). */
+const metersAway = (meters: number) => `a ${Math.round(meters).toLocaleString("pt-BR")} m da loja`;
+
+/** "a 3,4 km da loja": a distância de quem chegou longe (no `title`). */
+const kmAway = (meters: number) => `a ${(meters / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} km da loja`;
 
 /** O responsável: o cadastro, o nome que veio do Field Control (sem cadastro achado) ou "Sem técnico". */
 export function activityTechnician(a: Pick<TicketActivity, "technician" | "technician_name">): { id: UUID | null; name: string } {
@@ -100,7 +99,7 @@ export function activityTimes(a: TicketActivity, fmt: ActivityFormat): ActivityP
     if (a.arrival_source === "central") parts.push({ text: "pela central" });
     const meters = a.arrival_distance_m;
     if (typeof meters === "number") {
-      parts.push(meters > ACTIVITY_FAR_M ? { text: "longe da loja", danger: true, title: storeDistance(meters) } : { text: storeDistance(meters) });
+      parts.push(meters > ACTIVITY_FAR_M ? { text: "longe da loja", danger: true, title: kmAway(meters) } : { text: metersAway(meters) });
     }
   }
   if (a.finished_at) parts.push({ text: `Fim ${stamp(a.finished_at)}${mark("finished", a.finished_at, a.finished_declared_at)}` });
