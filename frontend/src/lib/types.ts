@@ -363,6 +363,8 @@ export interface SlaPolicy {
   priority: TicketPriority;
   response_minutes: number;
   resolution_minutes: number;
+  /** O `deadlineContract.id` da integração no formato do Field Control (POST /orders). */
+  id?: string;
 }
 
 /** Tipo de serviço (o "Tipo de OS" do Field Control) com a duração estimada. */

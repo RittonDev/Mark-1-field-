@@ -146,7 +146,8 @@ Modelo inspirado no Field Control: o eixo da operação é o **local** (filial c
 ### Catálogo e SLA
 - `GET /categories` → `CategoryOut[]` (`{id,name,full_name,description,parent_id,default_team_id,default_team,is_active}`; `full_name` = "Impressoras > Atolamento de papel")
 - `POST /categories` · `PATCH /categories/{id}` (admin/supervisor)
-- `GET /sla-policies` → `[{priority,response_minutes,resolution_minutes}]`
+- `GET /sla-policies` → `[{priority,response_minutes,resolution_minutes,id}]` (o `id` é o `deadlineContract.id` da
+  integração, `POST /orders`)
 - `PUT /sla-policies/{priority}` (admin) `{response_minutes, resolution_minutes}`
 
 ### Tipos de serviço (duração estimada × real)
@@ -4189,7 +4190,7 @@ número (as conferências vêm antes de gravar).
 | `location` | `{id}` ou `{name}`: local ativo do cliente; `not found` "Localização não encontrada". Omitido (ou `{}`): o local principal ativo; sem ele, o único local ativo; senão `required` "Informe a localização: o cliente não tem local principal" | local |
 | `ticket` | `{id}` de uma OS com `source = portal`, ou `null`; senão `not found` "Solicitação não encontrada" | `request_ticket` (a solicitação não muda) |
 | `deadlineAt` | `AAAA-MM-DD` ou `null` | `deadline_at` ("Prazo") |
-| `deadlineContract` | `{id}` de uma linha gravada em `sla_policies` (a meta de uma prioridade salva em Configurações; `GET /sla-policies` ainda não mostra o id); `not found` "Contrato de prazos não encontrado" | a prioridade dela (e os prazos do SLA) |
+| `deadlineContract` | `{id}` de uma linha gravada em `sla_policies` (a meta de uma prioridade salva em Configurações; o id sai em `GET /sla-policies` e, para copiar, no card "API de integração"); `not found` "Contrato de prazos não encontrado" | a prioridade dela (e os prazos do SLA) |
 | `serviceAgreement` | `{id}` de um acordo ativo; `not found` "Acordo de atendimento não encontrado". Com `deadlineContract` junto → `invalid value` em `@.serviceAgreement` "Envie o contrato de prazos ou o acordo de atendimento, não os dois" | `service_agreement` |
 | `external` | `{id}` (texto ou número, até 100) ou `null`; acima de 100 → `invalid value`; já usado → `duplicated` "Já existe uma OS com este id externo" | `external_id` |
 | `address` (obrigatório) | `zipCode` (8 dígitos, com ou sem traço; senão `invalid value` "O CEP deve ter 8 dígitos"), `street`, `number`, `city`, `state` obrigatórios; `neighborhood` e `complement` opcionais (`complement` aceita `null`); cortes: rua 50, número 10, bairro 50, complemento 50, cidade 50, estado 30 | igual ao do local (mesmo CEP em dígitos e a rua, sem acento e maiúsculas, dentro da linha do endereço do local): nada. Diferente: "Endereço do atendimento" (`service_address`, até 255) = "Rua, número - complemento, bairro, cidade/UF, CEP 00000-000" (partes vazias somem) |

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, KeyRound, Lock, Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { useConfirm } from "@/components/Confirm";
@@ -8,6 +8,7 @@ import { FieldError, InactiveChip } from "@/components/settings/shared";
 import { useToast } from "@/components/Toaster";
 import { Button, Card, CardHeader, Dialog, EmptyState, ErrorBox, Field, Input, LoadingBlock, Table, Td, Th } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
+import { PRIORITY, PRIORITY_ORDER } from "@/lib/constants";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { useUnsavedChanges } from "@/lib/hooks";
 import {
@@ -29,7 +30,15 @@ import {
   toggleToast,
 } from "@/lib/integration";
 import { useIntegration } from "@/lib/queries";
-import type { IntegrationKey, IntegrationKeyCreate, IntegrationKeyCreated, IntegrationSettings, IntegrationToggle } from "@/lib/types";
+import type {
+  IntegrationKey,
+  IntegrationKeyCreate,
+  IntegrationKeyCreated,
+  IntegrationSettings,
+  IntegrationToggle,
+  SlaPolicy,
+  TicketPriority,
+} from "@/lib/types";
 import { copyText } from "@/lib/whatsapp";
 
 // Configurações › Integração: a API no formato do "Criar OS" do Field Control (POST /api/v1/orders). Só o administrador
@@ -70,6 +79,7 @@ export function IntegrationCard({ isAdmin }: { isAdmin: boolean }) {
         <>
           <StateRow settings={data} />
           <KeysTable keys={data.keys} newButton={newButton} />
+          <ContractIds />
         </>
       ) : integration.error ? (
         <div className="p-4">
@@ -206,6 +216,45 @@ function KeysTable({ keys, newButton }: { keys: IntegrationKey[]; newButton: Rea
         })}
       </tbody>
     </Table>
+  );
+}
+
+/**
+ * Os ids dos contratos de prazos para a integração (`deadlineContract.id` = o id da política de SLA de cada prioridade),
+ * com copiar. Lê a mesma lista do card de SLA.
+ */
+function ContractIds() {
+  const { toast } = useToast();
+  const policies = useQuery({ queryKey: ["sla-policies"], queryFn: () => api.get<SlaPolicy[]>("/sla-policies"), refetchOnWindowFocus: false });
+  const rows = PRIORITY_ORDER.map((p) => ({ priority: p, id: policies.data?.find((x) => x.priority === p)?.id }))
+    .filter((row): row is { priority: TicketPriority; id: string } => Boolean(row.id));
+  if (rows.length === 0) return null;
+  const copy = async (id: string, label: string) => {
+    const ok = await copyText(id);
+    toast(ok ? { title: `Id de ${label} copiado`, tone: "success" } : { title: "Não foi possível copiar", tone: "error" });
+  };
+  return (
+    <div className="border-t border-line px-5 py-3.5">
+      <p className="text-sm font-bold text-ink">Contratos de prazos</p>
+      <p className="mt-0.5 text-xs text-ink-muted">
+        O id vai em <code className="font-mono">deadlineContract</code> e define a prioridade da OS.
+      </p>
+      <ul className="mt-2 space-y-1.5">
+        {rows.map(({ priority, id }) => {
+          const label = `${PRIORITY[priority].code} - ${PRIORITY[priority].label}`;
+          return (
+            <li key={priority} className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="w-36 shrink-0 text-ink">{label}</span>
+              <code className="min-w-0 break-all font-mono text-ink-muted">{id}</code>
+              <Button size="sm" variant="ghost" onClick={() => void copy(id, label)} aria-label={`Copiar o id de ${label}`}>
+                <Copy aria-hidden className="size-3.5" />
+                Copiar
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
