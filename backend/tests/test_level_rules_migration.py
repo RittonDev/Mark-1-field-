@@ -172,15 +172,16 @@ async def test_immutable_trigger_is_installed(engine: AsyncEngine) -> None:
         rows = (
             await conn.execute(
                 text(
-                    "SELECT tgname, tgtype, tgenabled, pg_get_triggerdef(oid) FROM pg_trigger"
-                    " WHERE tgrelid = 'technician_level_entries'::regclass AND NOT tgisinternal"
+                    "SELECT tgname, tgtype, tgenabled::text, pg_get_triggerdef(oid)"
+                    " FROM pg_trigger WHERE tgrelid = 'technician_level_entries'::regclass"
+                    " AND NOT tgisinternal"
                 )
             )
         ).all()
         assert len(rows) == 1
         [(name, kind, enabled, definition)] = rows
         assert name == "technician_level_entries_immutable"
-        # ROW (1) + BEFORE (2) + DELETE (8) + UPDATE (16): nem INSERT, nem TRUNCATE.
+        # ROW (1) + BEFORE (2) + DELETE (8) + UPDATE (16): nem INSERT, nem TRUNCATE; ligado ("O").
         assert kind == 27 and enabled == "O"
         assert "BEFORE DELETE OR UPDATE" in definition and "FOR EACH ROW" in definition
         assert "EXECUTE FUNCTION technician_level_entries_immutable()" in definition
