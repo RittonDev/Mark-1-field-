@@ -1087,6 +1087,7 @@ async def test_route_guard_queue_and_order(
         (3, "open"),
     ]
     assert body[0]["technician"] == {"id": str(alfa), "name": "Tecnico"}
+    assert body[0]["technician_role"] == "technician"
     assert body[0]["helpers"] == [{"id": str(beta), "name": "Redes"}]
     assert body[1]["technician"]["id"] == str(beta) and body[1]["helpers"] == []
     assert set(body[0]) == set(ticket_activities.TicketActivityOut.model_fields)
@@ -1124,7 +1125,8 @@ async def test_marked_ticket_builds_on_read(
     client: AsyncClient, world: World, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """OS marcada: o GET das atividades monta na hora (com a OS travada) e grava; a marca some e a
-    leitura seguinte não monta de novo."""
+    leitura seguinte não monta de novo. A do Field Control só com o nome (colaborador sem cadastro)
+    vem sem `technician` e sem `technician_role`."""
     t = await create(client, world)
     await _mark(engine, t["id"])
     calls: list[uuid.UUID] = []
@@ -1143,7 +1145,17 @@ async def test_marked_ticket_builds_on_read(
             finished_at=now - timedelta(days=2),
             result=R.COMPLETED,
         )
-        await ticket_activities.save_rows(db, [row], now)
+        named = Row(
+            ticket_id=ticket.id,
+            seq=2,
+            opened_at=now - timedelta(days=2),
+            technician_name="Tecnico Fora do Cadastro",
+            source=ActivitySource.FIELDCONTROL,
+            external_ref="TASK-2",
+            finished_at=now - timedelta(days=1),
+            result=R.UNFINISHED,
+        )
+        await ticket_activities.save_rows(db, [row, named], now)
 
     monkeypatch.setattr(ticket_activities_history, "build_activities", build)
     async with _maker(engine)() as db:
@@ -1151,12 +1163,18 @@ async def test_marked_ticket_builds_on_read(
         assert await ticket_activities_history.mark_state(db, uuid.UUID(t["id"])) == "pending"
     r = await client.get(f"{API}/tickets/{t['id']}/activities", headers=world.analyst.headers)
     assert r.status_code == 200, r.text
-    [a] = r.json()
+    a, b = r.json()
     assert (a["source"], a["external_ref"], a["result"]) == ("fieldcontrol", "TASK-1", "completed")
     assert a["arrival_source"] == "fieldcontrol"
+    assert (a["technician"]["id"], a["technician_role"]) == (str(world.tech.user.id), "technician")
+    assert (b["technician"], b["technician_name"], b["technician_role"]) == (
+        None,
+        "Tecnico Fora do Cadastro",
+        None,
+    )
     assert await _mark_row(engine, t["id"]) is None
     r = await client.get(f"{API}/tickets/{t['id']}/activities", headers=world.analyst.headers)
-    assert r.status_code == 200 and len(r.json()) == 1
+    assert r.status_code == 200 and len(r.json()) == 2
     assert calls == [uuid.UUID(t["id"])]
     async with _maker(engine)() as db:
         assert await ticket_activities_history.counts(db) == (0, 0, 1)
@@ -1406,3 +1424,49 @@ def test_machine_times_and_device_time() -> None:
         by_technician=False,
     )
     assert len(rows_) == 1 and rows_[0].is_open
+
+
+def test_machine_r1_who_it_was() -> None:
+    """A máquina pura da R1 na OS fechada: o efeito "corrigida" leva o técnico da concluída antes e
+    o novo (nulo quando a central tira o técnico); o "era" é o técnico dela antes, fica o que ela
+    já tinha quando estava sem técnico e some quando ela volta para quem era. Quem passa a
+    responsável sai dos auxiliares."""
+    tid, alfa, beta, analyst = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    base = datetime(2026, 10, 5, 13, 0, tzinfo=UTC)
+    done = Row(
+        ticket_id=tid,
+        seq=1,
+        opened_at=base,
+        technician_id=alfa,
+        helper_ids=[beta],
+        arrived_at=base,
+        arrival_source=ArrivalSource.APP,
+        finished_at=base + timedelta(hours=1),
+        result=R.COMPLETED,
+    )
+    rows_ = [done]
+    facts = Facts(ticket_id=tid, status=TicketStatus.CLOSED, assignee_id=None)
+
+    def correct(new_id: uuid.UUID | None) -> list[tuple[uuid.UUID | None, uuid.UUID | None]]:
+        effects = ticket_activities.assignee_changed(rows_, facts, new_id, base, actor_id=analyst)
+        return [
+            (effect.old_id, effect.new_id)
+            for effect in effects
+            if isinstance(effect, ticket_activities.Corrected) and effect.row is done
+        ]
+
+    assert correct(None) == [(alfa, None)]
+    assert (done.technician_id, done.corrected_from_id) == (None, alfa)
+    assert correct(None) == []
+    assert correct(beta) == [(None, beta)]
+    assert (done.technician_id, done.corrected_from_id, done.helper_ids) == (beta, alfa, [])
+    assert correct(alfa) == [(beta, alfa)]
+    assert (done.technician_id, done.corrected_from_id) == (alfa, beta)
+    assert correct(None) == [(alfa, None)]
+    assert correct(alfa) == [(None, alfa)]
+    assert (done.technician_id, done.corrected_from_id, done.corrected_by_id) == (
+        alfa,
+        None,
+        analyst,
+    )
+    assert len(rows_) == 1 and done.result == R.COMPLETED

@@ -3,9 +3,10 @@ recategorização ao aprovar faixas, o selo e o "desde" pelo livro e o elo de 12
 
 As atividades vêm do fluxo da OS pela API (criar, sair, chegar, concluir: os ganchos gravam) ou,
 quando o teste é só do efeito, direto no banco. O elo fica ativo pelo documento (`_activate` de
-test_level_ledger, como a ativação grava) ou pela ativação de verdade. Concorrência pelo método da
-regra geral: a 2ª conexão segura a trava e o teste confere em pg_locks que o outro lado espera antes
-de soltar. Dados fictícios.
+test_level_ledger, como a ativação grava; a atividade recebida na ativação entra no registro à mão,
+`received`) ou pela ativação de verdade. Concorrência pelo método da regra geral: a 2ª conexão
+segura a trava e o teste confere em pg_locks que o outro lado espera antes de soltar. Dados
+fictícios.
 """
 
 import asyncio
@@ -931,9 +932,9 @@ async def test_sync_batch_while_the_central_concludes(
     assert [r["status"] for r in res["results"]] == ["applied", "applied"], res
     rows = await entries(engine, alfa.user.id)
     assert kinds(rows) == ["opening", "completion", "completion"]
-    gained = {row["activity_id"] for row in rows if row["kind"] == "completion"}
-    expected = {(await activities(engine, t["id"]))[0]["id"] for t in (one, two)}
-    assert gained == expected
+    # O ganho da central entrou antes: o lote não concluiu a OS-000001 enquanto esperava.
+    expected = [(await activities(engine, t["id"]))[0]["id"] for t in (two, one)]
+    assert [row["activity_id"] for row in rows[1:]] == expected
 
 
 @requires_db
