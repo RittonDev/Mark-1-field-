@@ -1,7 +1,8 @@
 import logging
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import and_, func, or_, select
 
 from app.api.deps import DB, MANAGER_ROLES, NoTechnicianUser, TicketManagerUser, access_user
@@ -126,11 +127,17 @@ async def list_users(
 
 @router.get("/users/assignable", response_model=list[AssignableUser])
 async def assignable_users(
-    db: DB, _: TicketManagerUser, team_id: uuid.UUID | None = None
+    db: DB,
+    _: TicketManagerUser,
+    team_id: uuid.UUID | None = None,
+    all_: Annotated[bool, Query(alias="all")] = False,
 ) -> list[AssignableUser]:
     """Quem pode ser escolhido na OS: só com acesso ao app. Técnico Inativo ou Bloqueado vem com a
     situação e o motivo (a web mostra e não deixa escolher; quem já está na OS fica); os períodos
-    de indisponibilidade que não terminaram vêm para a web avisar (não travam a escolha)."""
+    de indisponibilidade que não terminaram vêm para a web avisar (não travam a escolha).
+
+    `all`: vêm também os técnicos e a gestão sem acesso ao app (`app_access` falso), para corrigir
+    quem atendeu uma OS resolvida ou fechada (aí o responsável só precisa ser da equipe)."""
     load = (
         select(Ticket.assignee_id, func.count().label("n"))
         .where(Ticket.status.in_(OPEN_STATUSES), Ticket.assignee_id.is_not(None))
@@ -140,12 +147,11 @@ async def assignable_users(
     stmt = (
         select(User, func.coalesce(load.c.n, 0))
         .outerjoin(load, load.c.assignee_id == User.id)
-        .where(
-            User.is_active.is_(True),
-            User.role.in_([UserRole.ANALYST, UserRole.TECHNICIAN, UserRole.SUPERVISOR]),
-        )
+        .where(User.role.in_([UserRole.ANALYST, UserRole.TECHNICIAN, UserRole.SUPERVISOR]))
         .order_by(User.name)
     )
+    if not all_:
+        stmt = stmt.where(User.is_active.is_(True))
     if team_id is not None:
         stmt = stmt.where(User.team_id == team_id)
     rows = (await db.execute(stmt)).all()
@@ -166,6 +172,7 @@ async def assignable_users(
                     u.operational_reason if status_ != OperationalStatus.ACTIVE else None
                 ),
                 unavailability=unavailability.current(u.unavailability, today),
+                app_access=u.is_active,
             )
         )
     return out

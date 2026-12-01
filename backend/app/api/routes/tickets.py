@@ -49,7 +49,8 @@ from app.schemas.ticket import (
     WorklogCreate,
     WorklogOut,
 )
-from app.services import storage, tag_rules
+from app.schemas.ticket_activities import TicketActivityOut
+from app.services import storage, tag_rules, ticket_activities
 from app.services import tickets as svc
 from app.services.realtime import commit_and_publish
 
@@ -409,6 +410,19 @@ async def add_comment(
     comment = await svc.add_comment(db, ticket, body, user)
     await commit_and_publish(db)
     return await db.get(TicketComment, comment.id, populate_existing=True)  # type: ignore[return-value]
+
+
+@router.get("/tickets/{ticket_id}/activities", response_model=list[TicketActivityOut])
+async def list_activities(
+    ticket_id: uuid.UUID, db: DB, user: TicketManagerUser
+) -> list[TicketActivityOut]:
+    """Atividades (visitas) da OS, na ordem. OS marcada para montar pelo histórico: monta agora
+    (com a linha da OS travada) e grava; com a montagem que falhou, devolve o que houver. Sem
+    pontos."""
+    ticket = await svc.get_visible_ticket(db, user, ticket_id)
+    if await ticket_activities.build_pending(db, ticket):
+        await db.commit()
+    return await ticket_activities.listing(db, ticket.id)
 
 
 @router.get("/tickets/{ticket_id}/events", response_model=list[EventOut])

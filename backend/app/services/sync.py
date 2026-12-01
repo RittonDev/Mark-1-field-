@@ -38,7 +38,7 @@ from app.schemas.ticket import (
     WorklogCreate,
     WorklogOut,
 )
-from app.services import forms, parts, schedule, validation_messages
+from app.services import forms, parts, schedule, ticket_activities, validation_messages
 from app.services import tickets as svc
 from app.services.errors import (
     DomainError,
@@ -183,7 +183,13 @@ async def _apply(db: AsyncSession, ticket: Ticket, op: SyncOperationIn, user: Us
             and ticket.assignee_id == user.id
         ):
             # A central já fez esta mudança pelo técnico (ele esqueceu e avisou no grupo):
-            # o que ele fez offline já está valendo, nada a aplicar nem a recusar.
+            # o que ele fez offline já está valendo, nada a aplicar nem a recusar. A hora do
+            # aparelho, anterior à gravada, completa a atividade (a OS e o histórico ficam).
+            now = utcnow()
+            await ticket_activities.prepare(db, ticket, now)
+            await ticket_activities.on_declared(
+                db, ticket, payload.to_status, user, op.client_timestamp, payload, now=now
+            )
             return
         await svc.transition_ticket(db, ticket, payload, user, declared_at=op.client_timestamp)
     elif op.type == "comment":
@@ -261,6 +267,14 @@ async def push(db: AsyncSession, user: User, request: SyncPushRequest) -> SyncPu
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"sync:{user.id}"},
     )
+    # As linhas de todas as OS do lote, em ordem de id, antes de qualquer operação: nenhuma linha
+    # de OS é travada depois de uma trava do livro de pontos (os efeitos das atividades rodam no
+    # SAVEPOINT de cada operação, e a recusada desfaz o efeito junto).
+    ticket_ids = sorted({op.ticket_id for op in request.operations}, key=str)
+    if ticket_ids:
+        await db.execute(
+            select(Ticket.id).where(Ticket.id.in_(ticket_ids)).order_by(Ticket.id).with_for_update()
+        )
     outcomes: list[tuple[SyncOperationIn, str, str | None]] = []
     for op in request.operations:
         existing = await db.scalar(

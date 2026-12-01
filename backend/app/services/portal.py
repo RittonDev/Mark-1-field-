@@ -44,7 +44,7 @@ from app.schemas.portal import (
     PortalTimelineEntry,
 )
 from app.schemas.ticket import TicketCreate, format_ticket_code
-from app.services import client_report, storage
+from app.services import client_report, storage, ticket_activities
 from app.services import tickets as tickets_svc
 from app.services.errors import NotFound, PermissionDenied, WorkflowError
 
@@ -315,7 +315,9 @@ async def cancel_request(db: AsyncSession, user: User, ticket: Ticket, reason: s
             "A central já está cuidando desta solicitação. Para cancelar, fale com a Maxx."
         )
     now: datetime = utcnow()
-    tickets_svc.change_status(db, ticket, S.CANCELLED, user, now=now, note=reason.strip())
+    # As atividades antes do cancelamento (services/ticket_activities.py).
+    await ticket_activities.prepare(db, ticket, now)
+    await tickets_svc.change_status(db, ticket, S.CANCELLED, user, now=now, note=reason.strip())
     ticket.updated_at = now
     # As ofertas da OS aos técnicos fecham junto (ninguém aceita uma OS cancelada).
     await tickets_svc.close_offers_on_status(db, ticket, user, now=now)

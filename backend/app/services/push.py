@@ -5,7 +5,8 @@ o que seria enviado. Para produção, implemente `PushProvider` com Firebase Clo
 Messaging (cobre Android e iOS) e troque em `get_provider()`.
 
 O que avisa o técnico (o app é dele): OS nova, oferta de OS para ele aceitar, entrar ou sair
-de uma visita, visita agendada ou remarcada, OS cancelada e a decisão do pedido de peça.
+de uma visita, visita agendada ou remarcada, OS cancelada e a decisão do pedido de peça. Corrigir
+quem atendeu uma OS resolvida ou fechada (`ticket.assigned` com `data.correction`) não avisa ninguém.
 Acompanhamento não gera aviso: o app não tem conversa (a central fala com ele pelo grupo de
 WhatsApp).
 
@@ -87,6 +88,9 @@ def _push_targets(event: dict[str, Any]) -> list[tuple[str, str, str]]:
     def notify(user_ids: list[str], title: str, body: str) -> None:
         out.extend((u, title, body) for u in user_ids if u and u != actor)
 
+    if kind == "ticket.assigned" and data.get("correction"):
+        # Corrigir quem atendeu uma OS resolvida ou fechada não entrega OS a ninguém.
+        return out
     if kind == "ticket.assigned":
         assignee = event.get("assignee_id")
         notify([assignee] if assignee else [], f"Nova OS atribuída: {code}", f"Atribuída por {by}")

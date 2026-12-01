@@ -60,7 +60,7 @@ from app.schemas.offer import (
 from app.schemas.payout import PayoutIn
 from app.schemas.ticket import assume_local, format_ticket_code
 from app.services import payouts as payouts_svc
-from app.services import technician_status
+from app.services import technician_status, ticket_activities
 from app.services import tickets as tickets_svc
 from app.services.errors import NotFound, OfferError, PermissionDenied, WorkflowError
 from app.services.workflow import OPEN_STATUSES
@@ -730,9 +730,11 @@ async def accept(
     repetido da oferta que já é dele: devolve a OS como está (a hora da leitura não muda)."""
     offer = await _own_offer(db, offer_id, technician)
     ticket = await _locked_ticket(db, offer.ticket_id)
+    now = utcnow()
+    # As atividades da OS antes do aceite (services/ticket_activities.py), com a OS já travada.
+    await ticket_activities.prepare(db, ticket, now)
     # Relida com a OS travada: o aceite que chegou antes já gravou o que fez.
     await db.refresh(offer, with_for_update=True)
-    now = utcnow()
     if offer.status == OfferStatus.ACCEPTED:
         if ticket.assignee_id == technician.id:
             return ticket
