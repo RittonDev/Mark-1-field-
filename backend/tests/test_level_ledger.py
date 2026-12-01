@@ -7,16 +7,20 @@ ativação da Etapa 2 vai gravar. Dados fictícios.
 """
 
 import asyncio
+import random
 import uuid
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.enums import LevelEntryKind, LevelTier, UserRole
+from app.core.labels import LEVEL_ENTRY_KIND_LABELS
 from app.db.errors import constraint_name, db_sqlstate
+from app.importers.fieldcontrol import wipe_demo
 from app.main import integrity_message
 from app.models import SystemSetting, TechnicianLevelEntry, Ticket, User
 from app.models.level_points import IMMUTABLE, IMMUTABLE_MESSAGE
@@ -622,16 +626,14 @@ async def test_corrections_follow_the_rebuilt_history(
                 assert got == expected, (case, mode, op, arg)
                 if op == "reverse":
                     assert entry.reverses_id == done[arg].id
-                again = op == "again" or (op == "open" and done)
+                again = op == "again" or (op == "open" and bool(done))
                 assert entry.generation == (1 if again else 0), (case, op)
                 if done:
                     assert entry.balance_before == done[-1].balance_after
                 done.append(entry)
             last = await ledger.current(db, tech.id)
-            assert last is not None and (last.points, last.seq) == (
-                done[-1].balance_after,
-                len(steps),
-            )
+            assert last is not None
+            assert (last.points, last.seq) == (done[-1].balance_after, len(steps)), case
         await db.commit()
 
 
@@ -642,19 +644,19 @@ def _opening_points(count: int) -> int:
 
 @dataclass
 class _Gone:
-    """Uma ocorrência estornada (pode entrar de novo): o tipo, a última geração e o pedido do
-    ajuste."""
+    """Uma ocorrência estornada (pode entrar de novo): o tipo, a última geração e, no ajuste, o id
+    do diálogo."""
 
     kind: LevelEntryKind
     generation: int
-    request_id: uuid.UUID | None
+    dialog: uuid.UUID | None
 
 
 @dataclass
 class _Model:
     """O modelo de referência, em Python puro: o histórico válido refeito pela regra da §14.2. Cada
-    ocorrência tem a posição da 1ª vez que entrou e, enquanto vale, (lançamento, pontos da regra,
-    pontos aplicados)."""
+    ocorrência tem a posição da 1ª vez que entrou no livro e, enquanto vale, (lançamento, pontos da
+    regra, pontos aplicados)."""
 
     mode: str
     order: dict[str, int] = field(default_factory=dict)
@@ -662,6 +664,8 @@ class _Model:
     gone: dict[str, _Gone] = field(default_factory=dict)
 
     def balance(self, *, without: str | None = None, extra: tuple[str, int] | None = None) -> int:
+        """Os válidos (menos `without`; mais `extra` = (ocorrência, regra), no lugar dela ou no
+        fim) na ordem da ocorrência, do zero, com o saldo mínimo a cada passo."""
         steps = [(self.order[o], rule) for o, (_, rule, _) in self.valid.items() if o != without]
         if extra is not None:
             steps.append((self.order.get(extra[0], len(self.order)), extra[1]))
@@ -673,12 +677,98 @@ class _Model:
         return balance
 
 
+@dataclass
+class _Run:
+    """Uma sequência sorteada: a sessão, o técnico, quem lança, o sorteio e o modelo."""
+
+    db: AsyncSession
+    tech: User
+    sup: User
+    rng: random.Random
+    model: _Model
+
+
 def _within(applied: int, rule: int) -> bool:
     """O aplicado entre 0 e o da regra (ganho de 0 até a regra; perda da regra até 0)."""
     return 0 <= applied <= rule if rule >= 0 else rule <= applied <= 0
 
 
-OPERATIONS = ("adjust", "adjust", "completion", "abandonment", "reverse", "reverse", "again", "again")
+# As operações sorteadas depois da abertura, com o peso de cada uma.
+OPERATIONS = {"adjust": 2, "completion": 1, "abandonment": 1, "reverse": 2, "again": 2}
+NEW_KINDS = {
+    "open": K.OPENING,
+    "adjust": K.ADJUSTMENT,
+    "completion": K.COMPLETION,
+    "abandonment": K.ABANDONMENT,
+}
+OPENING_COUNTS = (0, 50, 51, 73, 100, 101, 150, 151, 400)
+
+
+async def _random_reverse(run: _Run, where: object) -> None:
+    """Estorna um lançamento válido qualquer e confere com o modelo."""
+    model = run.model
+    occurrence = run.rng.choice(sorted(model.valid))
+    entry_id, rule, applied = model.valid[occurrence]
+    expected = model.balance(without=occurrence) - model.balance()
+    entry = await ledger.reverse(run.db, entry_id, reason=REASON, actor=run.sup)
+    assert (entry.points, entry.reverses_id) == (expected, entry_id), where
+    assert entry.rule_points == (-applied if -applied != expected else None), where
+    assert _within(entry.points, -rule), where
+    original = await run.db.get(E, entry_id)
+    assert original is not None
+    kind = LevelEntryKind(original.kind)
+    dialog = uuid.UUID(occurrence.split(":", 1)[1]) if kind == K.ADJUSTMENT else None
+    model.gone[occurrence] = _Gone(kind, original.generation, dialog)
+    del model.valid[occurrence]
+
+
+async def _random_post(run: _Run, op: str, where: object) -> None:
+    """Lança uma ocorrência nova (abertura, ajuste, conclusão, abandono) ou, em "again", de novo
+    uma estornada, e confere com o modelo (o ajuste que não mudaria o saldo é recusado)."""
+    db, tech, sup, rng, model = run.db, run.tech, run.sup, run.rng, run.model
+    occurrence = ""
+    gone: _Gone | None = None
+    if op == "again":
+        occurrence = rng.choice(sorted(model.gone))
+        gone = model.gone[occurrence]
+    kind = gone.kind if gone is not None else NEW_KINDS[op]
+    if kind == K.OPENING:
+        count = rng.choice(OPENING_COUNTS)
+        rule, occurrence = _opening_points(count), f"opening:{tech.id}"
+        call = ledger.open_balance(db, tech, count, sup)
+    elif kind == K.ADJUSTMENT:
+        dialog = gone.dialog if gone is not None and gone.dialog else uuid.uuid4()
+        rule = rng.choice((rng.randint(1, 400), -rng.randint(1, 1200)))
+        occurrence = f"adjustment:{dialog}"
+        call = ledger.adjust(db, tech, points=rule, reason=REASON, actor=sup, request_id=dialog)
+    else:
+        gain = kind == K.COMPLETION
+        rule = rng.randint(1, 30) if gain else -rng.randint(80, 200)
+        occurrence = occurrence or _occurrence(kind.value)
+        call = ledger.post(
+            db,
+            tech,
+            kind=kind,
+            points=rule,
+            reason=LEVEL_ENTRY_KIND_LABELS[kind],
+            occurrence=occurrence,
+            actor=None if gain else sup,
+        )
+    expected = model.balance(extra=(occurrence, rule)) - model.balance()
+    if kind == K.ADJUSTMENT and expected == 0:
+        with pytest.raises(CodedError) as caught:
+            await call
+        assert caught.value.code == "LEVEL_ADJUST_NO_EFFECT", where
+        return
+    entry = await call
+    generation = gone.generation + 1 if gone is not None else 0
+    assert (entry.occurrence, entry.generation) == (occurrence, generation), where
+    assert entry.points == expected, where
+    assert entry.rule_points == (rule if rule != expected else None), where
+    assert _within(entry.points, rule), where
+    model.order.setdefault(occurrence, len(model.order))
+    model.valid[occurrence] = (entry.id, rule, entry.points)
+    model.gone.pop(occurrence, None)
 
 
 @requires_db
@@ -692,93 +782,25 @@ async def test_random_sequences_match_the_rebuilt_history(
     referência; em zero, nunca negativo; o ganho e a perda aplicados ficam entre 0 e o da regra (no
     estorno, entre 0 e a regra do original ao contrário)."""
     rng = random.Random(f"elo-14.2-{mode}")
+    names, weights = list(OPERATIONS), list(OPERATIONS.values())
     bands = lr.QA_VALUES["points_bands"]
-    counts = (0, 50, 51, 73, 100, 101, 150, 151, 400)
     async with _maker(engine)() as db:
         await _activate(db, min_balance=mode)
         sup = await db.get(User, world.supervisor.user.id)
         assert sup is not None
         for n in range(25):
-            tech = await _technician(db, f"Tecnico Sorteio {n}")
             model = _Model(mode)
+            run = _Run(db, await _technician(db, f"Tecnico Sorteio {n}"), sup, rng, model)
             for step in range(8):
-                op = "open" if step == 0 else rng.choice(OPERATIONS)
+                op = "open" if step == 0 else rng.choices(names, weights)[0]
                 if (op == "reverse" and not model.valid) or (op == "again" and not model.gone):
                     op = "adjust"
-                where = (n, step, op)
-
+                where = (mode, n, step, op)
                 if op == "reverse":
-                    occurrence = rng.choice(sorted(model.valid))
-                    entry_id, rule, applied = model.valid[occurrence]
-                    expected = model.balance(without=occurrence) - model.balance()
-                    entry = await ledger.reverse(db, entry_id, reason=REASON, actor=sup)
-                    assert entry.points == expected, where
-                    assert entry.rule_points == (-applied if -applied != expected else None), where
-                    assert _within(entry.points, -rule), where
-                    original = await db.get(E, entry_id)
-                    assert original is not None
-                    kind = LevelEntryKind(original.kind)
-                    request_id = (
-                        uuid.UUID(occurrence.split(":", 1)[1]) if kind == K.ADJUSTMENT else None
-                    )
-                    model.gone[occurrence] = _Gone(kind, original.generation, request_id)
-                    del model.valid[occurrence]
+                    await _random_reverse(run, where)
                 else:
-                    gone = None
-                    if op == "again":
-                        occurrence = rng.choice(sorted(model.gone))
-                        gone = model.gone[occurrence]
-                        kind = gone.kind
-                    else:
-                        kind = {
-                            "open": K.OPENING,
-                            "adjust": K.ADJUSTMENT,
-                            "completion": K.COMPLETION,
-                            "abandonment": K.ABANDONMENT,
-                        }[op]
-                    request_id = gone.request_id if gone is not None else uuid.uuid4()
-                    if kind == K.OPENING:
-                        count = rng.choice(counts)
-                        rule = _opening_points(count)
-                        occurrence = f"opening:{tech.id}"
-                        call = ledger.open_balance(db, tech, count, sup)
-                    elif kind == K.ADJUSTMENT:
-                        rule = rng.choice((rng.randint(1, 400), -rng.randint(1, 1200)))
-                        occurrence = f"adjustment:{request_id}"
-                        call = ledger.adjust(
-                            db, tech, points=rule, reason=REASON, actor=sup, request_id=request_id
-                        )
-                    else:
-                        gain = kind == K.COMPLETION
-                        rule = rng.randint(1, 30) if gain else -rng.randint(80, 200)
-                        if gone is None:
-                            occurrence = _occurrence(kind.value)
-                        call = ledger.post(
-                            db,
-                            tech,
-                            kind=kind,
-                            points=rule,
-                            reason=LEVEL_ENTRY_KIND_LABELS[kind],
-                            occurrence=occurrence,
-                            actor=None if gain else sup,
-                        )
-                    expected = model.balance(extra=(occurrence, rule)) - model.balance()
-                    if kind == K.ADJUSTMENT and expected == 0:
-                        with pytest.raises(CodedError) as caught:
-                            await call
-                        assert caught.value.code == "LEVEL_ADJUST_NO_EFFECT", where
-                    else:
-                        entry = await call
-                        assert entry.points == expected, where
-                        assert entry.rule_points == (rule if rule != expected else None), where
-                        assert _within(entry.points, rule), where
-                        generation = gone.generation + 1 if gone is not None else 0
-                        assert (entry.occurrence, entry.generation) == (occurrence, generation)
-                        model.order.setdefault(occurrence, len(model.order))
-                        model.valid[occurrence] = (entry.id, rule, entry.points)
-                        model.gone.pop(occurrence, None)
-
-                last = await ledger.current(db, tech.id)
+                    await _random_post(run, op, where)
+                last = await ledger.current(db, run.tech.id)
                 assert last is not None
                 assert last.points == model.balance(), where
                 assert last.tier == lr.tier_for_balance(bands, last.points), where
