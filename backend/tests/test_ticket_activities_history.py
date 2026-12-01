@@ -1,8 +1,9 @@
 """Atividades montadas pelo histórico (Elo por pontos, Etapa 2): o Field Control pelo importador de
 verdade (o gabarito sai do JSON do export sintético), as nativas montadas de novo e comparadas com o
-que os ganchos gravaram, a OS do Field Control com eventos nativos, a montagem antes da operação (o
-mesmo resultado do lote seguido da operação, em todo caminho de escrita), os blocos, o job, a
-concorrência, as falhas e a montagem pura (sem banco). Dados fictícios.
+que os ganchos gravaram, a OS do Field Control com eventos nativos ("Corrigir horários" antes da
+montagem inclusive) e com eventos no futuro, a montagem antes da operação (o mesmo resultado do lote
+seguido da operação, em todo caminho de escrita), os blocos, o job, a concorrência, as falhas e a
+montagem pura (sem banco). Dados fictícios.
 """
 
 import asyncio
@@ -1735,3 +1736,87 @@ def test_pure_native_order_and_initial_state() -> None:
     assert (second.result, second.scheduled_start, second.helper_ids) == (R.OPEN, None, [])
     assert history.reads(_ev(K.UPDATED, 0, data={"changes": {"title": ["a", "b"]}})) is False
     assert history.reads(_ev(K.COMMENT_ADDED, 0)) is False
+
+
+def test_pure_times_corrected_in_fieldcontrol() -> None:
+    """ "Corrigir horários" numa OS do Field Control antes da montagem: a correção é desfeita
+    também nos eventos do Field Control (a concluída acha o `in_progress` do apontamento) e o
+    `times_corrected` aplica o par na hora dele, como o gancho. Com duas visitas, o antigo gravado
+    é o início da outra task, já ocupado: o evento movido fica onde está (a 1ª visita fica sem a
+    chegada) e a R6 acha a outra visita pelo antigo."""
+    tid, alfa, beta, ana = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    users = {
+        alfa: Person("Tecnico Alfa", UserRole.TECHNICIAN),
+        beta: Person("Tecnico Beta", UserRole.TECHNICIAN),
+        ana: Person("Ana Gestora", UserRole.ANALYST),
+    }
+    fc = {"source": "fieldcontrol"}
+
+    def at(m: int) -> datetime:
+        return T0 + timedelta(minutes=m)
+
+    def anchor(m: int, task: str, tech: uuid.UUID) -> Event:
+        data = {**fc, "task": task, "technician_id": str(tech)}
+        return _ev(K.ASSIGNED, m, to_value=users[tech].name, data=data)
+
+    def status(m: int, to: str, actor: uuid.UUID | None = None) -> Event:
+        return _ev(K.STATUS_CHANGED, m, to_value=to, actor_id=actor, data=fc)
+
+    def correction(m: int, key: str, old: int, new: int) -> Event:
+        changes = {key: [at(old).isoformat(), at(new).isoformat()]}
+        return _ev(K.TIMES_CORRECTED, m, actor_id=ana, data={"changes": changes})
+
+    created = _ev(K.CREATED, -60, to_value="new", data=fc)
+    # Uma visita (10:00-11:00), a chegada corrigida para 10:10 e a conclusão para 10:50.
+    arrived, finished = status(70, "in_progress", alfa), status(110, "resolved", alfa)
+    events = [
+        created,
+        anchor(0, "A", alfa),
+        arrived,
+        finished,
+        status(120, "closed"),
+        correction(600, "arrived_at", 60, 70),
+        correction(700, "resolved_at", 120, 110),
+    ]
+    undone = history.undo_corrections(events)
+    assert (undone[arrived.id], undone[finished.id]) == (at(60), at(120))
+    log = Worklog(uuid.uuid4(), alfa, at(60), at(120))
+    state = TicketState(tid, S.CLOSED, alfa, T0, legacy=True)
+    [one] = history.assemble(Source(state, events, [log], users))
+    assert (one.result, one.external_ref, one.arrived_at, one.finished_at) == (
+        R.COMPLETED,
+        "A",
+        at(70),
+        at(110),
+    )
+    assert one.arrival_source == ArrivalSource.FIELDCONTROL
+    assert one.times_corrected == {
+        "arrival": [at(60).isoformat(), at(70).isoformat()],
+        "finished": [at(120).isoformat(), at(110).isoformat()],
+    }
+    assert (one.times_corrected_at, one.times_corrected_by_id) == (at(700), ana)
+
+    # Duas visitas (Alfa 10:00-11:00, Beta 12:00-13:00), a chegada corrigida para 10:50: o antigo
+    # é o início de Beta (o da OS), mas o movido foi o 1º in_progress, o de Alfa.
+    moved = status(110, "in_progress", alfa)
+    events = [
+        created,
+        anchor(0, "A", alfa),
+        moved,
+        status(120, "resolved", alfa),
+        anchor(150, "B", beta),
+        status(180, "in_progress", beta),
+        status(240, "resolved", beta),
+        status(240, "closed"),
+        correction(600, "arrived_at", 180, 110),
+    ]
+    assert history.undo_corrections(events)[moved.id] == at(110)
+    logs = [
+        Worklog(uuid.uuid4(), alfa, at(60), at(120)),
+        Worklog(uuid.uuid4(), beta, at(180), at(240)),
+    ]
+    state = TicketState(tid, S.CLOSED, beta, T0, legacy=True)
+    first, second = history.assemble(Source(state, events, logs, users))
+    assert (first.technician_id, first.external_ref, first.arrived_at) == (alfa, "A", None)
+    assert (second.technician_id, second.external_ref, second.arrived_at) == (beta, "B", at(110))
+    assert second.times_corrected == {"arrival": [at(180).isoformat(), at(110).isoformat()]}
