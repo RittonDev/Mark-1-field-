@@ -136,7 +136,9 @@ async def done(
         technician_name=name,
         helper_ids=list(helpers),
         arrived_at=finished - timedelta(minutes=30) if arrived else None,
-        arrival_source=(ArrivalSource.FIELDCONTROL if fc else ArrivalSource.APP) if arrived else None,
+        arrival_source=(ArrivalSource.FIELDCONTROL if fc else ArrivalSource.APP)
+        if arrived
+        else None,
         finished_at=finished,
         result=ActivityResult.COMPLETED,
         opened_at=finished - timedelta(hours=1),
@@ -186,7 +188,8 @@ def line(body: dict, technician_id: object) -> dict:
 
 
 def sums_hold(body: dict) -> None:
-    """Σ considerados dos técnicos = considerados da conciliação; recebidos = considerados + fora."""
+    """Σ considerados dos técnicos = considerados da conciliação; recebidos = considerados +
+    fora."""
     rec = body["reconciliation"]
     assert sum(t["counted"] for t in body["technicians"]) == rec["counted"]["total"]
     pending = sum(p["count"] for p in rec["pending"])
@@ -236,7 +239,8 @@ async def test_each_rule_and_the_duplicate_order(
 ) -> None:
     """Cada regra (sem técnico, não técnico, OS cancelada, nativa sem chegada, o mesmo técnico de
     novo) e a ordem dos duplicados: conta a 1ª que passou nas regras 1 a 4 (a do Field Control sem
-    chegada conta); a revisão não muda quem é a 1ª. Improdutiva e fim no futuro não são recebidos."""
+    chegada conta); a revisão não muda quem é a 1ª. Improdutiva e fim no futuro não são
+    recebidos."""
     alfa, beta = world.tech.user.id, world.tech_other.user.id
     async with _maker(engine)() as db:
         one = await new_ticket(db, world, assignee=alfa)
@@ -299,7 +303,9 @@ async def test_each_rule_and_the_duplicate_order(
 
     # "Não contar" a 1ª não promove a 2ª: ela continua esperando a revisão.
     await review(client, sup, [a1.id], "exclude")
-    statuses = {i["activity_id"]: i["status"] for i in (await records(client, sup, status="all"))["items"]}
+    statuses = {
+        i["activity_id"]: i["status"] for i in (await records(client, sup, status="all"))["items"]
+    }
     assert (statuses[str(a1.id)], statuses[str(a2.id)]) == ("excluded", "pending")
     after = await opening(client, sup)
     assert line(after, alfa)["counted"] == 1
@@ -411,7 +417,9 @@ async def test_every_technician_and_the_file_count(
         "UPDATE users SET operational_status = 'blocked' WHERE id = :u",
         u=world.tech_other.user.id,
     )
-    await sql(engine, "UPDATE users SET operational_status = 'inactive' WHERE id = :u", u=idle.user.id)
+    await sql(
+        engine, "UPDATE users SET operational_status = 'inactive' WHERE id = :u", u=idle.user.id
+    )
     async with _maker(engine)() as db:
         fc = await new_ticket(db, world, assignee=alfa, legacy=FC)
         await done(db, fc, beta, hours=8, source=ActivitySource.FIELDCONTROL)
@@ -426,7 +434,10 @@ async def test_every_technician_and_the_file_count(
     assert found_beta["operational_status"] == "blocked"
     parked = line(body, idle.user.id)
     assert (parked["counted"], parked["tier"], parked["opening_points"]) == (0, "bronze", 200)
-    assert (parked["operational_status"], parked["email"]) == ("inactive", "tecnico.parado@teste.com.br")
+    assert (parked["operational_status"], parked["email"]) == (
+        "inactive",
+        "tecnico.parado@teste.com.br",
+    )
     assert {t["technician"]["id"] for t in body["technicians"]} == {
         str(alfa),
         str(beta),
@@ -491,7 +502,10 @@ async def test_reviews_count_exclude_and_clear(
     assert page[str(nobody.id)]["status"] == "included"
     assert page[str(nobody.id)]["credited"]["id"] == str(alfa)
     assert page[str(nobody.id)]["review"]["technician"]["id"] == str(alfa)
-    assert page[str(nobody.id)]["review"]["by"] == {"id": str(world.supervisor.user.id), "name": "Super"}
+    assert page[str(nobody.id)]["review"]["by"] == {
+        "id": str(world.supervisor.user.id),
+        "name": "Super",
+    }
     assert (page[str(gone.id)]["status"], page[str(gone.id)]["credited"]["id"]) == (
         "included",
         str(alfa),
@@ -532,7 +546,10 @@ async def test_reviews_duplicate_seen_queue_and_all_or_nothing(
         foreign = await done(db, other, beta, hours=1)
         await db.commit()
 
-    duplicate = {"detail": "Este técnico já tem um atendimento contado nesta OS", "code": "LEVEL_OPENING_DUPLICATE"}
+    duplicate = {
+        "detail": "Este técnico já tem um atendimento contado nesta OS",
+        "code": "LEVEL_OPENING_DUPLICATE",
+    }
     r = await review(client, sup, [nobody.id], "count", technician_id=str(alfa), expect=422)
     assert r.json() == duplicate
     r = await review(
@@ -549,7 +566,9 @@ async def test_reviews_duplicate_seen_queue_and_all_or_nothing(
 
     # Duas revisões partindo da mesma tela.
     await review(client, sup, [foreign.id], "exclude")
-    r = await review(client, sup, [foreign.id], "exclude", reason="Outro motivo da revisão", expect=409)
+    r = await review(
+        client, sup, [foreign.id], "exclude", reason="Outro motivo da revisão", expect=409
+    )
     assert r.json() == {
         "detail": "Outra pessoa revisou estes atendimentos agora: confira de novo",
         "code": "LEVEL_OPENING_REVIEW_CHANGED",
@@ -571,7 +590,10 @@ async def test_reviews_duplicate_seen_queue_and_all_or_nothing(
     await set_access(
         client, world.admin.headers, world.supervisor.user.id, scope="own", unowned=False
     )
-    seen = {str(first.id): page[str(first.id)]["review"]["at"], str(foreign.id): page[str(foreign.id)]["review"]["at"]}
+    seen = {
+        str(first.id): page[str(first.id)]["review"]["at"],
+        str(foreign.id): page[str(foreign.id)]["review"]["at"],
+    }
     r = await review(client, sup, [first.id, foreign.id], "clear", seen=seen, expect=403)
     assert r.json()["code"] == "QUEUE_FORBIDDEN"
     async with engine.connect() as conn:
@@ -608,12 +630,12 @@ async def test_stale_reviews_follow_the_situation_of_now(
     assert {page[str(a.id)]["status"] for a in (corrected, demoted, dup, back)} == {"included"}
 
     r = await client.get(f"{API}/tickets/{corrected_os.id}", headers=sup)
-    await_r = await client.post(
+    r = await client.post(
         f"{API}/tickets/{corrected_os.id}/assign",
         json={"assignee_id": str(beta), "expected_version": r.json()["version"]},
         headers=sup,
     )
-    assert await_r.status_code == 200, await_r.text
+    assert r.status_code == 200, r.text
     await sql(engine, "UPDATE users SET role = 'analyst' WHERE id = :u", u=delta)
     await sql(engine, "UPDATE tickets SET status = 'cancelled' WHERE id = :t", t=dup_os.id)
     await sql(engine, "UPDATE tickets SET status = 'reopened' WHERE id = :t", t=back_os.id)
@@ -648,13 +670,15 @@ async def test_stale_reviews_follow_the_situation_of_now(
 
 @requires_db
 async def test_repeated_names(client: AsyncClient, world: World, engine: AsyncEngine) -> None:
-    """"Tecnico Alfa" e "Técnico Alfa" saem no mesmo grupo, com os considerados de cada cadastro;
+    """ "Tecnico Alfa" e "Técnico Alfa" saem no mesmo grupo, com os considerados de cada cadastro;
     contar os do 1º para o 2º muda as duas categorias (até o que contava por padrão); para técnico
     de fora do grupo, 422."""
     sup = world.supervisor.headers
     plain = (await make_technician(engine, "Tecnico Alfa")).user.id
     accent = (await make_technician(engine, "Técnico Alfa")).user.id
-    await _put(client, sup, await _get(client, sup), count_bands={"silver": 2, "gold": 3, "diamond": 4})
+    await _put(
+        client, sup, await _get(client, sup), count_bands={"silver": 2, "gold": 3, "diamond": 4}
+    )
     async with _maker(engine)() as db:
         one = await done(db, await new_ticket(db, world), plain, hours=3)
         two = await done(db, await new_ticket(db, world), plain, hours=2)
@@ -758,7 +782,9 @@ async def test_records_filters_mask_order_and_frozen_record(
     second = await records(client, sup, status="all", page=2, page_size=3)
     assert [i["activity_id"] for i in second["items"]] == [str(i) for i in all_ids[3:6]]
     for size in (0, 5001):
-        r = await client.get(f"{API}/level-opening/records", params={"page_size": size}, headers=sup)
+        r = await client.get(
+            f"{API}/level-opening/records", params={"page_size": size}, headers=sup
+        )
         assert r.status_code == 422, size
 
     # O analista com "Somente a própria fila" (e com Configurações): a OS de outra fila mascarada.
@@ -832,7 +858,10 @@ async def test_preparation_hides_a_partial_simulation(
     assert (body["technicians"], body["fingerprint"], body["totals"]) == ([], None, None)
     assert (body["reconciliation"], body["context"]) == (None, None)
     assert body["rules"]["approved"] is True and body["repeated_names"] == []
-    not_ready = {"detail": "O histórico ainda não está pronto: faltam 1 OS", "code": "LEVEL_HISTORY_NOT_READY"}
+    not_ready = {
+        "detail": "O histórico ainda não está pronto: faltam 1 OS",
+        "code": "LEVEL_HISTORY_NOT_READY",
+    }
     r = await client.get(f"{API}/level-opening/records", headers=sup)
     assert (r.status_code, r.json()) == (422, not_ready)
     r = await review(client, sup, [uuid.uuid4()], "exclude", expect=422)
@@ -933,7 +962,9 @@ async def test_guards(
     await _set_items(client, world, world.analyst.user.id, {"setup.settings": "edit"})
     assert (await opening(client, world.analyst.headers))["can_edit"] is False
     for method, path, payload in [calls[2], prepare]:
-        r = await client.request(method, f"{API}{path}", json=payload, headers=world.analyst.headers)
+        r = await client.request(
+            method, f"{API}{path}", json=payload, headers=world.analyst.headers
+        )
         assert r.status_code == 403 and r.json()["detail"] == "Sem permissão para esta ação"
 
     await _set_items(client, world, world.supervisor.user.id, {"base.technicians": "none"})
@@ -990,7 +1021,10 @@ async def test_activation_refusals(
     r = await client.post(url, json={"fingerprint": "0000000000000000"}, headers=sup)
     assert (r.status_code, r.json()) == (
         409,
-        {"detail": "A simulação mudou: confira de novo antes de ativar", "code": "LEVEL_OPENING_CHANGED"},
+        {
+            "detail": "A simulação mudou: confira de novo antes de ativar",
+            "code": "LEVEL_OPENING_CHANGED",
+        },
     )
     async with _maker(engine)() as db:
         user = await db.get(User, world.tech_other.user.id)
@@ -1062,7 +1096,14 @@ async def test_activation_records_everything(
     assert body["active"] is True
     assert body["activated_by"] == {"id": str(world.supervisor.user.id), "name": "Super"}
     assert body["preparation"] == {"pending": 0, "total": 0, "failed": 0, "failed_tickets": []}
-    for key in ("technicians", "totals", "reconciliation", "context", "fingerprint", "repeated_names"):
+    for key in (
+        "technicians",
+        "totals",
+        "reconciliation",
+        "context",
+        "fingerprint",
+        "repeated_names",
+    ):
         assert body[key] == before[key], key
     assert body["rules"] == {**before["rules"], "approved": True}
     ledger_inserts = [s for s in seen if s.startswith("INSERT INTO technician_level_entries")]
@@ -1081,7 +1122,11 @@ async def test_activation_records_everything(
         noun = "atendimento concluído" if count == 1 else "atendimentos concluídos"
         assert entry["reason"] == f"Abertura: {count} {noun}"
         assert entry["created_by_id"] == world.supervisor.user.id
-        assert (entry["ticket_id"], entry["activity_id"], entry["reverses_id"]) == (None, None, None)
+        assert (entry["ticket_id"], entry["activity_id"], entry["reverses_id"]) == (
+            None,
+            None,
+            None,
+        )
     assert await entries(engine, world.analyst.user.id) == []
 
     async with engine.connect() as conn:
@@ -1089,7 +1134,9 @@ async def test_activation_records_everything(
         doc = await conn.scalar(text("SELECT value FROM system_settings WHERE key = 'level.rules'"))
         history = (
             await conn.execute(
-                text("SELECT action, note, changes FROM level_rule_changes ORDER BY created_at DESC")
+                text(
+                    "SELECT action, note, changes FROM level_rule_changes ORDER BY created_at DESC"
+                )
             )
         ).first()
     assert stored["activated_at"] == stored["cutoff_at"]
@@ -1243,7 +1290,9 @@ async def test_completion_during_the_activation_counts_or_gains(
     first, second = await activities(engine, t["id"])
     assert (first["result"], second["result"]) == ("completed", "completed")
     recorded = set(await frozen(engine))
-    gained = {e["activity_id"] for e in await entries(engine, alfa.user.id) if e["kind"] == "completion"}
+    gained = {
+        e["activity_id"] for e in await entries(engine, alfa.user.id) if e["kind"] == "completion"
+    }
     assert first["id"] in recorded and first["id"] not in gained
     assert second["id"] in gained and second["id"] not in recorded
 

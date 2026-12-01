@@ -1173,7 +1173,6 @@ async def test_two_sessions_on_the_same_marked_ticket(
     """Duas sessões na mesma OS marcada, a 1ª segurando a trava: a 2ª espera (pg_locks) e não
     monta de novo."""
     t = await _base(client, world)
-    recorded = await rows(engine, t["id"])
     tid = await _remark(engine, t["id"])
     builds: list[uuid.UUID] = []
     real = history.build_activities
@@ -1194,13 +1193,14 @@ async def test_two_sessions_on_the_same_marked_ticket(
     async with maker() as db:
         ticket = await tickets_svc.get_ticket(db, tid)
         await ticket_activities.prepare(db, ticket, utcnow())
+        built = await _rows_in(db, tid)
         waiting = asyncio.create_task(second())
         await asyncio.wait_for(_waiting(engine), 10)
         assert not waiting.done()
         await db.commit()
     await asyncio.wait_for(waiting, 10)
-    assert builds == [tid]
-    assert _strip(await rows(engine, tid)) == _strip(recorded)
+    assert builds == [tid] and [a["result"] for a in built] == ["rescheduled", OP]
+    assert await rows(engine, tid) == built
     assert await _mark_row(engine, tid) is None
 
 
