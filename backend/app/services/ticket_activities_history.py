@@ -67,6 +67,8 @@ async def build_marked(db: AsyncSession, ticket: Ticket, now: datetime) -> bool:
     sessão montou, ou a marca tem falha) ou com falha. Na falha o SAVEPOINT volta (a marca também),
     a marca ganha `failed_at` e `error`, e o id vai para o log. Conflito com outra gravação
     (40P01, 40001) sobe: a operação inteira é repetida, e a marca fica como estava."""
+    # O pendente da sessão vai antes do SAVEPOINT (um erro dele não é da montagem).
+    await db.flush()
     try:
         async with db.begin_nested():
             claimed = (await db.execute(CLAIM, {"id": ticket.id})).first()

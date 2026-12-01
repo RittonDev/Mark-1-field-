@@ -685,6 +685,9 @@ async def _dispatch(
         return
     from app.services import level_hooks  # o livro importa as regras: só na hora do efeito
 
+    # O que a operação deixou pendente vai ao banco antes do SAVEPOINT (o begin_nested faria o
+    # mesmo flush, mas um erro aqui é da operação, não do efeito).
+    await db.flush()
     for effect in effects:
         activity = await db.get(TicketActivity, effect.row.id, populate_existing=True)
         if activity is None:
