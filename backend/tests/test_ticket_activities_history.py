@@ -167,12 +167,12 @@ ORDERS = [
     ),
     _fc(
         108,
-        _task("t108a", "canceled", 1, "08:30", completed="10:00"),
+        _task("t108a", "canceled", 1, "08:00", completed="10:00"),
         _task("t108b", "scheduled", 3, "09:00", scheduled="2026-11-20"),
     ),
     _fc(
         109,
-        _task("t109b", "scheduled", 3, "08:30", scheduled="2026-11-21"),
+        _task("t109b", "scheduled", 3, "08:00", scheduled="2026-11-21"),
         _task("t109a", "canceled", 1, "09:00", completed="10:00"),
     ),
     _fc(110, _task("t110", "pending", 1, "09:00")),
@@ -265,11 +265,11 @@ def _expected(u: dict[str, uuid.UUID]) -> dict[int, list[tuple[Any, ...]]]:
             (a, C, _at("10:30"), _at("11:00"), "t107b", _at("10:00"), None),
         ],
         108: [
-            (a, X, None, _at("10:00"), "t108a", _at("08:30"), None),
+            (a, X, None, _at("10:00"), "t108a", _at("08:00"), None),
             (b, OP, None, None, "t108b", _at("09:00"), None),
         ],
         109: [
-            (b, OP, None, None, "t109b", _at("08:30"), None),
+            (b, OP, None, None, "t109b", _at("08:00"), None),
             (a, X, None, _at("10:00"), "t109a", _at("09:00"), None),
         ],
         110: [(a, OP, None, None, "t110", _at("09:00"), None)],
