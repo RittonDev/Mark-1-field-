@@ -3839,8 +3839,19 @@ pontos.
 403; OS de outra fila, 403 `QUEUE_FORBIDDEN`) → `[{id, seq, source, external_ref, technician: Ref|null, technician_name,
 helpers: Ref[], scheduled_start, scheduled_end, en_route_at, en_route_declared_at, arrived_at, arrived_declared_at,
 arrival_source, arrival_distance_m, finished_at, finished_declared_at, result, reason, opened_at, corrected_from:
-Ref|null, corrected_at, corrected_by: Ref|null, times_corrected, times_corrected_at}]`, em ordem de `seq`. OS com marca
-sem falha: monta na hora (com a linha travada) e grava; marca com falha: devolve o que houver. Sem pontos.
+Ref|null, corrected_at, corrected_by: Ref|null, times_corrected, times_corrected_at, technician_role}]`, em ordem de
+`seq`. OS com marca sem falha: monta na hora (com a linha travada) e grava; marca com falha: devolve o que houver. Sem
+pontos. `technician_role` é o papel de agora do cadastro de `technician` (nulo sem cadastro, como na do Field Control
+só com o nome): o responsável pode ser da gestão (o analista que assumiu a OS, o e-mail do escritório no Field
+Control), e só o técnico tem ficha.
+
+**Aba "Atividades"** (na OS, depois de "Prazos"; só leitura; chave `["ticket", id, "activities"]`, relida pelas mutações
+da OS e pelo tempo real): "**Atividade {seq}** · {responsável}" (+ "e mais N" auxiliares) · {resultado} (· motivo); as
+horas (Combinado ou Aberta, Saída, Chegada, Fim); "Técnico corrigido em {dd/mm} por {nome} (era {nome})", "Horários
+corrigidos em {dd/mm}" e "Field Control". O nome leva à ficha só com `technician_role` = `technician` (e com Técnicos);
+o da gestão fica só com o nome, sem cadastro vem o nome do Field Control e, sem os dois, "Sem técnico". Vazio: "Nenhuma
+atividade ainda." e, só com a OS aberta, "A atividade começa quando a OS ganha um técnico." (na resolvida, fechada ou
+cancelada, ganhar um técnico não abre atividade).
 
 **Corrigir quem atendeu.** Com a OS resolvida ou fechada, `POST /tickets/{id}/assign` (e `assignee_id` no `PATCH`) aceita
 qualquer pessoa da equipe, sem acesso ao app e fora de Ativo inclusive; o evento `assigned` leva `data.correction: true` e
