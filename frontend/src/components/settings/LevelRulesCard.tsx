@@ -11,7 +11,14 @@ import { LevelBadge } from "@/components/technicians/LevelBadge";
 import { useToast } from "@/components/Toaster";
 import { Button, buttonClassName, Card, CardHeader, ErrorBox, Field, Input, LoadingBlock, SectionTitle, Select, Table, Td, Th } from "@/components/ui";
 import { api, apiErrorCode, errorMessage } from "@/lib/api";
-import { LEVEL_ARRIVAL_TIME, LEVEL_LATE_MODE, LEVEL_MIN_BALANCE, LEVEL_RULE_LABEL, LEVEL_RULE_STATE } from "@/lib/constants";
+import {
+  LEVEL_ARRIVAL_TIME,
+  LEVEL_LATE_MODE,
+  LEVEL_MIN_BALANCE,
+  LEVEL_RULE_LABEL,
+  LEVEL_RULE_ORDER,
+  LEVEL_RULE_STATE,
+} from "@/lib/constants";
 import { formatDate } from "@/lib/format";
 import {
   approveBody,
@@ -113,6 +120,18 @@ export function LevelRulesCard() {
     setBase(latest);
   }
   const stale = !!latest && !!base && latest.version > base.version;
+
+  // Aberta por um link com a regra (a Abertura do elo leva a "#elo-{chave}"): a regra só aparece depois de carregar, e o
+  // navegador não a acha sozinho. Rola até ela e leva o foco para o campo, como os links da Situação.
+  const loaded = Boolean(base);
+  useEffect(() => {
+    if (!loaded) return;
+    const key = LEVEL_RULE_ORDER.find((k) => window.location.hash === `#${ruleId(k)}`);
+    const target = key ? document.getElementById(ruleId(key)) : null;
+    if (!target) return;
+    target.scrollIntoView({ block: "start" });
+    target.querySelector<HTMLElement>("input:not([disabled]), select:not([disabled])")?.focus({ preventScroll: true });
+  }, [loaded]);
 
   const reload = async () => {
     const result = await rules.refetch();
