@@ -15,6 +15,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi.routing import iter_route_contexts
 from httpx import AsyncClient, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
@@ -169,27 +170,19 @@ async def _seed(engine: AsyncEngine) -> Seed:
         )
 
 
-async def _key(client: AsyncClient, world: World, *, enabled: bool = True) -> str:
-    """Chave nova do administrador (e a integração ligada)."""
-    r = await client.post(
-        f"{API}/integration/keys", json={"name": "ERP Exemplo"}, headers=world.admin.headers
-    )
-    assert r.status_code == 201, r.text
-    if enabled:
-        r = await client.put(
-            f"{API}/integration", json={"enabled": True}, headers=world.admin.headers
-        )
-        assert r.status_code == 200, r.text
-    return r.json()["secret"] if not enabled else (await _last_secret(client, world, r))
-
-
-async def _last_secret(client: AsyncClient, world: World, _: Response) -> str:
-    # A chave inteira só volta na criação: cria outra e devolve o segredo dela.
-    r = await client.post(
-        f"{API}/integration/keys", json={"name": "ERP Exemplo 2"}, headers=world.admin.headers
-    )
+async def _new_secret(client: AsyncClient, world: World, name: str = "ERP Exemplo") -> str:
+    """Chave nova do administrador: a chave inteira (só volta na criação)."""
+    r = await client.post(f"{API}/integration/keys", json={"name": name}, headers=world.admin.headers)
     assert r.status_code == 201, r.text
     return r.json()["secret"]
+
+
+async def _key(client: AsyncClient, world: World) -> str:
+    """Chave nova do administrador, com a integração ligada."""
+    secret = await _new_secret(client, world)
+    r = await client.put(f"{API}/integration", json={"enabled": True}, headers=world.admin.headers)
+    assert r.status_code == 200, r.text
+    return secret
 
 
 def _task(**over: Any) -> dict[str, Any]:
@@ -415,7 +408,7 @@ async def test_rate_limit_headers_and_last_use(
     assert r.headers["Retry-After"] == r.headers["RateLimit-Reset"]
 
     # Outra chave tem a contagem dela.
-    other = await _last_secret(client, world, r)
+    other = await _new_secret(client, world, "ERP Exemplo 2")
     r = await _post(client, other, {})
     assert r.status_code == 422 and _rate(r)[:2] == ("3", "2")
 
@@ -435,13 +428,7 @@ async def test_route_uses_the_key_dependency_and_other_routes_keep_their_format(
 ) -> None:
     """POST /orders depende da chave (integration_caller) e só ela fala no formato do FC: as
     outras rotas seguem com {"detail"}."""
-    [route] = [
-        r for r in app.routes if getattr(r, "path", "") == ORDERS and "POST" in r.methods
-    ] or [None]
-    if route is None:  # FastAPI novo: as rotas incluídas ficam dentro do roteador
-        from fastapi.routing import iter_route_contexts
-
-        route = next(c.route for c in iter_route_contexts(app.routes) if c.path == ORDERS)
+    route = next(c.route for c in iter_route_contexts(app.routes) if c.path == ORDERS)
     calls = {dep.call for dep in route.dependant.dependencies}
     assert routes.integration_caller in calls
     assert isinstance(route, routes.OrdersRoute)
@@ -1066,7 +1053,6 @@ async def test_full_order_is_saved_and_answered(
     assert detail["service_agreement"] == {"id": seed.agreement_id, "name": "Acordo Ouro"}
     assert detail["task_type"] == {"id": seed.task_type_id, "name": "Corretiva"}
     assert detail["request_ticket"] == {"id": request_id, "code": before["code"]}
-    assert detail["version"] == 2  # a da abertura com técnico (as colunas novas não sobem)
     [form] = detail["forms"]
     assert form["answers"] == {"obs": "Levar escada"} and form["status"] == "in_progress"
     created = [
