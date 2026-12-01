@@ -3694,6 +3694,129 @@ privacidade muda na ativação (Etapa 2).
 Até lá, a central deste ambiente fica à frente da API: `GET /level-rules` dá 404 e a seção Elo mostra o erro com "Tentar
 de novo", sem quebrar Configurações.
 
+## Atividades da OS (2026-12-01)
+
+**Por quê.** O elo por pontos conta atendimentos por visita, não por OS (a OS é a missão; a atividade é a visita,
+"Atividade 2", no vocabulário do Field Control e do QA). Etapa 2 do elo por pontos: cada visita vira uma linha gravada,
+mantida pelo fluxo de hoje (a montagem no começo de cada escrita e os ganchos nos pontos únicos de escrita da OS), com o
+histórico (Field Control e nativas) montado em lotes; a aba só leitura "Atividades" na OS; e corrigir quem atendeu uma OS
+resolvida ou fechada deixa de pedir acesso ao app. "Atividades do dia" ([acima](#atividades-do-dia)) continua igual: é
+derivada na hora, uma linha por OS. Nada muda para o técnico. Código: `services/ticket_activities.py` (a máquina, a
+montagem e os ganchos), `services/ticket_activities_history.py` (as marcas, a montagem pelo histórico e os lotes),
+`services/level_hooks.py` (os efeitos no livro de pontos, sem efeito até a abertura e ativação do elo),
+`models/ticket_activity.py`, `schemas/ticket_activities.py`. Testes: `test_ticket_activities.py`,
+`test_ticket_activities_history.py` e `test_activities_migration.py`.
+
+**Dados** (migração `e2a4c6e8f0b1`, depois de `d9e1f3a5b7c2`).
+- `ticket_activities` (`TicketActivity`): `ticket_id` (tickets, CASCADE), `seq` (1, 2, 3... por OS; único com a OS,
+  `uq_ticket_activities_ticket_seq`), `source` (`native` | `fieldcontrol`), `external_ref` (o id da atividade no Field
+  Control), `technician_id` (users, SET NULL, indexado: o responsável da atividade), `technician_name` (só no Field
+  Control sem técnico achado), `helper_ids` (uuid[], os auxiliares durante a atividade, sem o responsável),
+  `scheduled_start`/`scheduled_end` (o combinado; no Field Control, sempre nulo) e `scheduled_set_at` (quando o combinado
+  foi gravado: a abertura da atividade que nasceu com agenda, ou a hora em que o início mudou; mudar só o fim não mexe),
+  `en_route_at`/`en_route_declared_at` e `arrived_at`/`arrived_declared_at` (a 1ª saída e a 1ª chegada desta atividade:
+  a hora do servidor e a do aparelho), `arrival_source` (`app` | `app_offline` | `central` | `fieldcontrol`; nulo ⇔ sem
+  chegada), `arrival_distance_m`, `finished_at`/`finished_declared_at`, `result` (`open` | `completed` | `unproductive` |
+  `rescheduled` | `reassigned` | `cancelled` | `unfinished`), `reason_id` (unproductive_reasons, SET NULL)/`reason` (a
+  improdutiva nativa), `opened_at`, `corrected_from_id`/`corrected_at`/`corrected_by_id` (a última correção do técnico de
+  uma OS concluída), `times_corrected` (JSONB `{"en_route" | "arrival" | "finished": [antigo, novo]}`, ISO; numa 2ª
+  correção do mesmo campo, o antigo continua o original), `times_corrected_at`/`times_corrected_by_id`, `created_at`,
+  `updated_at`. Uma em aberto por OS (`uq_ticket_activities_open`, índice único parcial `WHERE result = 'open'`); checks
+  `ck_ticket_activities_finished` (em aberto ⇔ sem fim), `_seq` (≥ 1), `_arrival` (chegada ⇔ fonte) e `_schedule_set`
+  (combinado ⇔ carimbo). FKs de usuário SET NULL, como o responsável da OS. Ninguém muda `ticket_id` nem `seq`, e nenhuma
+  atividade é apagada (só pelo CASCADE da OS). Os ganchos gravam por SQL direto: a linha da OS não é gravada por eles (a
+  versão não sobe nem gera conflito no app).
+- `ticket_activity_backfill` (as marcas do histórico): `ticket_id` (PK, tickets, CASCADE), `created_at`, `failed_at` e
+  `error` (até 200: só o tipo do erro e o nome da restrição, sem dado). A migração marca toda OS que já existe
+  (`INSERT ... SELECT id FROM tickets ON CONFLICT DO NOTHING`).
+- `level_opening_reviews`, `level_openings` (uma linha só, `uq_level_openings_singleton`) e `level_opening_records`: a
+  estrutura da abertura do elo pelo histórico (as rotas vêm com a abertura e a ativação). O livro de pontos ganha a FK de
+  `activity_id` (RESTRICT) e o índice dela.
+- Rótulos (`core/labels.py`, só a central, fora do `/meta`; iguais aos de `lib/constants.ts`): `ACTIVITY_RESULT_LABELS`
+  (Em aberto, Concluída, Improdutiva, Remarcada, Técnico trocado, Cancelada, Sem desfecho), `ARRIVAL_SOURCE_LABELS` (Pelo
+  app, Pelo app sem internet, Pela central, Field Control), `OPENING_EXCEPTION_LABELS`, `OPENING_DECISION_LABELS` e
+  `OPENING_RECORD_STATUS_LABELS`.
+
+**Regras** (a máquina, pura). Abertas O = `new`, `triage`, `assigned`, `scheduled`, `en_route`, `in_progress`,
+`on_hold_*`, `reopened`; finais F = `resolved`, `closed`, `cancelled`; em campo = `en_route`, `in_progress`, `on_hold_*`.
+Invariante: OS em O com responsável T tem exatamente uma atividade em aberto, de T; fora disso, nenhuma. Nova atividade de
+T em t: `seq` = máximo + 1, nativa, os auxiliares de agora sem T, aberta em t; a agenda da OS só entra se não venceu
+(início ≥ t), com o carimbo t.
+
+| # | quando | o que faz |
+|---|---|---|
+| R1 | o responsável muda (a pessoa; trocar só o grupo não conta), OS resolvida ou fechada | corrige a última concluída: o técnico novo, fora dos auxiliares, `corrected_from` = o técnico dela antes, `corrected_at/by`; efeito "corrigida". Sem concluída: nada |
+| R1 | idem, OS cancelada | nada |
+| R1 | idem, OS em O | fecha a aberta como `reassigned`; com o novo, abre a dele |
+| R2 | → `en_route` | garante a aberta; 1ª saída: hora do servidor e a do aparelho |
+| R2 | → `in_progress` | garante a aberta; 1ª chegada: a hora, a do aparelho, a fonte (técnico com a hora do aparelho: `app_offline`; técnico sem: `app`; gestão: `central`) e a distância. Retomada: nada |
+| R2 | de em campo → `assigned`, `scheduled`, `new` ou `triage` | a aberta iniciada fecha `rescheduled` e, com responsável, abre outra ("Nova visita") |
+| R2 | → `resolved` | garante a aberta (com responsável) e fecha `completed`; efeito "concluída" |
+| R2 | → `cancelled` | fecha a aberta como `cancelled` |
+| R2 | → `reopened` (de F) | com responsável e sem aberta: abre o retorno (sem a agenda vencida) |
+| R2 | → `closed`, `on_hold_*` | nada |
+| R2 | outra mudança | repara a invariante (abre a que falta) |
+| R3 | a agenda da OS muda | aberta não iniciada: com o início mudado e o dela vencido, fecha `rescheduled` e abre outra com a agenda nova (mesmo no passado: remarcar é explícito); senão troca no lugar (o carimbo muda com o início; nulo sem agenda). Aberta iniciada ou nenhuma: nada |
+| R4 | improdutiva no momento v | v = a hora do aparelho aceita; sem ela, o início da última ida a campo quando a agenda nova da OS ficou; senão, agora. A aberta posterior a v com a anterior do mesmo técnico remarcada depois de v: a improdutiva é da anterior (ela vira `unproductive`, com o motivo e a hora do aparelho; o fim fica) e a aberta continua com a agenda da OS. Senão fecha a aberta como `unproductive` e abre outra do técnico, com a agenda que a OS manteve se não venceu |
+| R5 | auxiliares mudam | os da aberta, sem o responsável |
+| R6 | "Corrigir horários" | por campo: a atividade do valor antigo; sem ela, na OS do Field Control a concluída de maior `seq` e na nativa a de menor chegada (na conclusão, a concluída de maior `seq`). Grava o novo, zera a hora do aparelho do campo e guarda o par em `times_corrected`; a fonte não muda; só corrige valor que existe |
+
+O sync "já aplicada" (a central já tinha feito a mudança pelo técnico): a hora do aparelho aceita e anterior à gravada
+preenche só o campo vazio na última atividade dele com aquele passo (a saída; a chegada, que passa a "Pelo app sem
+internet", com a distância se faltava; o fim da última concluída). O horário do servidor, a OS e o histórico não mudam.
+
+**Montagem e ganchos.** `prepare` é o 1º passo de todo caminho que grava na OS (o PATCH, atribuir, assumir, mudar a
+situação, a improdutiva, corrigir horários, o acompanhamento, o aceite da oferta, o cancelamento pelo portal, cada OS do
+fechamento automático, o sync "já aplicada" e o GET das atividades): trava a linha da OS (`SELECT id ... FOR UPDATE`, sem
+reler a OS; a versão segue conferida) e, com a marca sem falha, monta pelo histórico com a OS de antes da operação e os
+eventos anteriores a ela. Os ganchos rodam nos pontos únicos de escrita (`_change_status`, agora assíncrono, `_assign`,
+`_set_helpers`, a agenda do PATCH e da transição, a improdutiva, os horários corrigidos): OS ainda marcada (falha
+registrada) → não mexem; senão a máquina, as linhas e os efeitos para o livro de pontos (`level_hooks.on_completed` e
+`on_corrected`), cada um no seu SAVEPOINT (erro de regra do livro ou do banco desfaz só o efeito e vai para o log;
+impasse e falha de serialização sobem). No PATCH, a agenda entra depois do técnico e antes dos auxiliares: quem sai
+fica com a agenda dele, a atividade nova pega a já gravada e os auxiliares novos caem nela. O `push` do sync trava as
+linhas de todas as OS do lote, em ordem de id, antes das operações; o fechamento automático trava as OS em ordem de id e
+pula as travadas (a OS em edição fecha na rodada seguinte), conferindo a situação sob a trava.
+
+**Histórico.** A marca (`ticket_activity_backfill`) vem da migração (toda OS que existia) e do importador do Field
+Control (cada OS que ele insere, na mesma transação; a pulada por já existir não é marcada); a OS criada pela API nasce
+com atividades e nunca é marcada. Montar uma OS: num SAVEPOINT, reivindica a marca (`DELETE ... WHERE failed_at IS NULL
+RETURNING`: duas montagens da mesma OS nunca rodam juntas), lê os eventos, monta e grava. A que falha volta ao SAVEPOINT
+(a marca também), ganha `failed_at` e `error` e vai para o log: o lote pula, o `prepare` não tenta de novo, os ganchos
+não mexem nas atividades dela, a operação segue; `retry_failed` limpa as falhas. A montagem nunca lança pontos.
+- Field Control (eventos com `data.source = "fieldcontrol"`): cada `assigned` é uma âncora (o id da atividade em
+  `data.task`); as concluídas, as improdutivas e as canceladas casam com elas pelo técnico (ou pelo nome, com a
+  normalização da migração `e4b6d8f0a2c3`), a chegada da concluída pelo apontamento do Field Control; âncora sem desfecho
+  fica `unfinished` (o fim é o desfecho ou a âncora seguinte, senão o último evento do Field Control da OS) ou, na OS
+  aberta com o técnico dela, a aberta. Fonte da chegada `fieldcontrol`, sem agenda nem auxiliares.
+- Nativas e as OS do Field Control com eventos nativos: os eventos alimentam a mesma máquina, em ordem (as correções de
+  horário desfeitas antes de ordenar), partindo do que o Field Control montou.
+- Lotes de até 100 OS, cada um na sua sessão e transação (`FOR UPDATE OF t SKIP LOCKED`: a OS em edição fica para o
+  `prepare` dela). Job "Atividades do histórico", a última rotina das rotinas periódicas (a primeira rodada 10 min depois
+  da subida): blocos até o limite ou o tempo, cada um com o seu commit. Idempotente: OS sem marca nunca é remontada.
+
+**Rota.** `GET /tickets/{id}/activities` (o núcleo da OS: toda a gestão, com a visibilidade de filas; técnico e cliente,
+403; OS de outra fila, 403 `QUEUE_FORBIDDEN`) → `[{id, seq, source, external_ref, technician: Ref|null, technician_name,
+helpers: Ref[], scheduled_start, scheduled_end, en_route_at, en_route_declared_at, arrived_at, arrived_declared_at,
+arrival_source, arrival_distance_m, finished_at, finished_declared_at, result, reason, opened_at, corrected_from:
+Ref|null, corrected_at, corrected_by: Ref|null, times_corrected, times_corrected_at}]`, em ordem de `seq`. OS com marca
+sem falha: monta na hora (com a linha travada) e grava; marca com falha: devolve o que houver. Sem pontos.
+
+**Corrigir quem atendeu.** Com a OS resolvida ou fechada, `POST /tickets/{id}/assign` (e `assignee_id` no `PATCH`) aceita
+qualquer pessoa da equipe, sem acesso ao app e fora de Ativo inclusive; o evento `assigned` leva `data.correction: true` e
+não gera push ("Nova OS atribuída" nem "saiu da sua lista"). A web busca em `GET /users/assignable?all=true`
+(`app_access` diz quem está sem acesso). Com a OS aberta ou cancelada, como antes.
+
+**Erros do banco** (`CONSTRAINT_MESSAGES`, 409), de reserva (o serviço trava a OS e a ativação trava as regras antes):
+`uq_ticket_activities_open` → "Esta OS já tem uma atividade em aberto. Tente de novo"; `uq_level_openings_singleton` → "A
+abertura do elo já foi registrada".
+
+**Publicação e volta.** A API antiga para antes da migração (`docker compose up -d` recria o contêiner, que migra ao
+subir e marca todas as OS); o job monta o histórico a partir de 10 min depois da subida, e a 1ª escrita ou leitura das
+atividades de uma OS marcada monta antes. Depois, a web (a aba Atividades chama a rota nova). Volta:
+`alembic downgrade d9e1f3a5b7c2` e a web anterior, só antes da ativação do elo (as atividades gravadas pelos ganchos se
+perdem; a nova subida remonta pelo histórico).
+
 ## Acesso: perfis por tela e visibilidade de filas
 
 O papel (`users.role`) continua decidindo o canal (web ou app), a hierarquia de cadastro (quem cria e altera
@@ -3810,7 +3933,8 @@ analista.
 
 Vale em:
 - `GET /tickets`, `/tickets/export` e `/tickets/bulk-tags` (OS de outra fila fica de fora; `owner_id=<outro>`
-  e `no_owner` sem a opção voltam vazios); toda rota de uma OS (`QUEUE_FORBIDDEN`).
+  e `no_owner` sem a opção voltam vazios); toda rota de uma OS (`QUEUE_FORBIDDEN`), inclusive, desde 01/12/2026,
+  `GET /tickets/{id}/activities` (a fila é a da OS, não a do técnico de cada atividade).
 - `GET /tickets/lookup?number=N` (novo) → `{id, code}`; 404 "OS não encontrada"; 403 `QUEUE_FORBIDDEN` quando
   existe mas é de outra fila (técnico e cliente: 404).
 - `GET /queues` → `TeamQueues {queues, unowned: QueueCounts | null, scope, total}`: com "própria fila", só a
@@ -3911,7 +4035,8 @@ Sem tela (toda a gestão): as leituras que a Nova OS, o editor, a OS, os filtros
 `/calendar/conflicts`, `/projects`, `/queues`, `/settings/company`, `/settings/expenses`, `/settings/field`,
 `/portal/inbox-count`, `/access/catalog`, `/technician-tools` e, desde 26/11/2026, `/technician-areas` e
 `/technician-skills`) e o núcleo da OS (desde 26/11/2026, também a avaliação do cliente: `GET /tickets/{id}/ratings` e
-`PUT`/`DELETE /tickets/{id}/ratings/{technician_id}`, com a visibilidade de filas). Os três catálogos do perfil técnico
+`PUT`/`DELETE /tickets/{id}/ratings/{technician_id}`, com a visibilidade de filas; desde 01/12/2026, as atividades da OS:
+`GET /tickets/{id}/activities`, também com a visibilidade de filas). Os três catálogos do perfil técnico
 também respondem ao técnico (só os itens ativos). `PUT /sla-policies` continua só do administrador e os motivos de
 visita improdutiva continuam com toda a gestão.
 
