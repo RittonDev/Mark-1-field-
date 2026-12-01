@@ -258,6 +258,11 @@ export interface AssignableUser {
   operational_reason?: string | null;
   /** Os períodos que não terminaram (escolhível, com aviso). */
   unavailability?: UnavailabilityPeriod[];
+  /**
+   * Acesso ao app (= is_active). Com `?all=true` vêm também os sem acesso (corrigir quem atendeu numa OS resolvida ou
+   * fechada). A API antiga não manda.
+   */
+  app_access?: boolean;
 }
 
 export interface Team {
@@ -3280,6 +3285,21 @@ export interface TechnicianLevelDetail extends Omit<MyLevel, "occurrences"> {
   technician_reasons: number;
   /** Também as desconsideradas, as mais recentes primeiro, até 200 (o total em occurrences_total). */
   occurrences: CentralLevelOccurrence[];
+  /** Elo por pontos ativo: o elo de 12 meses foi arquivado (a categoria vem do livro). A API antiga não manda. */
+  archived?: boolean;
+  /** O saldo do livro (só a central); null sem abertura ainda. */
+  points?: LevelPointsSummary | null;
+}
+
+/** O elo por pontos do técnico na ficha da central: saldo, categoria, desde quando e a abertura. */
+export interface LevelPointsSummary {
+  balance: number;
+  tier: LevelTier;
+  /** A última troca de categoria. */
+  since: ISODate;
+  /** Os atendimentos concluídos que definiram a categoria na abertura. */
+  opening_count: number;
+  opened_at: ISODate;
 }
 
 /** POST /technicians/{id}/level/waivers. `note`: o motivo, de 1 a 300 caracteres. */
@@ -3349,6 +3369,8 @@ export interface LevelRules {
   version: number;
   active: boolean;
   activated_at: ISODate | null;
+  /** Quem ativou (a página Abertura do elo). */
+  activated_by: Ref | null;
   values: LevelRuleValues;
   items: Record<LevelRuleKey, LevelRuleStatus>;
   missing: { define: LevelRuleKey[]; approve: LevelRuleKey[] };
@@ -3360,11 +3382,11 @@ export interface LevelRulesIn extends LevelRuleValues { version: number }
 export interface LevelRulesApprove { version: number; keys: LevelRuleKey[]; confirmers?: { profiles: UUID[]; people: UUID[] } }
 export interface LevelRuleChangeItem { item: LevelRuleKey; from: string | null; to: string | null }
 
-/** GET /level-rules/history, da mais nova para a mais antiga; actor null = Sistema. */
+/** GET /level-rules/history, da mais nova para a mais antiga; actor null = Sistema. "activate": a ativação, com a nota. */
 export interface LevelRuleChange {
   id: UUID;
   created_at: ISODate;
-  action: "seed" | "save" | "approve";
+  action: "seed" | "save" | "approve" | "activate";
   actor: Ref | null;
   note: string | null;
   changes: LevelRuleChangeItem[];
@@ -3374,6 +3396,188 @@ export interface LevelRuleChange {
 export type LevelEntryKind =
   | "opening" | "completion" | "on_time" | "late" | "abandonment" | "rework_failure" | "adjustment" | "reversal"
   | "recategorization";
+
+// --------------------------------------------------------------------------- atividades da OS (Etapa 2)
+
+/** De onde veio a atividade (a visita): do sistema ou do histórico do Field Control. */
+export type ActivitySource = "native" | "fieldcontrol";
+/** Como a atividade terminou (ACTIVITY_RESULT); "open" é a visita em andamento. */
+export type ActivityResult = "open" | "completed" | "unproductive" | "rescheduled" | "reassigned" | "cancelled" | "unfinished";
+/** Quem marcou a chegada (ARRIVAL_SOURCE). */
+export type ArrivalSource = "app" | "app_offline" | "central" | "fieldcontrol";
+
+/**
+ * Uma atividade da OS (GET /tickets/{id}/activities, em ordem de `seq`): a OS é a missão, cada ida do técnico é uma
+ * atividade. `technician_name`: só do Field Control sem cadastro achado. Os `*_declared_at`: a hora que o aparelho marcou
+ * sem internet. `times_corrected`: o horário antigo e o novo de cada campo que a central corrigiu (numa 2ª correção, o
+ * antigo continua o original).
+ */
+export interface TicketActivity {
+  id: UUID;
+  seq: number;
+  source: ActivitySource;
+  /** O id da atividade no Field Control. */
+  external_ref: string | null;
+  technician: Ref | null;
+  technician_name: string | null;
+  /** Os auxiliares durante a atividade (sem o responsável). */
+  helpers: Ref[];
+  /** O horário combinado (no Field Control, sempre nulo). */
+  scheduled_start: ISODate | null;
+  scheduled_end: ISODate | null;
+  en_route_at: ISODate | null;
+  en_route_declared_at: ISODate | null;
+  arrived_at: ISODate | null;
+  arrived_declared_at: ISODate | null;
+  arrival_source: ArrivalSource | null;
+  /** Metros do GPS até a loja na chegada. */
+  arrival_distance_m: number | null;
+  finished_at: ISODate | null;
+  finished_declared_at: ISODate | null;
+  result: ActivityResult;
+  /** O motivo da improdutiva. */
+  reason: string | null;
+  /** Quando a atividade começou a existir. */
+  opened_at: ISODate;
+  /** A última correção do técnico de uma OS concluída: quem atendia antes, quando e quem corrigiu. */
+  corrected_from: Ref | null;
+  corrected_at: ISODate | null;
+  corrected_by: Ref | null;
+  times_corrected: Partial<Record<"en_route" | "arrival" | "finished", [ISODate, ISODate]>> | null;
+  times_corrected_at: ISODate | null;
+}
+
+// --------------------------------------------------------------------------- elo por pontos: abertura (Etapa 2)
+
+/** Por que um atendimento concluído não conta sozinho (OPENING_EXCEPTION), na ordem das regras: vale a 1ª. */
+export type OpeningExceptionKind = "no_technician" | "not_technician" | "cancelled_ticket" | "no_arrival" | "duplicate";
+/** A revisão de um atendimento da abertura (OPENING_DECISION). "Voltar ao padrão" apaga a revisão. */
+export type OpeningDecision = "count" | "exclude";
+/** A situação final de um atendimento recebido (OPENING_RECORD_STATUS): conta, contada na revisão, não conta, a revisar. */
+export type OpeningRecordStatus = "counted" | "included" | "excluded" | "pending";
+
+/** A OS de um atendimento da abertura; `hidden`: OS de outra fila (sem id e sem código). */
+export type LevelOpeningTicketRef = { id: UUID; code: string; hidden?: false } | { id?: null; code?: null; hidden: true };
+
+/** Um técnico na abertura (todos com papel técnico, de qualquer situação e acesso). */
+export interface LevelOpeningTechnician {
+  technician: Ref;
+  email: string;
+  operational_status: OperationalStatus;
+  /** Os considerados, creditados a ele. */
+  counted: number;
+  /** As exceções da atividade dele que esperam revisão. */
+  pending: number;
+  /** Como auxiliar (informação). */
+  helper: number;
+  /** A contagem de hoje (o atendimento das Estatísticas até o corte): explica a diferença. */
+  file_count: number;
+  tier: LevelTier;
+  opening_points: number;
+}
+
+/** Técnicos com o mesmo nome (sem acento nem maiúsculas), com os considerados de cada cadastro. */
+export interface LevelOpeningRepeatedName {
+  name: string;
+  technicians: { technician: Ref; counted: number }[];
+}
+
+/**
+ * GET /level-opening (e a resposta da ativação): a simulação da abertura pelo histórico, ou, ativo, o registro da
+ * ativação. Com o histórico ainda sendo montado (`preparation.pending` > 0), sem técnicos, totais, conciliação, contexto
+ * nem impressão.
+ */
+export interface LevelOpening {
+  active: boolean;
+  activated_at: ISODate | null;
+  activated_by: Ref | null;
+  /** A chave do servidor que libera a ativação. */
+  activation_enabled: boolean;
+  can_edit: boolean;
+  /** O corte da contagem: agora na simulação; o instante da ativação no registro. */
+  cutoff: ISODate;
+  rules: {
+    /** As 13 regras aprovadas: os valores são os que valem; senão, os de agora. */
+    approved: boolean;
+    missing: { define: LevelRuleKey[]; approve: LevelRuleKey[] };
+    count_bands: LevelCountBands;
+    points_bands: LevelPointsBands;
+    opening_bonus: number;
+  };
+  preparation: {
+    /** OS com o histórico por montar. */
+    pending: number;
+    /** OS na base. */
+    total: number;
+    /** OS que falharam ao montar (ficam fora da simulação). */
+    failed: number;
+    /** As primeiras, por id. */
+    failed_tickets: { ticket: LevelOpeningTicketRef }[];
+  };
+  /** A impressão da simulação, conferida na ativação. */
+  fingerprint: string | null;
+  totals: { technicians: number; tiers: { tier: LevelTier; technicians: number; opening_points: number }[] } | null;
+  /** Recebidos = considerados + fora (revisados para não contar e a revisar). */
+  reconciliation: {
+    received: number;
+    counted: { total: number; by_default: number; by_review: number };
+    excluded: number;
+    pending: { kind: OpeningExceptionKind; count: number }[];
+  } | null;
+  context: {
+    tickets: number;
+    tickets_with_completed: number;
+    activities: number;
+    results: Partial<Record<ActivityResult, number>>;
+  } | null;
+  technicians: LevelOpeningTechnician[];
+  repeated_names: LevelOpeningRepeatedName[];
+}
+
+/** A revisão de um atendimento. Na OS de outra fila, sem o motivo. `stale`: a situação mudou depois dela (não vale). */
+export interface LevelOpeningReview {
+  decision: OpeningDecision;
+  reason: string | null;
+  /** O técnico escolhido no "Contar para". */
+  technician: Ref | null;
+  by: Ref;
+  at: ISODate;
+  stale: boolean;
+}
+
+/** Um atendimento concluído recebido na abertura (GET /level-opening/records). */
+export interface LevelOpeningRecord {
+  activity_id: UUID;
+  ticket: LevelOpeningTicketRef;
+  seq: number;
+  technician: Ref | null;
+  technician_name: string | null;
+  /** Quem recebe o atendimento: o técnico dele ou o escolhido na revisão. */
+  credited: Ref | null;
+  finished_at: ISODate;
+  source: ActivitySource;
+  kind: OpeningExceptionKind | null;
+  status: OpeningRecordStatus;
+  review: LevelOpeningReview | null;
+}
+
+/** Uma página dos atendimentos, com a contagem por motivo (sem o filtro de motivo) para os chips. */
+export interface LevelOpeningRecordsPage extends Page<LevelOpeningRecord> {
+  kinds: { kind: OpeningExceptionKind; count: number }[];
+}
+
+/**
+ * POST /level-opening/reviews (tudo ou nada). `seen`: a revisão que a tela mostrou de cada um (`decided_at` ou null);
+ * mudou: 409. `duplicate`: confirma contar para quem já tem atendimento contado na OS.
+ */
+export interface LevelOpeningReviewIn {
+  activity_ids: UUID[];
+  decision: OpeningDecision | "clear";
+  technician_id?: UUID | null;
+  reason?: string | null;
+  duplicate?: boolean;
+  seen: Record<UUID, ISODate | null>;
+}
 
 // --------------------------------------------------------------------------- patente, estatísticas e histórico
 

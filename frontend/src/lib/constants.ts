@@ -3,6 +3,8 @@
 // estes valores servem para renderizar sem esperar a rede.
 
 import type {
+  ActivityResult,
+  ArrivalSource,
   AssetType,
   AvailabilitySlot,
   BankAccountType,
@@ -26,6 +28,9 @@ import type {
   LevelTier,
   OfferCancelReason,
   OfferState,
+  OpeningDecision,
+  OpeningExceptionKind,
+  OpeningRecordStatus,
   OperationalStatus,
   PayoutMethod,
   PayoutMethodKind,
@@ -1295,6 +1300,47 @@ export const LEVEL_ENTRY_KIND: Record<LevelEntryKind, string> = {
   adjustment: "Ajuste excepcional",
   reversal: "Estorno",
   recategorization: "Recategorização",
+};
+
+// --------------------------------------------------------------------------- atividades da OS e abertura do elo (Etapa 2)
+
+/** Como a atividade (a visita) terminou (= ACTIVITY_RESULT_LABELS no servidor). Sem números: o app recebe este arquivo. */
+export const ACTIVITY_RESULT: Record<ActivityResult, string> = {
+  open: "Em aberto",
+  completed: "Concluída",
+  unproductive: "Improdutiva",
+  rescheduled: "Remarcada",
+  reassigned: "Técnico trocado",
+  cancelled: "Cancelada",
+  unfinished: "Sem desfecho",
+};
+
+/** Quem marcou a chegada da atividade (= ARRIVAL_SOURCE_LABELS no servidor). */
+export const ARRIVAL_SOURCE: Record<ArrivalSource, string> = {
+  app: "Pelo app",
+  app_offline: "Pelo app sem internet",
+  central: "Pela central",
+  fieldcontrol: "Field Control",
+};
+
+/** Por que o atendimento concluído não conta sozinho na abertura do elo (= OPENING_EXCEPTION_LABELS no servidor). */
+export const OPENING_EXCEPTION: Record<OpeningExceptionKind, string> = {
+  no_technician: "Sem técnico identificável",
+  not_technician: "Responsável não é técnico",
+  cancelled_ticket: "OS cancelada",
+  no_arrival: "Concluída sem chegada",
+  duplicate: "Mesmo técnico de novo na OS",
+};
+
+/** A revisão de um atendimento da abertura (= OPENING_DECISION_LABELS no servidor). */
+export const OPENING_DECISION: Record<OpeningDecision, string> = { count: "Contar", exclude: "Não contar" };
+
+/** A situação final de um atendimento da abertura (= OPENING_RECORD_STATUS_LABELS no servidor). */
+export const OPENING_RECORD_STATUS: Record<OpeningRecordStatus, string> = {
+  counted: "Conta",
+  included: "Contada na revisão",
+  excluded: "Não conta",
+  pending: "A revisar",
 };
 
 // --------------------------------------------------------------------------- aviso de privacidade (LGPD)
