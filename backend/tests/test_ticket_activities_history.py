@@ -1144,13 +1144,15 @@ async def test_native_unproductive_script(
     th, an = world.tech.headers, world.analyst.headers
     why = (await reason(client, world))["id"]
     ids = []
-    for offline in (True, False):
+    for hours, offline in ((1, True), (4, False)):
         t = await create(client, world, assignee_id=str(world.tech.user.id))
         await opened_hours_ago(engine, t["id"])
         t = await transition(client, th, t, "in_progress")
         await shift_back(engine, t["id"], 60)
         t = await get(client, world, t)
-        t = await transition(client, an, t, "scheduled", scheduled_start=_later(days=1, hours=1))
+        t = await transition(
+            client, an, t, "scheduled", scheduled_start=_later(days=1, hours=hours)
+        )
         stamp = {"client_timestamp": _later(minutes=-30)} if offline else {}
         res = await push(client, th, op(t["id"], "unproductive", {"reason_id": why}, **stamp))
         assert res["results"][0]["status"] == "applied", res
