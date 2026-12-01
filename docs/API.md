@@ -3533,8 +3533,9 @@ pendente foi inventado (os +10/+5/−10 da conversa não entram). Código: `serv
   o 1º histórico (Sistema, "Sugestões do QA e padrões, a validar"). Sem a linha (o banco dos testes), vale o mesmo
   documento, versão 1, e a 1ª gravação grava o seed antes.
 - `level_rule_changes` (`LevelRuleChange`): `id`, `actor_id` (users, SET NULL; null = Sistema), `action` (`seed` |
-  `save` | `approve`), `changes` (JSONB `[{item, from, to}]` com os textos da tela; `from` null no seed e na aprovação),
-  `note` e `created_at`; índice `ix_level_rule_changes_created` (created_at, id).
+  `save` | `approve` e, desde a Etapa 2, `activate`: a ativação, com `changes` vazio e a nota), `changes` (JSONB
+  `[{item, from, to}]` com os textos da tela; `from` null no seed e na aprovação), `note` e `created_at`; índice
+  `ix_level_rule_changes_created` (created_at, id).
 - `technician_level_entries` (`TechnicianLevelEntry`), o livro (vazio nesta etapa): `technician_id` (users, RESTRICT),
   `seq` (1, 2, 3... por técnico), `kind` (`LevelEntryKind`: `opening`, `completion`, `on_time`, `late`, `abandonment`,
   `rework_failure`, `adjustment`, `reversal`, `recategorization`; rótulos em `LEVEL_ENTRY_KIND_LABELS` =
@@ -3643,7 +3644,9 @@ livro refaz o histórico com o aprovado agora e os saldos gravados seguiram o de
 a ativação grava (Etapa 2, `POST /level-opening/activate`); antes dela, `active` fica falso e o livro recusa tudo menos a
 abertura.
 
-**Livro** (`services/level_ledger.py`; sem rota): `current(db, technician_id)` (o último `seq`) e
+**Livro** (`services/level_ledger.py`; sem rota própria: desde a Etapa 2, a ativação, `POST /level-opening/activate`,
+abre os saldos, aprovar as faixas com o elo ativo recategoriza e `GET /technicians/{id}/level` mostra o saldo):
+`current(db, technician_id)` (o último `seq`) e
 `balances(db, ids)` (`DISTINCT ON`) → `Balance {technician_id, points, tier, seq, entry_id, at}`; `post(db, technician,
 *, kind, points, reason, occurrence, actor, ticket_id, activity_id, rules)`; `open_balance(db, technician, count,
 actor)`; `adjust(db, technician, *, points, reason, actor, request_id, ticket_id)`; `reverse(db, entry_id, *, reason,
