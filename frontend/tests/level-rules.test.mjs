@@ -547,7 +547,7 @@ describe("leitura do backend (as funções da sonda)", () => {
 });
 
 describe("lib/permissions.ts: \"Elo: confirmar ocorrências\"", () => {
-  const source = readFileSync(new URL("../src/lib/permissions.ts", import.meta.url), "utf8");
+  const source = readText(new URL("../src/lib/permissions.ts", import.meta.url));
 
   /** O catalogItem(...) da chave, com os níveis resolvidos pela constante. */
   function tsItem(key) {
@@ -569,7 +569,7 @@ describe("lib/permissions.ts: \"Elo: confirmar ocorrências\"", () => {
 
   const backend = new URL("../../backend/app/core/permissions.py", import.meta.url);
   it("igual a backend/app/core/permissions.py", { skip: !existsSync(backend) && "pasta backend ausente" }, () => {
-    const text = readFileSync(backend, "utf8");
+    const text = readText(backend);
     assert.deepEqual(pythonItem(text, "base.level_confirm"), CONFIRM_ITEM);
     assert.match(text, /"base\.level_confirm": "none"/);
   });
@@ -578,7 +578,7 @@ describe("lib/permissions.ts: \"Elo: confirmar ocorrências\"", () => {
 describe("iguais ao servidor (com a pasta backend ao lado)", () => {
   const services = new URL("../../backend/app/services/level_rules.py", import.meta.url);
   it("LEVEL_RULE_LIMITS = services/level_rules.py", { skip: !existsSync(services) && "backend/app/services/level_rules.py ausente" }, () => {
-    const text = readFileSync(services, "utf8");
+    const text = readText(services);
     assert.deepEqual(
       {
         countMax: pythonInt(text, "COUNT_MAX"),
@@ -595,20 +595,20 @@ describe("iguais ao servidor (com a pasta backend ao lado)", () => {
 
   const schemas = new URL("../../backend/app/schemas/level_rules.py", import.meta.url);
   it("RULE_KEYS e RULE_LABELS = LEVEL_RULE_ORDER e LEVEL_RULE_LABEL", { skip: !existsSync(schemas) && "backend/app/schemas/level_rules.py ausente" }, () => {
-    const text = readFileSync(schemas, "utf8");
-    const keys = pythonBlock(text, "RULE_KEYS");
+    const text = readText(schemas);
+    const keys = pythonKeys(text, "RULE_KEYS");
     const labels = pythonBlock(text, "RULE_LABELS");
     assert.ok(keys && labels, "RULE_KEYS ou RULE_LABELS não encontrado em backend/app/schemas/level_rules.py");
-    assert.deepEqual(pythonStrings(keys), C.LEVEL_RULE_ORDER);
+    assert.deepEqual(keys, C.LEVEL_RULE_ORDER);
     assert.deepEqual(pythonLabels(labels), C.LEVEL_RULE_LABEL);
   });
 
   const labelsPy = new URL("../../backend/app/core/labels.py", import.meta.url);
   const enumsPy = new URL("../../backend/app/core/enums.py", import.meta.url);
   it("LEVEL_ENTRY_KIND_LABELS = LEVEL_ENTRY_KIND", { skip: !existsSync(labelsPy) && "backend/app/core/labels.py ausente" }, () => {
-    const block = pythonBlock(readFileSync(labelsPy, "utf8"), "LEVEL_ENTRY_KIND_LABELS");
+    const block = pythonBlock(readText(labelsPy), "LEVEL_ENTRY_KIND_LABELS");
     assert.ok(block, "LEVEL_ENTRY_KIND_LABELS não encontrado em backend/app/core/labels.py");
-    const enums = existsSync(enumsPy) ? readFileSync(enumsPy, "utf8") : "";
+    const enums = existsSync(enumsPy) ? readText(enumsPy) : "";
     assert.deepEqual(pythonLabels(block, enums), C.LEVEL_ENTRY_KIND);
   });
 });
