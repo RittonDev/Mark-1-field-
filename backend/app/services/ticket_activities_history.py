@@ -56,13 +56,12 @@ não pode sumir da montagem; o mesmo com os apontamentos do Field Control).
   chegada); o próprio `times_corrected` aplica a R6 na hora dele. No mesmo instante, created <
   assigned < helpers_changed < updated < unproductive_visit < status_changed < times_corrected
   (dois `status_changed`: primeiro o que sai da situação corrente). Estado inicial: a situação
-  do `created`, sem responsável; a agenda
-  inicial é o valor antigo do 1º evento que o guarda (o `updated`, ou o `previous_schedule` da
-  improdutiva, que só tem o início), nula se antes houve mudança sem o antigo (para scheduled,
-  "Desmarcar") e a de agora sem evento de agenda; os auxiliares iniciais são os de agora com os
-  `helpers_changed` desfeitos. A criação com técnico passa a agenda dela para a atividade, como
-  o gancho. No fim, a aberta não iniciada fica com a agenda de agora da OS (quando ela não é
-  anterior à abertura) e a invariante é reparada com a OS.
+  do `created`, sem responsável; a agenda inicial é o valor antigo do 1º evento que o guarda (o
+  `updated`, ou o `previous_schedule` da improdutiva, que só tem o início), nula se antes houve
+  mudança sem o antigo (para scheduled, "Desmarcar") e a de agora sem evento de agenda; os
+  auxiliares iniciais são os de agora com os `helpers_changed` desfeitos. A criação com técnico
+  passa a agenda dela para a atividade, como o gancho. No fim, a aberta não iniciada fica com a
+  agenda de agora da OS (quando ela não é anterior à abertura) e a invariante é reparada com a OS.
 """
 
 import dataclasses

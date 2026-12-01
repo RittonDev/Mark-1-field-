@@ -1449,11 +1449,13 @@ def test_machine_r1_who_it_was() -> None:
 
     def correct(new_id: uuid.UUID | None) -> list[tuple[uuid.UUID | None, uuid.UUID | None]]:
         effects = ticket_activities.assignee_changed(rows_, facts, new_id, base, actor_id=analyst)
-        return [
-            (effect.old_id, effect.new_id)
+        corrected = [
+            effect
             for effect in effects
             if isinstance(effect, ticket_activities.Corrected) and effect.row is done
         ]
+        assert len(corrected) == len(effects)  # só o efeito "corrigida", na concluída
+        return [(effect.old_id, effect.new_id) for effect in corrected]
 
     assert correct(None) == [(alfa, None)]
     assert (done.technician_id, done.corrected_from_id) == (None, alfa)

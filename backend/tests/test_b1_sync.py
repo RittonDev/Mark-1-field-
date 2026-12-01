@@ -1,5 +1,5 @@
-"""Sincronização do app do técnico: lote robusto, idempotência, resposta enxuta, revogação,
-paginação do pull e registro do aparelho para o push."""
+"""Sincronização do app do técnico: lote robusto, idempotência, resposta enxuta, impasse que devolve
+o lote inteiro (503), revogação, paginação do pull e registro do aparelho para o push."""
 
 import logging
 import uuid
@@ -150,7 +150,8 @@ async def test_deadlock_sends_the_whole_batch_back(
         assert (r.status_code, r.json()) == (503, {"detail": CONCURRENT_WRITE}), sqlstate
         assert applied == [one["id"]]  # a 1ª entrou antes do impasse e saiu junto
         assert published == []
-        assert [rec.name for rec in caplog.records if rec.name == sync.__name__] == []
+        # Nada de "Falha ao aplicar a operação": não virou recusa.
+        assert not any(rec.name == sync.__name__ for rec in caplog.records)
         warnings = [rec.getMessage() for rec in caplog.records if rec.name == "maxxchamados"]
         assert warnings == [
             f"Gravação desfeita pelo banco (SQLSTATE {sqlstate}) em POST {API}/sync/push"
