@@ -108,10 +108,12 @@ Origem: `web`, `mobile`, `email`, `phone`, `whatsapp`, `monitoring`.
 
 ### Usuários e grupos
 - `GET /users?role=&team_id=&q=&active=` → `UserOut[]`
-- `GET /users/assignable?team_id=` → `[{id,name,role,team_id,team_name,open_tickets,operational_status,operational_reason,unavailability}]`
+- `GET /users/assignable?team_id=&all=` → `[{id,name,role,team_id,team_name,open_tickets,operational_status,operational_reason,unavailability,app_access}]`
   (analistas, técnicos e supervisores ativos, com carga; o técnico, só com o acesso ao app liberado; desde 25/11/2026, ele vem com a situação na
   operação, o motivo só fora de Ativo, e os períodos de indisponibilidade que não terminaram: a web trava Inativo e
-  Bloqueado e avisa a indisponibilidade; ver [Cadastro V2](#cadastro-v2-2026-11-25))
+  Bloqueado e avisa a indisponibilidade; ver [Cadastro V2](#cadastro-v2-2026-11-25)). Desde 01/12/2026, `app_access`
+  (= `is_active`) e `all=true`: vêm também os técnicos e a gestão sem acesso ao app (`app_access` falso), para corrigir
+  quem atendeu uma OS resolvida ou fechada (ver [Atividades da OS](#atividades-da-os-2026-12-01))
 - `POST /users` (admin) `UserCreate` → `UserOut`
 - `GET /users/{id}` · `PATCH /users/{id}` (admin) `UserUpdate` (desativar o técnico ou tirar dele o papel
   `technician` fecha as ofertas de OS em aberto dele: ver [Ofertas de OS](#ofertas-de-os-2026-11-18); desativar ou
@@ -208,12 +210,18 @@ Equivale ao "Tipo de OS" do Field Control. Sem `customer_id`, o tipo vale para t
     e da categoria"). Posto à mão, respondido ou de modelo desativado nunca sai (só uma pessoa tira). A exigência de
     assinatura acompanha e entra no `changes` do `updated`; o `ticket.updated` leva `"forms"` em `fields` quando algum
     formulário entrou ou saiu. Depois da chegada, em OS pausada, reaberta, concluída ou cancelada, nada muda sozinho.
-- `POST /tickets/{id}/assign` `{assignee_id|null, team_id?, note?, expected_version?}` → `TicketDetail`
+- `POST /tickets/{id}/assign` `{assignee_id|null, team_id?, note?, expected_version?}` → `TicketDetail`. Desde
+  01/12/2026, com a OS resolvida ou fechada, trocar o técnico é corrigir quem atendeu: o novo responsável só precisa ser
+  da equipe (técnico de qualquer situação e acesso, ou da gestão), o evento `assigned` leva `data.correction: true` e
+  ninguém recebe push; a atividade concluída passa para ele. Com a OS aberta ou cancelada, como antes (o técnico sem
+  acesso ao app ou fora de Ativo é recusado). O mesmo vale para `assignee_id` no `PATCH`.
 - `POST /tickets/{id}/take` → `TicketDetail` (atribui ao usuário logado); se a OS não tem analista responsável, ele passa a ser
 - `POST /tickets/{id}/claim` → `TicketDetail` (puxa para a fila do usuário logado: vira o `owner`; o técnico não muda)
 - `POST /tickets/{id}/transition` `{to_status, note?, resolution_notes?, scheduled_start?, scheduled_end?, latitude?, longitude?, expected_version?}` → `TicketDetail`
 - `GET /tickets/{id}/comments` → `CommentOut[]` · `POST` `{body, is_internal}` → `CommentOut`
 - `GET /tickets/{id}/events` → `EventOut[]` (histórico, mais recente primeiro)
+- `GET /tickets/{id}/activities` (gestão, desde 01/12/2026) → `TicketActivityOut[]`: as atividades (visitas) da OS, em
+  ordem de `seq`; ver [Atividades da OS](#atividades-da-os-2026-12-01)
 - `GET /tickets/{id}/worklogs` → `WorklogOut[]` · `POST` `{description, started_at, ended_at?|minutes?, latitude?, longitude?}`
 - `GET /tickets/{id}/attachments` → `AttachmentOut[]` · `POST` multipart `file` + `kind` (`file|photo|signature`)
   - O comprovante de um custo extra (`receipt_attachment_id`) é custo: a gestão sem Custos extras não o recebe na
@@ -810,7 +818,7 @@ python -m app.importers.fieldcontrol /tmp/fc_export --wipe-demo --report /tmp/fc
 ```
 
 - `--dry-run`: tudo numa transação desfeita no fim (mostra as contagens).
-- `--wipe-demo`: apaga antes os dados de demonstração. Saem OS e tudo que pende delas, orçamentos, projetos, assistência externa, homologação, clientes, locais, tipos de serviço, formulários, catálogo de preços e usuários que não são admin. Ficam equipes, categorias e configurações.
+- `--wipe-demo`: apaga antes os dados de demonstração. Saem OS e tudo que pende delas, orçamentos, projetos, assistência externa, homologação, clientes, locais, tipos de serviço, formulários, catálogo de preços e usuários que não são admin. Ficam equipes, categorias e configurações. O livro de pontos do elo sai primeiro (TRUNCATE) e, desde 01/12/2026, logo depois a abertura do elo (`level_opening_records`, `level_opening_reviews`, `level_openings`) e as atividades das OS com as marcas do histórico (`ticket_activities`, `ticket_activity_backfill`), antes das OS e dos usuários; o elo por pontos volta a inativo (`activated_at` e `activated_by` nulos em `level.rules`, com a versão seguinte; as regras e as aprovações ficam, e quem reimporta ativa de novo).
 - `--stale-days 120`: OS em aberto sem atividade há mais tempo entram canceladas, com a nota "Encerrada na migração: sem atividade desde dd/mm/aaaa" em `legacy.migration_note`.
 - `--report`: relatório em JSON (contagens por entidade, itens pulados e motivo, tempos), sem dados pessoais.
 
@@ -3520,7 +3528,9 @@ pendente foi inventado (os +10/+5/−10 da conversa não entram). Código: `serv
   `LEVEL_ENTRY_KIND`), `points` (os aplicados, com sinal), `rule_points` (os da regra quando o aplicado foi outro: a
   perda cortada pelo saldo mínimo, o estorno e o lançamento de novo; abaixo, em **Histórico válido refeito**),
   `balance_before`/`balance_after`, `tier_before` (null só na abertura)/`tier_after`, `ticket_id` (tickets, RESTRICT,
-  indexado), `activity_id` (a FK entra na Etapa 2), `opening_count` (só na abertura), `reason`,
+  indexado), `activity_id` (desde a Etapa 2, FK `fk_technician_level_entries_activity_id_ticket_activities` para
+  `ticket_activities`, RESTRICT, e índice `ix_technician_level_entries_activity_id`; ver
+  [Atividades da OS](#atividades-da-os-2026-12-01)), `opening_count` (só na abertura), `reason`,
   `occurrence` (até 160) com `generation` (0), `reverses_id` (o lançamento estornado; RESTRICT), `created_by_id` (users,
   RESTRICT; null = Sistema) e `created_at`. Únicas: `uq_technician_level_entries_seq` (técnico, seq), `…_occurrence`
   (ocorrência, geração) e `…_reverses_id`. Checks `ck_technician_level_entries_*`: `balance` (antes + pontos = depois),
