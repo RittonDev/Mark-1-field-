@@ -107,8 +107,10 @@ async def shift_back(engine: AsyncEngine, ticket_id: object, minutes: int) -> No
     tid = uuid.UUID(str(ticket_id))
     iv = "make_interval(mins => :m)"
     await sql(
-        engine, f"UPDATE ticket_events SET created_at = created_at - {iv} WHERE ticket_id = :t",
-        m=minutes, t=tid,
+        engine,
+        f"UPDATE ticket_events SET created_at = created_at - {iv} WHERE ticket_id = :t",
+        m=minutes,
+        t=tid,
     )
     await sql(
         engine,
@@ -186,7 +188,11 @@ async def unproductive(client: AsyncClient, headers: dict, ticket: dict, reason_
 async def put_times(client: AsyncClient, world: World, ticket: dict, **body: object) -> dict:
     r = await client.put(
         f"{API}/tickets/{ticket['id']}/times",
-        json={"reason": "Técnico esqueceu de marcar", "expected_version": ticket["version"], **body},
+        json={
+            "reason": "Técnico esqueceu de marcar",
+            "expected_version": ticket["version"],
+            **body,
+        },
         headers=world.analyst.headers,
     )
     assert r.status_code == 200, r.text
@@ -329,8 +335,9 @@ async def test_arrival_offline_and_by_the_central(
     alfa = world.tech.user.id
     t = await create(client, world, assignee_id=str(alfa))
     await opened_hours_ago(engine, t["id"])
-    going, there = datetime.now(UTC) - timedelta(minutes=100), datetime.now(UTC) - timedelta(
-        minutes=90
+    going, there = (
+        datetime.now(UTC) - timedelta(minutes=100),
+        datetime.now(UTC) - timedelta(minutes=90),
     )
     gps = {"latitude": -23.551, "longitude": -46.631}
     res = await push(
@@ -421,8 +428,8 @@ async def test_unproductive_closes_and_opens(
 async def test_schedule_rules(client: AsyncClient, world: World, engine: AsyncEngine) -> None:
     """Agendar e remarcar antes do horário trocam no lugar (o carimbo muda com o início); só o fim
     mudando não mexe no carimbo; "Desmarcar" tira a agenda; a agenda gravada depois do próprio
-    início fica com o carimbo de agora; remarcar depois do horário fecha como remarcada e abre outra;
-    a "Nova visita" (em campo → agendado) também."""
+    início fica com o carimbo de agora; remarcar depois do horário fecha como remarcada e abre
+    outra; a "Nova visita" (em campo → agendado) também."""
     an, th = world.analyst.headers, world.tech.headers
     alfa = world.tech.user.id
     t = await create(client, world, assignee_id=str(alfa))
@@ -558,7 +565,11 @@ async def test_r1_correct_who_attended(
     t = await transition(client, th, t, "resolved", resolution_notes="Feito")
     t = await transition(client, an, t, "closed")
     [done] = await rows(engine, t["id"])
-    assert (done["result"], done["technician_id"], done["helper_ids"]) == ("completed", alfa, [beta])
+    assert (done["result"], done["technician_id"], done["helper_ids"]) == (
+        "completed",
+        alfa,
+        [beta],
+    )
 
     open_os = await create(client, world, title="Aberta")
     r = await client.post(
@@ -585,7 +596,9 @@ async def test_r1_correct_who_attended(
     assert all(e["data"]["correction"] is True for e in assigned)
     assert all(_push_targets(e) == [] for e in assigned)
     events = (await client.get(f"{API}/tickets/{t['id']}/events", headers=an)).json()
-    corrections = [e for e in events if e["event_type"] == "assigned" and e["data"].get("correction")]
+    corrections = [
+        e for e in events if e["event_type"] == "assigned" and e["data"].get("correction")
+    ]
     assert len(corrections) == 2
     await invariant(engine, t["id"])
 
@@ -749,7 +762,7 @@ async def test_r4_online_same_day_after_the_new_time(
 async def test_device_time_after_the_central_did_it(
     client: AsyncClient, world: World, engine: AsyncEngine
 ) -> None:
-    """"Iniciar" sem internet às 09:00, a central põe em atendimento às 09:20, sync às 09:40: a
+    """ "Iniciar" sem internet às 09:00, a central põe em atendimento às 09:20, sync às 09:40: a
     chegada fica 09:20, com a hora do aparelho 09:00 e "Pelo app sem internet" (a OS e o histórico
     não mudam). Com a hora do aparelho depois da gravada, nada muda."""
     await sql(
@@ -766,7 +779,9 @@ async def test_device_time_after_the_central_did_it(
     events_before = len((await client.get(f"{API}/tickets/{t['id']}/events", headers=an)).json())
     pressed = a["arrived_at"] - timedelta(minutes=20)
     payload = {"to_status": "in_progress", "latitude": -23.551, "longitude": -46.631}
-    res = await push(client, th, op(t["id"], "transition", payload, client_timestamp=pressed.isoformat()))
+    res = await push(
+        client, th, op(t["id"], "transition", payload, client_timestamp=pressed.isoformat())
+    )
     assert res["results"][0]["status"] == "applied", res
     [b] = await rows(engine, t["id"])
     assert b["arrived_at"] == a["arrived_at"] and b["arrived_declared_at"] == pressed
@@ -784,7 +799,12 @@ async def test_device_time_after_the_central_did_it(
     res = await push(
         client,
         th,
-        op(later["id"], "transition", {"to_status": "in_progress"}, client_timestamp=pressed.isoformat()),
+        op(
+            later["id"],
+            "transition",
+            {"to_status": "in_progress"},
+            client_timestamp=pressed.isoformat(),
+        ),
     )
     assert res["results"][0]["status"] == "applied", res
     [c] = await rows(engine, later["id"])
@@ -807,7 +827,12 @@ async def test_times_corrected(client: AsyncClient, world: World, engine: AsyncE
         client,
         th,
         op(t["id"], "transition", {"to_status": "en_route"}),
-        op(t["id"], "transition", {"to_status": "in_progress"}, client_timestamp=pressed.isoformat()),
+        op(
+            t["id"],
+            "transition",
+            {"to_status": "in_progress"},
+            client_timestamp=pressed.isoformat(),
+        ),
     )
     await shift_back(engine, t["id"], 120)
     t = await get(client, world, t)
@@ -834,7 +859,12 @@ async def test_times_corrected(client: AsyncClient, world: World, engine: AsyncE
     await push(
         client,
         th,
-        op(done["id"], "transition", {"to_status": "in_progress"}, client_timestamp=pressed.isoformat()),
+        op(
+            done["id"],
+            "transition",
+            {"to_status": "in_progress"},
+            client_timestamp=pressed.isoformat(),
+        ),
     )
     await shift_back(engine, done["id"], 120)
     done = await get(client, world, done)
@@ -844,8 +874,13 @@ async def test_times_corrected(client: AsyncClient, world: World, engine: AsyncE
     done = await put_times(client, world, done, resolved_at=finished.isoformat())
     [c] = await rows(engine, done["id"])
     assert c["finished_at"] == finished
-    assert (c["arrived_at"], c["arrived_declared_at"]) == (b["arrived_at"], b["arrived_declared_at"])
-    assert c["times_corrected"] == {"finished": [b["finished_at"].isoformat(), finished.isoformat()]}
+    assert (c["arrived_at"], c["arrived_declared_at"]) == (
+        b["arrived_at"],
+        b["arrived_declared_at"],
+    )
+    assert c["times_corrected"] == {
+        "finished": [b["finished_at"].isoformat(), finished.isoformat()]
+    }
 
 
 # ------------------------------------------------------------------ portal, comentário, restrição
@@ -949,8 +984,9 @@ async def _waiting(engine: AsyncEngine) -> None:
 async def test_offer_accept_waits_for_the_write_on_the_same_os(
     client: AsyncClient, world: World, engine: AsyncEngine
 ) -> None:
-    """A central muda a agenda (com a linha da OS travada pelo `prepare`) e o técnico aceita a oferta
-    ao mesmo tempo: o aceite espera, sem impasse, e a atividade dele nasce com a agenda nova."""
+    """A central muda a agenda (com a linha da OS travada pelo `prepare`) e o técnico aceita a
+    oferta ao mesmo tempo: o aceite espera, sem impasse, e a atividade dele nasce com a agenda
+    nova."""
     t = await create(client, world, title="Ofertada")
     [offer] = await send(client, world.supervisor.headers, t["id"], [world.tech])
     await open_offer(client, world.tech, offer["id"])
@@ -1007,9 +1043,7 @@ async def test_route_guard_queue_and_order(
         r = await client.get(f"{API}/tickets/{t['id']}/activities", headers=actor.headers)
         assert r.status_code == 403, r.text
 
-    await set_access(
-        client, world.admin.headers, world.analyst.user.id, scope="own", unowned=False
-    )
+    await set_access(client, world.admin.headers, world.analyst.user.id, scope="own", unowned=False)
     r = await client.get(f"{API}/tickets/{t['id']}/activities", headers=an)
     assert r.status_code == 403 and r.json()["code"] == "QUEUE_FORBIDDEN"
 
@@ -1188,7 +1222,10 @@ def test_machine_times_and_device_time() -> None:
     ticket_activities.fill_declared(found, TicketStatus.IN_PROGRESS, alfa, base + timedelta(days=2))
     assert found[1].arrived_declared_at is None  # depois da gravada: nada
     ticket_activities.fill_declared(found, TicketStatus.IN_PROGRESS, alfa, base, distance_m=40)
-    assert (found[1].arrived_declared_at, found[1].arrival_source) == (base, ArrivalSource.APP_OFFLINE)
+    assert (found[1].arrived_declared_at, found[1].arrival_source) == (
+        base,
+        ArrivalSource.APP_OFFLINE,
+    )
     assert found[1].arrival_distance_m == 40 and found[0].arrived_declared_at is None
 
     facts = Facts(ticket_id=tid, status=TicketStatus.ASSIGNED, assignee_id=alfa)
@@ -1196,6 +1233,11 @@ def test_machine_times_and_device_time() -> None:
     ticket_activities.repair(rows_, facts, base)
     assert len(rows_) == 1
     ticket_activities.status_changed(
-        rows_, facts, TicketStatus.ASSIGNED, TicketStatus.ON_HOLD_CUSTOMER, base, by_technician=False
+        rows_,
+        facts,
+        TicketStatus.ASSIGNED,
+        TicketStatus.ON_HOLD_CUSTOMER,
+        base,
+        by_technician=False,
     )
     assert len(rows_) == 1 and rows_[0].is_open
