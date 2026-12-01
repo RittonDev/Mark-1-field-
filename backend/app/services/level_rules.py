@@ -780,9 +780,7 @@ def write(
     row.updated_at = at
     row.updated_by_id = actor.id
     db.add(
-        LevelRuleChange(
-            actor_id=actor.id, action=action, changes=changes, note=note, created_at=at
-        )
+        LevelRuleChange(actor_id=actor.id, action=action, changes=changes, note=note, created_at=at)
     )
 
 

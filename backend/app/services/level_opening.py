@@ -703,7 +703,9 @@ async def read(db: AsyncSession, viewer: User, *, can_edit: bool) -> LevelOpenin
     )
 
 
-async def registered(db: AsyncSession, doc: Mapping[str, Any], *, can_edit: bool) -> LevelOpeningOut:
+async def registered(
+    db: AsyncSession, doc: Mapping[str, Any], *, can_edit: bool
+) -> LevelOpeningOut:
     """O registro da ativação (elo ativo): as regras, os totais, a conciliação, o contexto, o corte
     e os técnicos gravados, com o nome, o e-mail e a situação do cadastro de agora; a preparação
     zerada. Aberturas posteriores e correções da abertura não entram (ficam na ficha)."""
@@ -805,7 +807,9 @@ async def frozen_records(db: AsyncSession) -> list[Record]:
             .join(Ticket, Ticket.id == R.ticket_id)
         )
     ).all()
-    reviews = {review.activity_id: review for review in await db.scalars(select(LevelOpeningReview))}
+    reviews = {
+        review.activity_id: review for review in await db.scalars(select(LevelOpeningReview))
+    }
     out: list[Record] = []
     for row in rows:
         record = Record(*row)

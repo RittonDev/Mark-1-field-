@@ -179,6 +179,14 @@ GUARDED: dict[tuple[str, str], tuple[tuple[str, ...], str] | tuple[tuple[str, ..
     ("GET", "/level-rules/history"): (("setup.settings",), V),
     ("PUT", "/level-rules"): (("setup.settings",), E, MANAGER),
     ("POST", "/level-rules/approve"): (("setup.settings",), E, MANAGER),
+    # Elo por pontos (Etapa 2): abertura pelo histórico. Lê quem tem Configurações e Técnicos
+    # (este no serviço); prepara com Configurações em Editar; revisa e ativa com Configurações em
+    # Editar e Técnicos (no serviço); só administrador ou supervisor.
+    ("GET", "/level-opening"): (("setup.settings",), V),
+    ("GET", "/level-opening/records"): (("setup.settings",), V),
+    ("POST", "/level-opening/prepare"): (("setup.settings",), E, MANAGER),
+    ("POST", "/level-opening/reviews"): (("setup.settings",), E, MANAGER),
+    ("POST", "/level-opening/activate"): (("setup.settings",), E, MANAGER),
     # Catálogos de Configurações › Técnicos (Ferramental, Áreas de atuação e Aptidões): incluir,
     # renomear, desativar e excluir só o que nunca foi usado.
     ("POST", "/technician-tools"): (("setup.settings",), E),

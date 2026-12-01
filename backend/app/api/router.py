@@ -15,6 +15,7 @@ from app.api.routes import (
     forms,
     home,
     invoices,
+    level_opening,
     level_rules,
     messages,
     my_profile,
@@ -79,6 +80,9 @@ for module in (
     # Configurações › Elo (elo por pontos): /level-rules, /level-rules/approve e
     # /level-rules/history.
     level_rules,
+    # Abertura do elo (elo por pontos): /level-opening, /level-opening/records,
+    # /level-opening/prepare, /level-opening/reviews e /level-opening/activate.
+    level_opening,
     quotes,
     projects,
     repairs,

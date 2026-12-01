@@ -20,8 +20,8 @@ LEVEL_HISTORY_MISMATCH: nada é lançado).
 0. a trava compartilhada das regras ("level-rules", até o fim da transação), antes de ler as regras:
    salvar, aprovar, revisar e ativar pegam a exclusiva, e nenhum lançamento usa faixa velha durante
    uma aprovação nem entra no meio da ativação;
-1. só técnico (422 LEVEL_NOT_TECHNICIAN), menos no estorno: o lançamento original existe, e o estorno
-   vale mesmo que a pessoa não tenha mais papel técnico;
+1. só técnico (422 LEVEL_NOT_TECHNICIAN), menos no estorno: o lançamento original existe, e o
+   estorno vale mesmo que a pessoa não tenha mais papel técnico;
 2. só as regras aprovadas valem (level_rules.effective): as faixas de pontos e o saldo mínimo e, na
    abertura, também a abertura por atendimentos e o bônus (422 LEVEL_RULES_PENDING);
 3. fora a abertura, o elo ativo (`activated_at`, gravado pela ativação em services/level_opening.py;
@@ -495,9 +495,9 @@ async def open_balances(
     [(técnico, atendimentos considerados)] com as regras que valem (`rules` = level_rules.effective)
     e o instante da ativação. Grava o mesmo que `open_balance` (seq 1, a abertura, geração 0,
     `opening:{id}`, pontos = início da faixa + bônus, saldo antes 0, sem categoria antes, a contagem
-    e o motivo, quem ativou), pelo INSERT do Core em blocos de `chunk` linhas. Sem trava por técnico:
-    quem chama conferiu o livro vazio sob a trava exclusiva das regras, e ninguém lança antes do
-    `activated_at`. Devolve quantas aberturas gravou."""
+    e o motivo, quem ativou), pelo INSERT do Core em blocos de `chunk` linhas. Sem trava por
+    técnico: quem chama conferiu o livro vazio sob a trava exclusiva das regras, e ninguém lança
+    antes do `activated_at`. Devolve quantas aberturas gravou."""
     rows: list[dict[str, Any]] = []
     for technician_id, count in openings:
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
