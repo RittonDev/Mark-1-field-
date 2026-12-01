@@ -128,6 +128,26 @@ async def _ticket(db: AsyncSession, world: World) -> Ticket:
     return ticket
 
 
+async def _activity(db: AsyncSession, ticket: Ticket, technician: User) -> TicketActivity:
+    """Uma atividade concluída da OS (a visita do lançamento de conclusão)."""
+    now = datetime.now(UTC)
+    activity = TicketActivity(
+        ticket_id=ticket.id,
+        seq=1,
+        source=ActivitySource.NATIVE,
+        technician_id=technician.id,
+        helper_ids=[],
+        arrived_at=now - timedelta(hours=2),
+        arrival_source=ArrivalSource.APP,
+        finished_at=now - timedelta(hours=1),
+        result=ActivityResult.COMPLETED,
+        opened_at=now - timedelta(hours=3),
+    )
+    db.add(activity)
+    await db.flush()
+    return activity
+
+
 def _coded(caught: pytest.ExceptionInfo[CodedError], code: str, status: int, text_: str) -> None:
     assert (caught.value.code, caught.value.status_code, str(caught.value)) == (code, status, text_)
 
@@ -443,7 +463,8 @@ async def test_reversal(engine: AsyncEngine, world: World) -> None:
         assert tech and sup
         ticket = await _ticket(db, world)
         await ledger.open_balance(db, tech, 73, None)
-        activity = uuid.uuid4()
+        # A atividade existe (Etapa 2: activity_id é FK para ticket_activities).
+        activity = (await _activity(db, ticket, tech)).id
         gain = await ledger.post(
             db,
             tech,
@@ -1193,20 +1214,7 @@ async def test_demo_wipe_truncates_the_ledger(engine: AsyncEngine, world: World)
         await _adjust(db, tech, sup, 5)
         ticket = await _ticket(db, world)
         now = datetime.now(UTC)
-        activity = TicketActivity(
-            ticket_id=ticket.id,
-            seq=1,
-            source=ActivitySource.NATIVE,
-            technician_id=tech.id,
-            helper_ids=[],
-            arrived_at=now - timedelta(hours=2),
-            arrival_source=ArrivalSource.APP,
-            finished_at=now - timedelta(hours=1),
-            result=ActivityResult.COMPLETED,
-            opened_at=now - timedelta(hours=3),
-        )
-        db.add(activity)
-        await db.flush()
+        activity = await _activity(db, ticket, tech)
         await ledger.post(
             db,
             tech,
