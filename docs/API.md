@@ -3518,7 +3518,7 @@ pendente foi inventado (os +10/+5/−10 da conversa não entram). Código: `serv
   `seq` (1, 2, 3... por técnico), `kind` (`LevelEntryKind`: `opening`, `completion`, `on_time`, `late`, `abandonment`,
   `rework_failure`, `adjustment`, `reversal`, `recategorization`; rótulos em `LEVEL_ENTRY_KIND_LABELS` =
   `LEVEL_ENTRY_KIND`), `points` (os aplicados, com sinal), `rule_points` (os da regra quando o aplicado foi outro: a
-  perda cortada pelo saldo mínimo, o estorno e o lançamento de novo; abaixo, em **Livro**),
+  perda cortada pelo saldo mínimo, o estorno e o lançamento de novo; abaixo, em **Histórico válido refeito**),
   `balance_before`/`balance_after`, `tier_before` (null só na abertura)/`tier_after`, `ticket_id` (tickets, RESTRICT,
   indexado), `activity_id` (a FK entra na Etapa 2), `opening_count` (só na abertura), `reason`,
   `occurrence` (até 160) com `generation` (0), `reverses_id` (o lançamento estornado; RESTRICT), `created_by_id` (users,
@@ -3869,6 +3869,7 @@ V = Visualizar, E = Editar; "a \| b" = basta uma das telas.
 | `base.technicians` | V: `GET /technicians`, `/technicians/favorites`, `/technicians/{id}`, `/technicians/{id}/changes`, `/technicians/{id}/level`, `/technicians/{id}/stats`, `/technicians/{id}/emails`, `/technicians/{id}/documents` (o anexo interno só com E), `/technicians/{id}/ratings`. E: `POST /technicians`, `PATCH /technicians/{id}`, `POST /technicians/{id}/reset-password`, `POST /technicians/{id}/operational-status`, `POST /technicians/{id}/email-verification`, `POST /technicians/{id}/password-reset-link`, `POST`/`DELETE /technicians/{id}/photo`, `POST /technicians/import`, `POST /technicians/regions/refresh`, `PUT`/`DELETE /technicians/favorites/{id}`, `POST /technicians/{id}/level/waivers`, `DELETE /technicians/{id}/level/waivers/{waiver_id}`, `POST /technicians/levels/refresh`, `POST /technicians/{id}/documents`, `POST /technicians/{id}/documents/{document_id}/replace`, `PATCH`/`DELETE /technicians/{id}/documents/{document_id}` |
 | `base.technicians` \| `base.onboarding` | V: `GET /technicians/regions` |
 | `base.technicians` \| `base.locations` | V: `GET /technicians/nearby` |
+| `base.level_confirm` | nenhuma ainda: as rotas de confirmar abandono e retorno entram nas Etapas 3 e 4 |
 | `base.onboarding` | V: `GET /onboarding/invites`, `/onboarding/applications`, `/applications/pending-count`, `/applications/{id}`. E: `POST`/`DELETE /onboarding/invites`, `POST .../approve`, `.../reject`, `.../reopen`, `.../email-verification`; `DELETE /onboarding/applications/{id}` (E e só admin e supervisor) |
 | `analysis.dashboard` | V: `GET /dashboard/summary` |
 | `analysis.dashboard` \| `analysis.reports` | V: `GET /reports/sla-violations`, `GET /reports/daily` |
@@ -3878,7 +3879,6 @@ V = Visualizar, E = Editar; "a \| b" = basta uma das telas.
 | `setup.service_types` | E: `POST /service-types`, `PATCH /service-types/{id}`, `POST /service-types/{id}/apply-observed` |
 | `setup.users` | V: `GET /access/profiles`. E: `POST /users`, `PATCH /users/{id}` (admin e supervisor), `POST`/`PATCH /teams` |
 | `setup.settings` | V: `GET /level-rules`, `/level-rules/history`. E: `PUT /settings/company`, `/settings/expenses`, `/settings/field`, `/ticket-tag-rules`, `POST`/`PATCH /categories`, `POST`/`PATCH /violation-reasons`, `POST /technician-tools`, `PATCH`/`DELETE /technician-tools/{id}`, `POST /technician-areas`, `PATCH`/`DELETE /technician-areas/{id}`, `POST /technician-skills`, `PATCH`/`DELETE /technician-skills/{id}`; `PUT /level-rules` e `POST /level-rules/approve` (E e só admin e supervisor) |
-| `base.level_confirm` | nenhuma ainda: as rotas de confirmar abandono e retorno entram nas Etapas 3 e 4 |
 
 Sem tela (toda a gestão): as leituras que a Nova OS, o editor, a OS, os filtros, a Minha fila e o Início usam
 (`/customers`, `/customers/{id}/locations`, `/locations`, `/locations/{id}`, `/intake/context`,
