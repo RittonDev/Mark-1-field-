@@ -19,14 +19,21 @@ Na abertura o comparável leva junto as faixas de pontos (faixa nova pede nova a
 abertura); em quem confirma, os ids dos perfis e das pessoas.
 
 Gravar (PUT) e aprovar sobem a versão (outra versão: 409 LEVEL_RULES_CHANGED) sob a trava
-"level-rules" e deixam uma linha em level_rule_changes com o texto das regras (`value_text`); sem a
-linha, gravam o seed antes. Nada mudou, nada é gravado. Quem confirma muda pelos perfis sem subir a
-versão: só é aprovado com os ids que a tela mostrou (diferentes: o mesmo 409). Só os valores
-aprovados valem (`effective`): o livro de pontos (services/level_ledger.py) lê só eles. O saldo
-mínimo trava com o elo ativo ou com pontos no livro (422 LEVEL_MIN_BALANCE_LOCKED): o livro refaz o
-histórico com o aprovado agora, e os saldos gravados seguiram o de antes. Nesta etapa ninguém grava
-`activated_at`: o elo de 12 meses continua valendo e o livro recusa tudo menos a abertura (que só a
-ativação da Etapa 2 chama).
+"level-rules" exclusiva e deixam uma linha em level_rule_changes com o texto das regras
+(`value_text`); sem a linha, gravam o seed antes. Nada mudou, nada é gravado. Quem confirma muda
+pelos perfis sem subir a versão: só é aprovado com os ids que a tela mostrou (diferentes: o mesmo
+409). Só os valores aprovados valem (`effective`): o livro de pontos (services/level_ledger.py) lê
+só eles, sempre sob a trava compartilhada (`lock_shared`), que espera salvar, aprovar, revisar e
+ativar. O saldo mínimo trava com o elo ativo ou com pontos no livro (422 LEVEL_MIN_BALANCE_LOCKED):
+o livro refaz o histórico com o aprovado agora, e os saldos gravados seguiram o de antes.
+
+`activated_at` e `activated_by` só a ativação grava (services/level_opening.py, com a linha
+"activate" no histórico); até lá o elo de 12 meses continua valendo e o livro recusa tudo menos a
+abertura. Com o elo ativo, aprovar as faixas de pontos sem o bônus de abertura (ou o bônus sem as
+faixas) é recusado (422 LEVEL_RULES_TOGETHER): o bônus nunca fica fora do que vale, e a abertura de
+quem chega depois sempre tem as três regras. Faixas de pontos aprovadas com o elo ativo
+recategorizam quem mudou de faixa (services/level_hooks.recategorize, com import dentro de
+`approve`: este módulo não importa o livro).
 
 Puras (a web repete em lib/levelRules.ts; os limites são lidos pela sonda da web, por isso os
 números sem "_"): tier_for_count, tier_for_balance, opening_balance, apply_floor, value_text,
@@ -82,6 +89,7 @@ ORIGINS = ("qa", "default", "central")
 RULES_CHANGED = "As regras do elo mudaram em outra tela. Recarregue"
 RULE_EMPTY = "Falta definir: {label}"
 MIN_BALANCE_LOCKED = "Depois da ativação do elo, o saldo mínimo não muda"
+RULES_TOGETHER = "Com o elo ativo, aprove junto: Faixas de pontos e Bônus de abertura"
 PAGE_ERROR = "Página do histórico inválida. Recarregue a tela"
 BEFORE_MAX = 100
 
@@ -604,6 +612,29 @@ def _stamp(at: Any, by: Any) -> dict[str, Any] | None:
     return {"at": at, "by": by if isinstance(by, Mapping) else None}
 
 
+def person_ref(value: Any) -> dict[str, Any] | None:
+    """{id, name} gravado no documento (quem ativou), ou None quando falta ou está estragado."""
+    if not isinstance(value, Mapping) or not value.get("id") or not value.get("name"):
+        return None
+    try:
+        return {"id": uuid.UUID(str(value["id"])), "name": str(value["name"])}
+    except ValueError:
+        return None
+
+
+def activated_at_of(doc: Mapping[str, Any]) -> datetime | None:
+    """O instante da ativação gravado no documento (ISO 8601), ou None."""
+    raw = doc.get("activated_at")
+    if isinstance(raw, datetime):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+    return None
+
+
 def out(doc: Mapping[str, Any], confirmers: Confirmers, *, can_edit: bool) -> LevelRulesOut:
     """GET /level-rules: valores, estado de cada regra, o que falta e quem confirma."""
     values = values_of(doc)
@@ -630,6 +661,7 @@ def out(doc: Mapping[str, Any], confirmers: Confirmers, *, can_edit: bool) -> Le
             "version": doc["version"],
             "active": is_active(doc),
             "activated_at": doc.get("activated_at"),
+            "activated_by": person_ref(doc.get("activated_by")),
             "values": values,
             "items": items,
             "missing": {
@@ -655,11 +687,22 @@ async def read(db: AsyncSession, *, can_edit: bool) -> LevelRulesOut:
 # ------------------------------------------------------------------ gravar e aprovar
 
 
-async def _lock(db: AsyncSession) -> None:
-    """Uma gravação das regras por vez, até o fim da transação (a versão e o seed são conferidos
-    lendo a linha depois da trava)."""
+async def lock(db: AsyncSession) -> None:
+    """A trava exclusiva das regras, até o fim da transação: salvar, aprovar (com a
+    recategorização), revisar e ativar a abertura. Uma gravação das regras por vez (a versão e o
+    seed são conferidos lendo a linha depois da trava), e espera os lançamentos em curso (que pegam
+    a compartilhada)."""
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": LOCK_KEY}
+    )
+
+
+async def lock_shared(db: AsyncSession) -> None:
+    """A trava compartilhada das regras, até o fim da transação: todo lançamento no livro e todo
+    efeito das atividades no elo, antes de ler as regras e se o elo está ativo (também com ele
+    inativo). Várias ao mesmo tempo; esperam a exclusiva (salvar, aprovar, revisar, ativar)."""
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))"), {"key": LOCK_KEY}
     )
 
 
@@ -667,9 +710,9 @@ def _person(user: User) -> dict[str, str]:
     return {"id": str(user.id), "name": user.name}
 
 
-async def _locked(db: AsyncSession) -> tuple[SystemSetting | None, dict[str, Any]]:
-    """Trava e lê a linha (None sem ela) e o documento, completo e numa cópia nova."""
-    await _lock(db)
+async def locked(db: AsyncSession) -> tuple[SystemSetting | None, dict[str, Any]]:
+    """Trava (exclusiva) e lê a linha (None sem ela) e o documento, completo e numa cópia nova."""
+    await lock(db)
     row = await _row(db)
     return row, normalize(row.value if row is not None else None)
 
@@ -718,7 +761,7 @@ def values_in(data: LevelRulesIn) -> dict[str, Any]:
     return values
 
 
-def _write(
+def write(
     db: AsyncSession,
     row: SystemSetting,
     doc: dict[str, Any],
@@ -726,12 +769,21 @@ def _write(
     at: datetime,
     action: str,
     changes: list[dict[str, Any]],
+    *,
+    note: str | None = None,
 ) -> None:
+    """Grava o documento (versão + 1, objeto novo) e a linha do histórico ("save", "approve" ou
+    "activate", esta com `changes` vazio e a nota). Quem chama dá flush logo depois, sem ler as
+    regras no meio (`load` relê a linha e descartaria a mudança)."""
     doc["version"] += 1
     row.value = doc  # objeto novo: o JSONB é regravado
     row.updated_at = at
     row.updated_by_id = actor.id
-    db.add(LevelRuleChange(actor_id=actor.id, action=action, changes=changes, created_at=at))
+    db.add(
+        LevelRuleChange(
+            actor_id=actor.id, action=action, changes=changes, note=note, created_at=at
+        )
+    )
 
 
 async def save(db: AsyncSession, data: LevelRulesIn, actor: User) -> LevelRulesOut:

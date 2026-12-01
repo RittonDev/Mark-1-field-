@@ -456,11 +456,13 @@ async def open_balance(
     """A abertura pelo histórico: a categoria pela quantidade de atendimentos concluídos (faixas
     de abertura aprovadas) e o saldo = início da faixa de pontos + bônus. Uma por técnico
     (`opening:{id}`; repetida, 409 LEVEL_DUPLICATE; estornada, a de novo entra no lugar dela no
-    histórico válido refeito). Não pede o elo ativo: a ativação abre os saldos antes de gravar
-    `activated_at`."""
+    histórico válido refeito). Não pede o elo ativo. Quem usa: a abertura de quem chega depois da
+    ativação (services/level_hooks.ensure_opening) e a correção da abertura (Etapa 5); a ativação
+    abre todos em lote (`open_balances`). As regras são lidas depois da trava compartilhada."""
     _require_technician(technician)
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
         raise ValueError(f"Contagem de abertura inválida: {count!r}")
+    await level_rules.lock_shared(db)
     rules = await _rules(db, K.OPENING)
     effective = rules[1]
     tier = level_rules.tier_for_count(effective["count_bands"], count)
@@ -478,6 +480,57 @@ async def open_balance(
         opening_count=count,
         rules=rules,
     )
+
+
+async def open_balances(
+    db: AsyncSession,
+    openings: Sequence[tuple[uuid.UUID, int]],
+    *,
+    rules: Mapping[str, Any],
+    actor: User,
+    at: datetime,
+    chunk: int = BULK_CHUNK,
+) -> int:
+    """A abertura de todos os técnicos de uma vez, só na ativação (services/level_opening.py):
+    [(técnico, atendimentos considerados)] com as regras que valem (`rules` = level_rules.effective)
+    e o instante da ativação. Grava o mesmo que `open_balance` (seq 1, a abertura, geração 0,
+    `opening:{id}`, pontos = início da faixa + bônus, saldo antes 0, sem categoria antes, a contagem
+    e o motivo, quem ativou), pelo INSERT do Core em blocos de `chunk` linhas. Sem trava por técnico:
+    quem chama conferiu o livro vazio sob a trava exclusiva das regras, e ninguém lança antes do
+    `activated_at`. Devolve quantas aberturas gravou."""
+    rows: list[dict[str, Any]] = []
+    for technician_id, count in openings:
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(f"Contagem de abertura inválida: {count!r}")
+        tier = level_rules.tier_for_count(rules["count_bands"], count)
+        points = level_rules.opening_balance(rules["points_bands"], rules["opening_bonus"], tier)
+        rows.append(
+            {
+                "id": uuid.uuid4(),
+                "technician_id": technician_id,
+                "seq": 1,
+                "kind": K.OPENING,
+                "points": points,
+                "rule_points": None,
+                "balance_before": 0,
+                "balance_after": points,
+                "tier_before": None,
+                "tier_after": level_rules.tier_for_balance(rules["points_bands"], points),
+                "ticket_id": None,
+                "activity_id": None,
+                "opening_count": count,
+                "reason": opening_reason(count),
+                "occurrence": f"opening:{technician_id}",
+                "generation": 0,
+                "reverses_id": None,
+                "created_by_id": actor.id,
+                "created_at": at,
+            }
+        )
+    table = TechnicianLevelEntry.__table__
+    for start in range(0, len(rows), max(chunk, 1)):
+        await db.execute(insert(table), rows[start : start + max(chunk, 1)])
+    return len(rows)
 
 
 async def adjust(
@@ -527,11 +580,12 @@ async def reverse(
     e com ele (com o saldo mínimo sobre o saldo atual; podem dar 0, e o estorno fica registrado),
     com `rule_points` = os aplicados do original ao contrário quando o estorno aplicou outro; a
     mesma OS e atividade, `reverses_id` e a ocorrência `reversal:{id}`; motivo de 10 a 500
-    caracteres e autor. O original fica como está. 404 "Lançamento não encontrado"; estorno e
-    recategorização: 422 LEVEL_NOT_REVERSIBLE; já estornado: 409 LEVEL_ALREADY_REVERSED; saldo fora
-    do histórico refeito: 409 LEVEL_HISTORY_MISMATCH. Correção
-    = o estorno + o lançamento de novo (na geração seguinte), que entra no lugar da ocorrência; o
-    saldo é o do histórico válido refeito."""
+    caracteres e autor. O original fica como está. O estorno não confere o papel: vale mesmo que a
+    pessoa não seja mais técnica (o lançamento original existe). 404 "Lançamento não encontrado";
+    estorno e recategorização: 422 LEVEL_NOT_REVERSIBLE; já estornado: 409 LEVEL_ALREADY_REVERSED;
+    saldo fora do histórico refeito: 409 LEVEL_HISTORY_MISMATCH. Correção = o estorno + o
+    lançamento de novo (na geração seguinte), que entra no lugar da ocorrência; o saldo é o do
+    histórico válido refeito."""
     entry = await db.get(TechnicianLevelEntry, entry_id)
     if entry is None:
         raise NotFound(ENTRY_NOT_FOUND)
