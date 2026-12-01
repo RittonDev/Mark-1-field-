@@ -1158,6 +1158,118 @@ async def test_failed_build_does_not_block_the_operation(
         assert await ticket_activities_history.counts(db) == (1, 0, 1)
 
 
+@requires_db
+async def test_every_write_path_builds_before_touching_the_os(
+    client: AsyncClient, world: World, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Todo caminho que grava na OS monta pelo histórico como 1º passo (dublê que anota): na hora da
+    montagem, a OS ainda não foi mexida na sessão e não há evento novo dela; a marca some. (O
+    resultado igual ao do lote seguido da operação é dos testes da montagem de verdade.)"""
+    an, th, sup = world.analyst.headers, world.tech.headers, world.supervisor.headers
+    alfa = world.tech.user.id
+    built: list[tuple[uuid.UUID, bool, int]] = []
+
+    async def build(db: AsyncSession, ticket: Ticket, now: datetime) -> None:
+        pending = [o for o in db.new if getattr(o, "ticket_id", None) == ticket.id]
+        built.append((ticket.id, db.is_modified(ticket), len(pending)))
+
+    monkeypatch.setattr(ticket_activities_history, "build_activities", build)
+    why = await reason(client, world)
+
+    async def check(ticket: dict, path: str) -> None:
+        assert built and built[-1] == (uuid.UUID(ticket["id"]), False, 0), path
+        assert await _mark_row(engine, ticket["id"]) is None, path
+        built.clear()
+
+    t = await create(client, world, assignee_id=str(alfa))
+    await _mark(engine, t["id"])
+    t = await patch(client, an, t, title="Impressora atolando de novo")
+    await check(t, "PATCH")
+
+    await _mark(engine, t["id"])
+    t = await assign(client, an, t, world.tech_other.user.id)
+    await check(t, "assign")
+
+    await _mark(engine, t["id"])
+    t = await assign(client, an, t, alfa)
+    await check(t, "assign de volta")
+
+    await _mark(engine, t["id"])
+    t = await transition(client, th, t, "en_route")
+    await check(t, "transition")
+
+    await _mark(engine, t["id"])
+    res = await push(client, th, op(t["id"], "transition", {"to_status": "en_route"}))
+    assert res["results"][0]["status"] == "applied", res
+    await check(t, "sync já aplicada")
+
+    await _mark(engine, t["id"])
+    res = await push(client, th, op(t["id"], "transition", {"to_status": "in_progress"}))
+    assert res["results"][0]["status"] == "applied", res
+    await check(t, "sync")
+    t = await get(client, world, t)
+
+    await _mark(engine, t["id"])
+    t = await unproductive(client, th, t, why["id"])
+    await check(t, "improdutiva")
+
+    await _mark(engine, t["id"])
+    r = await client.post(
+        f"{API}/tickets/{t['id']}/comments", json={"body": "Cliente avisado"}, headers=an
+    )
+    assert r.status_code == 201, r.text
+    await check(t, "acompanhamento")
+
+    t = await get(client, world, t)
+    t = await transition(client, th, t, "in_progress")
+    t = await transition(client, th, t, "resolved", resolution_notes="Feito")
+    assert built == []  # sem marca, nada a montar
+    await _mark(engine, t["id"])
+    t = await put_times(client, world, t, resolved_at=t["resolved_at"])
+    await check(t, "corrigir horários")
+
+    await _mark(engine, t["id"])
+    r = await client.get(f"{API}/tickets/{t['id']}/activities", headers=an)
+    assert r.status_code == 200, r.text
+    await check(t, "GET das atividades")
+
+    await _mark(engine, t["id"])
+    async with _maker(engine)() as db:
+        later = datetime.now(UTC) + timedelta(days=settings.AUTO_CLOSE_RESOLVED_DAYS + 1)
+        assert await tickets_svc.auto_close_resolved(db, later) == 1
+        await db.commit()
+    await check(t, "fechamento automático")
+
+    taken = await create(client, world, title="Assumida")
+    await _mark(engine, taken["id"])
+    r = await client.post(f"{API}/tickets/{taken['id']}/take", headers=an)
+    assert r.status_code == 200, r.text
+    await check(taken, "take")
+
+    offered = await create(client, world, title="Ofertada")
+    [offer] = await send(client, sup, offered["id"], [world.tech])
+    await open_offer(client, world.tech, offer["id"])
+    await _mark(engine, offered["id"])
+    r = await client.post(f"{API}/me/offers/{offer['id']}/accept", headers=th)
+    assert r.status_code == 200, r.text
+    await check(offered, "aceite da oferta")
+
+    req = world.requester.headers
+    r = await client.post(
+        f"{API}/portal/requests",
+        json={"location_id": world.location_id, "title": "Pedido do portal"},
+        headers=req,
+    )
+    assert r.status_code == 201, r.text
+    request = r.json()
+    await _mark(engine, request["id"])
+    r = await client.post(
+        f"{API}/portal/requests/{request['id']}/cancel", json={"reason": "Resolvido"}, headers=req
+    )
+    assert r.status_code == 200, r.text
+    await check(request, "cancelamento pelo portal")
+
+
 # ------------------------------------------------------------------ outros
 
 
