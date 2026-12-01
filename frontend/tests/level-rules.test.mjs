@@ -1,8 +1,9 @@
-// Elo por pontos, Etapa 1 (Configurações › Elo): os rótulos e a ordem das regras em lib/constants.ts (a mesma cópia do
-// app, sem números), a categoria pela quantidade e pelo saldo e a abertura (a tabela do pytest), as mensagens da tela, o
-// formulário, o pedido de aprovação e a linha de apoio (lib/levelRules.ts) e a permissão "Elo: confirmar ocorrências"
-// (lib/permissions.ts). Com a pasta backend ao lado, os limites, os rótulos e a permissão iguais aos do servidor; sem ela
-// (contêiner só da web), essas pulam.
+// Elo por pontos, Etapas 1 e 2 (Configurações › Elo): os rótulos e a ordem das regras em lib/constants.ts (a mesma cópia
+// do app, sem números), a categoria pela quantidade e pelo saldo e a abertura (a tabela do pytest), as mensagens da tela,
+// o formulário, o pedido de aprovação (com o elo ativo, faixas de pontos e bônus juntos) e a linha de apoio
+// (lib/levelRules.ts), o layout da aba Elo da ficha e a permissão "Elo: confirmar ocorrências" (lib/permissions.ts). Com a
+// pasta backend ao lado, os limites, os rótulos e a permissão iguais aos do servidor; sem ela (contêiner só da web), essas
+// pulam.
 // Dados fictícios. Sem dependência nova: node:test com o type stripping do Node 22.
 // Na pasta frontend: node --experimental-strip-types --test "tests/*.test.mjs"
 import assert from "node:assert/strict";
@@ -11,6 +12,7 @@ import { describe, it } from "node:test";
 import * as C from "../src/lib/constants.ts";
 import {
   approveBody,
+  approveKeys,
   countBandRows,
   draftOf,
   formatPoints,
@@ -21,6 +23,7 @@ import {
   LEVEL_TIER_NAME,
   LEVEL_TIER_OF,
   levelRuleProblems,
+  levelSectionLayout,
   openingBalance,
   openingLine,
   originText,
@@ -460,6 +463,23 @@ describe("aprovar e a linha de apoio", () => {
     });
   });
 
+  it("approveBody com o elo ativo e as Faixas de pontos a validar: faixas e bônus vão juntos (Etapa 2)", () => {
+    const items = (points, bonus) => Object.fromEntries(C.LEVEL_RULE_ORDER.map((k) => [k, { state: k === "points_bands" ? points : k === "opening_bonus" ? bonus : "to_validate" }]));
+    const active = { ...shown, active: true, items: items("to_validate", "to_validate") };
+    const together = { version: 7, keys: ["points_bands", "opening_bonus"] };
+    assert.deepEqual(approveBody(active, "points_bands"), together);
+    assert.deepEqual(approveBody(active, "opening_bonus"), together);
+    assert.deepEqual(approveKeys(active, "opening_bonus"), ["points_bands", "opening_bonus"]);
+    // As outras regras continuam sozinhas (Quem confirma com os ids que a tela mostrou).
+    assert.deepEqual(approveBody(active, "completion_gain"), { version: 7, keys: ["completion_gain"] });
+    assert.deepEqual(approveBody(active, "confirmers").keys, ["confirmers"]);
+    // Só o bônus mudado, com as faixas já aprovadas: sozinho.
+    assert.deepEqual(approveBody({ ...active, items: items("approved", "to_validate") }, "opening_bonus"), { version: 7, keys: ["opening_bonus"] });
+    // Com o elo inativo, cada regra sozinha, como na Etapa 1.
+    assert.deepEqual(approveBody({ ...active, active: false }, "points_bands"), { version: 7, keys: ["points_bands"] });
+    assert.deepEqual(approveBody({ ...active, active: false }, "opening_bonus"), { version: 7, keys: ["opening_bonus"] });
+  });
+
   it("originText: a abertura por atendimentos é regra do QA; os outros valores do QA são sugestões", () => {
     assert.equal(originText("count_bands", "qa"), "Regra do QA");
     for (const key of C.LEVEL_RULE_ORDER.filter((k) => k !== "count_bands")) {
@@ -468,6 +488,28 @@ describe("aprovar e a linha de apoio", () => {
     assert.equal(originText("app_reasons", "default"), "Padrão do sistema");
     assert.equal(originText("count_bands", "central"), null);
     assert.equal(originText("min_balance", null), null);
+  });
+});
+
+describe("aba Elo da ficha: o layout (Etapa 2)", () => {
+  const points = Object.freeze({
+    balance: 1001,
+    tier: "silver",
+    since: "2026-12-01T12:00:00Z",
+    opening_count: 73,
+    opened_at: "2026-12-01T12:00:00Z",
+  });
+
+  it("antes da ativação (sem `archived`, a API antiga também), o elo de 12 meses", () => {
+    assert.equal(levelSectionLayout({}), "twelve_months");
+    assert.equal(levelSectionLayout({ archived: false }), "twelve_months");
+    assert.equal(levelSectionLayout({ archived: false, points }), "twelve_months");
+  });
+
+  it("arquivado: sempre o layout novo, com o saldo ou, sem abertura ainda, o Bronze", () => {
+    assert.equal(levelSectionLayout({ archived: true, points }), "points");
+    assert.equal(levelSectionLayout({ archived: true, points: null }), "no_opening");
+    assert.equal(levelSectionLayout({ archived: true }), "no_opening");
   });
 });
 
