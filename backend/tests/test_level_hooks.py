@@ -249,7 +249,9 @@ async def test_gain_needs_the_rule_an_arrival_and_a_technician(
 
 
 @requires_db
-async def test_completion_gains_once(client: AsyncClient, world: World, engine: AsyncEngine) -> None:
+async def test_completion_gains_once(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
     """Elo ativo: concluir lança o ganho aprovado para o técnico da atividade, com a ocorrência
     "completion:{atividade}:{técnico}", o motivo, o Sistema como autor, a OS e a atividade. O mesmo
     efeito de novo não duplica. Técnico sem abertura (cadastrado depois) abre Bronze e ganha."""
@@ -476,8 +478,8 @@ async def test_recategorization_on_approval(
     await _approve(client, sup, rules, *level_rules.RULE_KEYS)
     await sql(
         engine,
-        "UPDATE system_settings SET value = value || jsonb_build_object('activated_at', :at)"
-        " WHERE key = 'level.rules'",
+        "UPDATE system_settings SET value = value"
+        " || jsonb_build_object('activated_at', CAST(:at AS text)) WHERE key = 'level.rules'",
         at="2026-11-30T12:00:00+00:00",
     )
     await opened(engine, (alfa.user.id, 73), (beta.user.id, 0), (former.user.id, 73))
@@ -486,7 +488,7 @@ async def test_recategorization_on_approval(
     bands = {"bronze": 150, "silver": 1100, "gold": 1401, "diamond": 1850}
     saved = await _put(client, sup, await _get(client, sup), points_bands=bands)
     for keys in (["points_bands"], ["opening_bonus"]):
-        body = {"version": saved["version"], "keys": keys, "confirmers": {"profiles": [], "people": []}}
+        body = {"version": saved["version"], "keys": keys}
         r = await client.post(f"{API}/level-rules/approve", json=body, headers=sup)
         assert (r.status_code, r.json()) == (422, TOGETHER), keys
     assert (await _get(client, sup))["version"] == saved["version"]
@@ -601,7 +603,8 @@ async def test_my_level_and_detail_when_archived(
     r = await client.get(f"{API}/technicians/{alfa.user.id}/level", headers=sup)
     assert r.status_code == 200, r.text
     detail = r.json()
-    assert (detail["archived"], detail["tier"], detail["computed_tier"]) == (True, "silver", "silver")
+    assert detail["archived"] is True
+    assert (detail["tier"], detail["computed_tier"]) == ("silver", "silver")
     assert (detail["waived"], detail["technician_reasons"]) == (0, 0)
     assert (detail["occurrences"], detail["criteria"]) == ([], [])
     points = detail["points"]
