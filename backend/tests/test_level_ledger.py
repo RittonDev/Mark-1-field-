@@ -3,7 +3,9 @@
 Sem rota nesta etapa: os testes chamam o serviço numa sessão do banco de teste (que nasce dos
 modelos, com o gatilho de imutabilidade). `_activate` grava as regras com tudo aprovado (os valores
 que o QA deixou pendentes são só dos testes: a operação é quem decide) e o `activated_at` que a
-ativação da Etapa 2 vai gravar. Dados fictícios.
+ativação da Etapa 2 vai gravar. A correção (estorno e lançamento de novo) segue o histórico válido
+refeito (§14.2): os casos A a E e as sequências sorteadas conferem com um modelo de referência em
+Python puro, nos dois saldos mínimos. Dados fictícios.
 """
 
 import asyncio
@@ -530,7 +532,8 @@ async def test_same_occurrence_once_per_generation(engine: AsyncEngine, world: W
 # (pontos aplicados, rule_points, saldo depois, categoria depois)
 Expected = tuple[int, int | None, int, LevelTier]
 # Os casos da §14.2: cada passo é ((operação, argumento), esperado em zero, esperado em negativo;
-# None = o mesmo de zero). "reverse" e "again" apontam o passo (índice) estornado ou lançado de novo.
+# None = o mesmo de zero). "reverse" e "again" apontam o passo (índice) estornado ou lançado de
+# novo; "open" depois do 1º passo é a abertura de novo (geração 1).
 CORRECTIONS: dict[str, list[tuple[tuple[str, int], Expected, Expected | None]]] = {
     "A": [
         (("open", 73), (1001, None, 1001, T.SILVER), None),
@@ -992,8 +995,9 @@ async def test_entries_never_change(engine: AsyncEngine, world: World) -> None:
         ({"reason": "   "}, "reason"),
         ({"opening_count": 3}, "opening_count"),
         ({"rule_points": 10}, "rule_points"),
-        ({"rule_points": 20}, "rule_points"),
         ({"kind": "completion", "points": -10, "balance_after": 996}, "sign"),
+        ({"kind": "completion", "points": 0, "balance_after": 1006}, "sign"),
+        ({"kind": "on_time", "points": 0, "rule_points": -3, "balance_after": 1006}, "sign"),
         ({"kind": "abandonment"}, "sign"),
         ({"kind": "recategorization"}, "sign"),
         ({"points": 0, "balance_after": 1006}, "sign"),
@@ -1004,6 +1008,17 @@ async def test_entries_never_change(engine: AsyncEngine, world: World) -> None:
         error = await _refused_insert(engine, **values)
         assert constraint_name(error) == f"ck_technician_level_entries_{check}", changes
         assert db_sqlstate(error) == "23514", changes
+    # O estorno e o lançamento de novo aplicam outro valor que o da regra, para mais ou para menos,
+    # e a conclusão de novo pode aplicar 0 (§14.2): o banco aceita (numa transação desfeita).
+    for changes in (
+        {"rule_points": 20},
+        {"rule_points": -5},
+        {"kind": "completion", "points": 0, "rule_points": 10, "balance_after": 1006},
+    ):
+        values = {**base, "id": uuid.uuid4(), "occurrence": _occurrence("sql"), **changes}
+        async with engine.connect() as conn:
+            await _insert(conn, **values)
+            await conn.rollback()
 
     for changes, name, message in (
         ({"seq": 2}, "seq", "Outro lançamento deste técnico entrou agora. Tente de novo"),
@@ -1051,6 +1066,27 @@ async def _technician_on(engine: AsyncEngine, name: str) -> uuid.UUID:
         user = await _technician(db, name)
         await db.commit()
         return user.id
+
+
+@requires_db
+async def test_demo_wipe_truncates_the_ledger(engine: AsyncEngine, world: World) -> None:
+    """(14.5) A limpeza da demonstração (importador do Field Control) tira o livro por TRUNCATE (o
+    gatilho de linha não dispara) e conta 0 nele: o asyncpg dá −1 no TRUNCATE, e nenhuma contagem
+    sai negativa."""
+    async with _maker(engine)() as db:
+        await _activate(db)
+        tech = await db.get(User, world.tech.user.id)
+        sup = await db.get(User, world.supervisor.user.id)
+        assert tech and sup
+        await ledger.open_balance(db, tech, 73, None)
+        await _adjust(db, tech, sup, 5)
+        await db.commit()
+
+        wiped = await wipe_demo(db)
+        assert wiped["technician_level_entries"] == 0
+        assert min(wiped.values()) >= 0 and wiped["users"] == 5
+        assert await db.scalar(select(func.count()).select_from(E)) == 0
+        await db.rollback()
 
 
 # ------------------------------------------------------------------ concorrência

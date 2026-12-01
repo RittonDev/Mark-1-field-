@@ -4,8 +4,9 @@
   ocorrência, com o técnico e a ordem dele (uq_technician_level_entries_seq), a chave da ocorrência
   com a geração (uq_technician_level_entries_occurrence), o estorno (reverses_id, único: um estorno
   por lançamento), os checks ck_technician_level_entries_* (saldo, contadores, 1º lançamento,
-  categoria anterior, estorno, autor, motivo, contagem da abertura, pontos da regra e o sinal de cada
-  tipo), o índice da OS e as FKs RESTRICT (o lançamento não deixa apagar técnico, autor nem OS).
+  categoria anterior, estorno, autor, motivo, contagem da abertura, pontos da regra e o sinal de
+  cada tipo), o índice da OS e as FKs RESTRICT (o lançamento não deixa apagar técnico, autor nem
+  OS).
 - O gatilho technician_level_entries_immutable (BEFORE UPDATE OR DELETE FOR EACH ROW): recusa com
   o erro 23001 (restrict_violation) e o nome dele, para a API responder com a frase (409).
 - level_rule_changes: o histórico de Configurações › Elo (seed, save, approve; actor null =
