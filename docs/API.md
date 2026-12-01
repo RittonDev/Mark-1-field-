@@ -3873,18 +3873,19 @@ publicadas).
 1. **Backup antes**: o `pg_dump -Fc` do banco direto para o host, conferido com `pg_restore -l`, como no
    [Cadastro V2](#cadastro-v2-2026-11-25) (**Publicação**, item 1).
 2. **A API primeiro, com a antiga parada antes da migração.** O deploy deste ambiente é o `docker cp` de `backend/app` e
-   `backend/alembic` para o contêiner da API e o `docker restart` dele (o comando do contêiner roda `alembic upgrade
-   head` ao subir), ou o `docker compose up -d --build`. Nunca o `docker compose up -d` sem `--build` depois de um
-   `docker cp`: ele recria o contêiner pela imagem e joga fora o código copiado (a linha nova `LEVEL_ACTIVATION_ENABLED`
-   do `docker-compose.yml` força essa recriação). A migração marca todas as OS; o job monta o histórico a partir de 10
-   min depois da subida, e a 1ª escrita ou leitura das atividades de uma OS marcada monta antes. Depois, a web (a aba
-   Atividades chama a rota nova em toda OS); o app não sai (as cópias de `lib/` vão no próximo build). A chave
-   `LEVEL_ACTIVATION_ENABLED` fica desligada.
+   `backend/alembic` para o contêiner da API e o `docker restart` dele (o comando do contêiner roda
+   `alembic upgrade head` ao subir), ou o `docker compose up -d --build`. Nunca o `docker compose up -d` sem `--build`
+   depois de um `docker cp`: ele recria o contêiner pela imagem e joga fora o código copiado (a linha nova
+   `LEVEL_ACTIVATION_ENABLED` do `docker-compose.yml` força essa recriação). A migração marca todas as OS; o job monta o
+   histórico a partir de 10 min depois da subida, e a 1ª escrita ou leitura das atividades de uma OS marcada monta
+   antes. Depois, a web (a aba Atividades chama a rota nova em toda OS); o app não sai (as cópias de `lib/` vão no
+   próximo build). A chave `LEVEL_ACTIVATION_ENABLED` fica desligada.
 3. **Conferir só lendo**: a aba Atividades numa OS do Field Control e numa nativa; a página "Abertura do elo" em
    "Preparando…" e depois com os números; Configurações › Elo "Ainda não ativo"; o app do técnico igual; se há "Corrigir
    horários" em OS do Field Control (só para saber: a montagem desfaz, acima em **Histórico**). E, logo depois de
    **toda** subida da API nova, nenhuma OS sem marca, sem atividade e com `assigned` para uma pessoa (no `psql` do
-   banco):
+   banco, o 1º comando). Se houver (OS gravada por uma API sem os ganchos, como o código antigo rodando com a migração
+   aplicada), o 2º marca essas OS para a montagem pelo histórico:
 
    ```sql
    SELECT t.id FROM tickets t
@@ -3892,12 +3893,18 @@ publicadas).
      AND NOT EXISTS (SELECT 1 FROM ticket_activities a WHERE a.ticket_id = t.id)
      AND EXISTS (SELECT 1 FROM ticket_events e WHERE e.ticket_id = t.id
                  AND e.event_type = 'assigned' AND e.to_value IS NOT NULL);
+
+   INSERT INTO ticket_activity_backfill (ticket_id, created_at)
+   SELECT t.id, now() FROM tickets t
+   WHERE NOT EXISTS (SELECT 1 FROM ticket_activity_backfill b WHERE b.ticket_id = t.id)
+     AND NOT EXISTS (SELECT 1 FROM ticket_activities a WHERE a.ticket_id = t.id)
+     AND EXISTS (SELECT 1 FROM ticket_events e WHERE e.ticket_id = t.id
+                 AND e.event_type = 'assigned' AND e.to_value IS NOT NULL)
+   ON CONFLICT DO NOTHING;
    ```
 
-   Se houver (OS gravada por uma API sem os ganchos, como o código antigo rodando com a migração aplicada), marque essas
-   OS para a montagem pelo histórico: `INSERT INTO ticket_activity_backfill (ticket_id, created_at) SELECT t.id, now()
-   FROM tickets t WHERE` (as mesmas três condições) `ON CONFLICT DO NOTHING`. A que continua na lista depois de montada
-   não tem atividade mesmo (por exemplo, o técnico entrou com a OS já cancelada).
+   A que continua na lista depois de montada não tem atividade mesmo (por exemplo, o técnico entrou com a OS já
+   cancelada).
 4. **Para voltar, só antes da ativação do elo** (a API nova não sobe ou dá um erro grave):
    1. com o código **novo** ainda no contêiner da API (nele mesmo, com `docker exec`; um contêiner novo da imagem pode
       ter o código antigo), `alembic downgrade d9e1f3a5b7c2`. Perde as atividades gravadas pelos ganchos (a nova subida
