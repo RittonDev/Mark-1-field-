@@ -5,7 +5,8 @@ modelos, com o gatilho de imutabilidade). `_activate` grava as regras com tudo a
 que o QA deixou pendentes são só dos testes: a operação é quem decide) e o `activated_at` que a
 ativação da Etapa 2 vai gravar. A correção (estorno e lançamento de novo) segue o histórico válido
 refeito (§14.2): os casos A a E e as sequências sorteadas conferem com um modelo de referência em
-Python puro, nos dois saldos mínimos. Dados fictícios.
+Python puro, nos dois saldos mínimos; trocado o saldo mínimo com pontos no livro, a correção é
+recusada (§14.7). Dados fictícios.
 """
 
 import asyncio
