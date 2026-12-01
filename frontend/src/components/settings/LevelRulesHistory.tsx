@@ -10,7 +10,7 @@ import { formatDate, formatTime } from "@/lib/format";
 import type { LevelRuleChange, LevelRuleChangeItem, UUID } from "@/lib/types";
 
 // "Histórico das regras" de Configurações › Elo: cada mudança das regras do elo, da mais nova para a mais antiga, com
-// quando, quem (ou Sistema) e o quê. Salvar e aprovar (LevelRulesCard) mandam buscar de novo.
+// quando, quem (ou Sistema) e o quê. Salvar e aprovar (LevelRulesCard) e ativar (Abertura do elo) mandam buscar de novo.
 
 export const LEVEL_RULES_HISTORY_KEY = ["level-rules", "history"] as const;
 
@@ -21,6 +21,8 @@ const ACTION: Record<LevelRuleChange["action"], string> = {
   seed: "Sugestões preenchidas",
   save: "Alterou",
   approve: "Aprovou",
+  // A ativação do elo por pontos (Abertura do elo): sem regras na linha; a nota diz quantos técnicos em cada categoria.
+  activate: "Ativou",
 };
 
 /** As páginas numa lista só, sem repetir linha (uma linha nova no topo empurra a última para a página seguinte). */

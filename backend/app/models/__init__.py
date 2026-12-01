@@ -19,6 +19,7 @@ from app.models.expense import SystemSetting, TicketExpense
 from app.models.forms import FormTemplate, TicketForm
 from app.models.invoice import TechnicianInvoice
 from app.models.legacy import LegacyRef
+from app.models.level_opening import LevelOpening, LevelOpeningRecord, LevelOpeningReview
 from app.models.level_points import LevelRuleChange, TechnicianLevelEntry
 from app.models.offer import TicketOffer
 from app.models.onboarding import OnboardingInvite, TechnicianApplication
@@ -40,6 +41,7 @@ from app.models.ticket import (
     TicketEvent,
     TicketWorklog,
 )
+from app.models.ticket_activity import TicketActivity, TicketActivityBackfill
 from app.models.tracking import LocationPing, TechnicianShift
 from app.models.user import Team, User
 from app.models.user_change import UserChange
@@ -54,6 +56,9 @@ __all__ = [
     "EmailOutbox",
     "FormTemplate",
     "LegacyRef",
+    "LevelOpening",
+    "LevelOpeningRecord",
+    "LevelOpeningReview",
     "LevelRuleChange",
     "Location",
     "OnboardingInvite",
@@ -71,6 +76,8 @@ __all__ = [
     "SystemSetting",
     "Team",
     "Ticket",
+    "TicketActivity",
+    "TicketActivityBackfill",
     "TicketAttachment",
     "TicketComment",
     "TicketEvent",

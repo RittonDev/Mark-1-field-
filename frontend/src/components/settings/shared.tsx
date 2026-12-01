@@ -40,6 +40,8 @@ function guardLinks(e: MouseEvent) {
   if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   const anchor = e.target instanceof Element ? e.target.closest("a[href]") : null;
   if (!(anchor instanceof HTMLAnchorElement) || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+  // O link da OS que abre no painel lateral (TicketLink) não sai da tela: nada se perde.
+  if (anchor.hasAttribute("data-ticket-link")) return;
   const url = new URL(anchor.href, window.location.href);
   const here = window.location;
   // Outro site é navegação de verdade (o navegador já pergunta); âncora da própria tela não sai dela.
@@ -69,7 +71,8 @@ function guardLinks(e: MouseEvent) {
 /**
  * Enquanto houver alteração não salva: o navegador pergunta antes de recarregar ou fechar a aba, o
  * Sair da central pergunta antes de encerrar a sessão e um link interno (menu, atalho, outra tela)
- * pede confirmação antes de sair. O Voltar do navegador não dá para segurar (não pode ser cancelado).
+ * pede confirmação antes de sair. O link de uma OS que abre no painel lateral passa direto (a tela
+ * fica por baixo). O Voltar do navegador não dá para segurar (não pode ser cancelado).
  */
 export function useLeaveGuard(dirty: boolean, description: string) {
   const confirm = useConfirm();

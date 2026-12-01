@@ -1,7 +1,8 @@
-// Configurações › Elo (elo por pontos, Etapa 1): o formulário como texto, as validações da tela (as mesmas mensagens do
-// servidor, com ponto), as linhas De | Até das categorias, a abertura (início + bônus) e a categoria pela quantidade e
-// pelo saldo. Puro e só com `import type` (a sonda tests/level-rules.test.mjs roda direto no Node): os limites são a
-// cópia dos de backend/app/services/level_rules.py, que a sonda confere. Só a central vê pontos: nada daqui vai para o app.
+// Configurações › Elo (elo por pontos, Etapas 1 e 2): o formulário como texto, as validações da tela (as mesmas mensagens
+// do servidor, com ponto), as linhas De | Até das categorias, a abertura (início + bônus), a categoria pela quantidade e
+// pelo saldo, o que o Aprovar leva (com o elo ativo, faixas de pontos e bônus juntos) e o layout da aba Elo da ficha.
+// Puro e só com `import type` (a sonda tests/level-rules.test.mjs roda direto no Node): os limites são a cópia dos de
+// backend/app/services/level_rules.py, que a sonda confere. Só a central vê pontos: nada daqui vai para o app.
 
 import type {
   LevelArrivalTime,
@@ -15,6 +16,7 @@ import type {
   LevelRulesApprove,
   LevelRuleValues,
   LevelTier,
+  TechnicianLevelDetail,
 } from "./types";
 
 /** Os limites das regras (= COUNT_MAX, POINTS_MAX, GAIN_MAX, LOSS_MAX, ABANDONMENT_MIN, REWORK_MIN e TOLERANCE_MAX). */
@@ -385,17 +387,41 @@ export function previewBands(
   };
 }
 
+/** As regras que se aprovam juntas com o elo ativo (o bônus só vale aprovado com as faixas de pontos que valem). */
+const TOGETHER: LevelRuleKey[] = ["points_bands", "opening_bonus"];
+
 /**
- * O pedido de aprovação: a versão lida e a regra. "Quem confirma" sai dos perfis de acesso e muda sem subir a versão:
- * vão junto os perfis e as pessoas que a tela mostrou, e o servidor só aprova esse conjunto (mudou: 409).
+ * O que o Aprovar de uma regra aprova. Com o elo ativo e as Faixas de pontos a validar, o Aprovar das faixas ou do Bônus
+ * de abertura leva as duas (o servidor recusa uma sem a outra: 422 LEVEL_RULES_TOGETHER); o bônus mudado com as faixas
+ * já aprovadas continua sozinho.
  */
-export function approveBody(rules: Pick<LevelRules, "version" | "confirmers">, key: LevelRuleKey): LevelRulesApprove {
-  const body: LevelRulesApprove = { version: rules.version, keys: [key] };
+export function approveKeys(rules: Pick<LevelRules, "active" | "items">, key: LevelRuleKey): LevelRuleKey[] {
+  const together = rules.active && rules.items?.points_bands?.state === "to_validate" && TOGETHER.includes(key);
+  return together ? [...TOGETHER] : [key];
+}
+
+/**
+ * O pedido de aprovação: a versão lida e as regras (approveKeys). "Quem confirma" sai dos perfis de acesso e muda sem
+ * subir a versão: vão junto os perfis e as pessoas que a tela mostrou, e o servidor só aprova esse conjunto (mudou: 409).
+ */
+export function approveBody(rules: Pick<LevelRules, "version" | "confirmers" | "active" | "items">, key: LevelRuleKey): LevelRulesApprove {
+  const body: LevelRulesApprove = { version: rules.version, keys: approveKeys(rules, key) };
   if (key === "confirmers") {
     const { profiles, people } = rules.confirmers;
     body.confirmers = { profiles: profiles.map((p) => p.id), people: people.map((p) => p.id) };
   }
   return body;
+}
+
+/**
+ * O que a aba Elo da ficha mostra: o elo de 12 meses ("twelve_months") enquanto o elo por pontos não foi ativado; depois
+ * (`archived`), sempre o layout novo, com o saldo ("points") ou, sem abertura ainda, o Bronze ("no_opening").
+ */
+export type LevelSectionLayout = "twelve_months" | "points" | "no_opening";
+
+export function levelSectionLayout(detail: Pick<TechnicianLevelDetail, "archived" | "points">): LevelSectionLayout {
+  if (!detail.archived) return "twelve_months";
+  return detail.points ? "points" : "no_opening";
 }
 
 /**

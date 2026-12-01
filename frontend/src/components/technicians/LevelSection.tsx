@@ -11,12 +11,14 @@ import { Button, ErrorBox, Field, Input, SectionTitle, Skeleton } from "@/compon
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { LEVEL_OCCURRENCE, LEVEL_TIER } from "@/lib/constants";
 import { formatDate, formatShort } from "@/lib/format";
+import { formatPoints, levelSectionLayout } from "@/lib/levelRules";
 import { useCan } from "@/lib/permissions";
 import { technicianLevelKey as levelKey } from "@/lib/realtime";
 import type {
   CentralLevelOccurrence,
   LevelCriterion,
   LevelMetrics,
+  LevelPointsSummary,
   LevelSummary,
   LevelWaiverCreate,
   Technician,
@@ -147,11 +149,52 @@ function CriteriaList({ title, criteria }: { title: string; criteria: LevelCrite
   );
 }
 
+/** O aviso do layout novo: o elo de 12 meses fica guardado, mas não vale mais. */
+const ARCHIVED_NOTE = "O elo de 12 meses foi arquivado na ativação.";
+
+/**
+ * Elo por pontos (depois da ativação): a medalha, a categoria do livro e desde quando, o saldo e a abertura pelo
+ * histórico. Sem abertura ainda (técnico que chegou depois e não concluiu nada), o Bronze. Só a central vê pontos.
+ */
+function PointsLevel({ points, title }: { points: LevelPointsSummary | null; title: React.ReactNode }) {
+  const tier = points?.tier ?? "bronze";
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border border-line p-3">
+      <div className="flex items-center gap-3">
+        <LevelMedal tier={tier} size={40} />
+        <div className="flex min-w-0 flex-col gap-0.5">
+          {title}
+          {points ? <p className="text-sm font-bold text-ink">Elo por pontos</p> : null}
+          <p className="text-xs text-ink-muted">
+            <span className="font-semibold text-ink">{LEVEL_TIER[tier].label}</span>
+            {points ? ` · desde ${formatDate(points.since)}` : null}
+          </p>
+        </div>
+      </div>
+      {points ? (
+        <div className="flex flex-col gap-0.5 text-sm text-ink">
+          <p className="tabular-nums">
+            Saldo: {formatPoints(points.balance)} {Math.abs(points.balance) === 1 ? "ponto" : "pontos"}
+          </p>
+          <p className="text-xs text-ink-muted tabular-nums">
+            Abertura em {formatDate(points.opened_at)}: {formatPoints(points.opening_count)}{" "}
+            {points.opening_count === 1 ? "atendimento concluído" : "atendimentos concluídos"}
+          </p>
+        </div>
+      ) : (
+        <p className="text-sm text-ink">Sem abertura ainda.</p>
+      )}
+      <p className="text-xs text-ink-subtle">{ARCHIVED_NOTE}</p>
+    </section>
+  );
+}
+
 /**
  * "Elo" no cadastro do técnico: a faixa e desde quando, o risco de descer, o que falta para a próxima faixa,
  * os números dos últimos 12 meses e as ocorrências que pesaram (com o link para a OS). Com Técnicos em Editar,
  * a central desconsidera uma ocorrência (com o motivo) e faz a desconsiderada voltar a contar. A ocorrência de
  * OS de outra fila (quem pede vê só a própria) fica sem link e sem essas ações. Os textos chegam prontos da API.
+ * Depois da ativação do elo por pontos (`archived`), só o bloco do elo por pontos (levelSectionLayout).
  * Fica fora do fieldset travado do cadastro: só com Visualizar, ainda dá para ver mais.
  * `dirty`: o cadastro tem alteração não salva (o link para Configurações abre em outra aba).
  * `hideTitle`: dentro de um cartão que já tem o título "Elo" (a seção da ficha do técnico), o título daqui some.
@@ -283,6 +326,10 @@ export function LevelSection({
       </section>
     );
   }
+
+  // Elo por pontos ativo: o de 12 meses foi arquivado (sem critérios, risco, números, ocorrências nem "Como funciona").
+  const layout = levelSectionLayout(detail);
+  if (layout !== "twelve_months") return <PointsLevel points={layout === "points" ? (detail.points ?? null) : null} title={title} />;
 
   const tier = LEVEL_TIER[detail.tier];
   // Em risco, primeiro o que falta para continuar na faixa; depois, o caminho para a próxima (no Diamante,

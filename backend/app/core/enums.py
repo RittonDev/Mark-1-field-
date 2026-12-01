@@ -410,3 +410,60 @@ class RatingSource(StrEnum):
 
     CENTRAL = "central"  # registrada pela central na OS concluída
     CLIENT = "client"  # o formulário do cliente (módulo de OS, depois)
+
+
+# --------------------------------------------------------------- elo por pontos (Etapa 2)
+
+
+class ActivitySource(StrEnum):
+    """De onde veio a atividade (a visita) da OS (models/ticket_activity.py)."""
+
+    NATIVE = "native"  # gravada pelo fluxo da OS (ou montada pelo histórico nativo)
+    FIELDCONTROL = "fieldcontrol"  # montada pelo histórico importado do Field Control
+
+
+class ActivityResult(StrEnum):
+    """Como a atividade terminou (services/ticket_activities.py)."""
+
+    OPEN = "open"  # em aberto: uma por OS aberta com técnico
+    COMPLETED = "completed"  # concluída (a OS foi resolvida nela)
+    UNPRODUCTIVE = "unproductive"  # visita improdutiva
+    RESCHEDULED = "rescheduled"  # remarcada (nova visita ou agenda vencida trocada)
+    REASSIGNED = "reassigned"  # o técnico da OS mudou
+    CANCELLED = "cancelled"  # a OS (ou a atividade do Field Control) foi cancelada
+    UNFINISHED = "unfinished"  # sem desfecho no Field Control
+
+
+class ArrivalSource(StrEnum):
+    """Quem marcou a chegada da atividade."""
+
+    APP = "app"  # o técnico, pelo app, na hora
+    APP_OFFLINE = "app_offline"  # o técnico, pelo app, sem internet (vale a hora do aparelho)
+    CENTRAL = "central"  # a central pelo técnico
+    FIELDCONTROL = "fieldcontrol"  # histórico do Field Control
+
+
+class OpeningExceptionKind(StrEnum):
+    """Por que um atendimento concluído fica fora da abertura do elo até a revisão."""
+
+    NO_TECHNICIAN = "no_technician"
+    NOT_TECHNICIAN = "not_technician"
+    CANCELLED_TICKET = "cancelled_ticket"
+    NO_ARRIVAL = "no_arrival"
+    DUPLICATE = "duplicate"
+
+
+class OpeningDecision(StrEnum):
+    """A revisão de um atendimento da abertura do elo."""
+
+    COUNT = "count"
+    EXCLUDE = "exclude"
+
+
+class OpeningRecordStatus(StrEnum):
+    """Como o atendimento entrou no registro da abertura do elo."""
+
+    COUNTED = "counted"  # conta por padrão
+    INCLUDED = "included"  # contado na revisão
+    EXCLUDED = "excluded"  # revisado para não contar
+    PENDING = "pending"  # exceção sem revisão: fica fora

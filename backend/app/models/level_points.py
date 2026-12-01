@@ -8,7 +8,7 @@ estorno (`kind` "reversal", `reverses_id`) mais o lançamento de novo, com a mes
 (o saldo mínimo não muda com o elo ativo nem com pontos no livro; services/level_rules.py).
 Nada muda nem se apaga: o gatilho technician_level_entries_immutable recusa UPDATE e DELETE (o
 TRUNCATE da limpeza da demonstração e dos testes não dispara gatilho de linha), e as FKs são
-RESTRICT (o lançamento não deixa apagar técnico, autor nem OS). Só a central vê pontos.
+RESTRICT (o lançamento não deixa apagar técnico, autor, OS nem atividade). Só a central vê pontos.
 
 level_rule_changes (`LevelRuleChange`): uma linha por gravação de Configurações › Elo ("seed",
 "save" ou "approve"), com quem (`actor_id` null = Sistema) e o texto de cada regra que mudou
@@ -32,7 +32,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    Uuid,
     event,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -42,6 +41,9 @@ from app.core.enums import LevelEntryKind, LevelTier
 from app.db.base import Base, UUIDPrimaryKey, created_at_column
 from app.models._types import str_enum
 from app.models.user import User
+
+# A FK de activity_id para ticket_activities (Etapa 2; a migração e2a4c6e8f0b1 tem a cópia).
+ACTIVITY_FK = "fk_technician_level_entries_activity_id_ticket_activities"
 
 # O nome do gatilho e da "restrição" que ele cita no erro (app.main.CONSTRAINT_MESSAGES).
 IMMUTABLE = "technician_level_entries_immutable"
@@ -124,8 +126,11 @@ class TechnicianLevelEntry(UUIDPrimaryKey, Base):
     ticket_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("tickets.id", ondelete="RESTRICT"), index=True
     )
-    # A atividade (visita) da ocorrência: a FK entra na Etapa 2, com a tabela das atividades.
-    activity_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # A atividade (visita) da ocorrência (Etapa 2): RESTRICT, como as outras (SET NULL ou CASCADE
+    # mexeriam na linha, e o gatilho recusa); o nome pela convenção, escrito (≤ 63).
+    activity_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("ticket_activities.id", ondelete="RESTRICT", name=ACTIVITY_FK), index=True
+    )
     # Só na abertura: os atendimentos concluídos que definiram a categoria.
     opening_count: Mapped[int | None] = mapped_column(Integer)
     reason: Mapped[str] = mapped_column(Text)

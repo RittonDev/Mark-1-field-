@@ -22,12 +22,14 @@ import {
   Package,
   Paperclip,
   RotateCcw,
+  Route,
   Timer,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { nextDue } from "@/components/badges";
+import { ActivitiesTab, useTicketActivities } from "@/components/ticket/ActivitiesTab";
 import { AttachmentsTab, useTicketAttachments } from "@/components/ticket/AttachmentsTab";
 import { CommentsTab } from "@/components/ticket/CommentsTab";
 import { ExpensesCard } from "@/components/ticket/ExpensesCard";
@@ -65,12 +67,27 @@ import { type HeaderJump, slaView, TicketHeader } from "./TicketHeader";
 import { type TicketTabAlert, type TicketTabItem, TicketTabs } from "./TicketTabs";
 import { useUnsavedGuard } from "./useUnsavedGuard";
 
-type TabKey = "geral" | "prazos" | "localizacao" | "vinculos" | "orcamentos" | "pecas" | "formularios" | "anexos" | "acompanhamentos" | "historico";
+type TabKey =
+  | "geral"
+  | "prazos"
+  | "atividades"
+  | "localizacao"
+  | "vinculos"
+  | "orcamentos"
+  | "pecas"
+  | "formularios"
+  | "anexos"
+  | "acompanhamentos"
+  | "historico";
 
-/** Na ordem do "Editar atividade" do Field Control. Orçamentos e Formulários com o ícone do menu. */
+/**
+ * Na ordem do "Editar atividade" do Field Control. Orçamentos e Formulários com o ícone do menu. Atividades: cada ida do
+ * técnico (a visita), logo depois dos prazos.
+ */
 const TABS: { key: TabKey; label: string; icon: LucideIcon }[] = [
   { key: "geral", label: "Geral", icon: LayoutList },
   { key: "prazos", label: "Prazos", icon: Timer },
+  { key: "atividades", label: "Atividades", icon: Route },
   { key: "localizacao", label: "Localização", icon: MapPin },
   { key: "vinculos", label: "Vínculos", icon: Link2 },
   { key: "orcamentos", label: "Orçamentos", icon: FileText },
@@ -81,7 +98,7 @@ const TABS: { key: TabKey; label: string; icon: LucideIcon }[] = [
   { key: "historico", label: "Histórico", icon: History },
 ];
 
-/** Abas em que se muda algo ali mesmo (salva na hora); Localização, Vínculos e Histórico só mostram. */
+/** Abas em que se muda algo ali mesmo (salva na hora); Atividades, Localização, Vínculos e Histórico só mostram. */
 const INLINE_TABS: TabKey[] = ["prazos", "orcamentos", "pecas", "formularios", "anexos", "acompanhamentos"];
 
 /** Altura máxima do resumo do cabeçalho no celular (max-sm:max-h-[4.5rem] do TicketHeader), em px. */
@@ -772,6 +789,7 @@ export function TicketEditor({
   const canExpenses = useCan("commercial.expenses");
 
   // Contadores das abas, como o "Anexos (6)" do Field Control (a consulta já adianta a aba).
+  const activities = useTicketActivities(ticket.id);
   const attachments = useTicketAttachments(ticket.id);
   const comments = useQuery({
     queryKey: ["ticket", ticket.id, "comments"],
@@ -787,6 +805,7 @@ export function TicketEditor({
     ticket.status === "cancelled" ? 0 : ticket.forms.filter((f) => f.required && f.status !== "completed").length;
   const openParts = (ticket.part_requests ?? []).filter((p) => p.status === "open").length;
   const counts: Partial<Record<TabKey, number>> = {
+    atividades: activities.data?.length,
     orcamentos: quotes.data?.length,
     // Só o que aparece na aba: pedidos de peça sempre; custos com acesso a Custos extras.
     pecas: (ticket.part_requests?.length ?? 0) + (canExpenses ? ticket.expenses.length : 0),
@@ -951,6 +970,7 @@ export function TicketEditor({
         {tab !== "geral" ? (
           <div key={tab} role="tabpanel" id={`${tabsId}-panel-${tab}`} aria-labelledby={`${tabsId}-tab-${tab}`} className="animate-enter">
             {tab === "prazos" ? <DeadlinesTab ticket={ticket} onFixTimes={() => setTimesOpen(true)} /> : null}
+            {tab === "atividades" ? <ActivitiesTab ticketId={ticket.id} /> : null}
             {tab === "localizacao" ? <LocationTab ticket={ticket} /> : null}
             {tab === "vinculos" ? <LinksTab ticket={ticket} /> : null}
             {tab === "orcamentos" && canQuotes ? <QuotesCard ticket={ticket} /> : null}

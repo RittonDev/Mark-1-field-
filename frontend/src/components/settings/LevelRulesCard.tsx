@@ -9,7 +9,7 @@ import { FieldError, NeutralChip, UnsavedBar, useLeaveGuard } from "@/components
 import { apiErrorText } from "@/components/technicians/ficha/SectionCard";
 import { LevelBadge } from "@/components/technicians/LevelBadge";
 import { useToast } from "@/components/Toaster";
-import { Button, Card, CardHeader, ErrorBox, Field, Input, LoadingBlock, SectionTitle, Select, Table, Td, Th } from "@/components/ui";
+import { Button, buttonClassName, Card, CardHeader, ErrorBox, Field, Input, LoadingBlock, SectionTitle, Select, Table, Td, Th } from "@/components/ui";
 import { api, apiErrorCode, errorMessage } from "@/lib/api";
 import { LEVEL_ARRIVAL_TIME, LEVEL_LATE_MODE, LEVEL_MIN_BALANCE, LEVEL_RULE_LABEL, LEVEL_RULE_STATE } from "@/lib/constants";
 import { formatDate } from "@/lib/format";
@@ -51,12 +51,16 @@ import type {
   LevelTier,
 } from "@/lib/types";
 
-// Configurações › Elo (elo por pontos, Etapa 1): as 13 regras com o estado de cada uma (falta definir, a validar,
-// aprovado), a aprovação com quem e quando, a prévia (não grava) e a situação da ativação. Só a central vê pontos. Até a
-// ativação (Etapa 2), o elo de 12 meses continua valendo; depois dela, o saldo mínimo fica fixo (o servidor recusa
-// mudar: os saldos já lançados seguem a regra aprovada).
+// Configurações › Elo (elo por pontos, Etapas 1 e 2): as 13 regras com o estado de cada uma (falta definir, a validar,
+// aprovado), a aprovação com quem e quando, a prévia (não grava), a situação da ativação e o link para a Abertura do elo
+// (a ativação). Só a central vê pontos. Até a ativação, o elo de 12 meses continua valendo; depois dela, o saldo mínimo
+// fica fixo (o servidor recusa mudar: os saldos já lançados seguem a regra aprovada), o que mudou depois da aprovação
+// mostra o que vale ("Vale o aprovado") e faixas de pontos e bônus se aprovam juntos.
 
 export const LEVEL_RULES_KEY = ["level-rules", "current"] as const;
+
+/** A página da abertura pelo histórico e da ativação (Etapa 2). */
+export const LEVEL_OPENING_HREF = "/configuracoes/elo/abertura";
 
 /** GET /level-rules: as regras, o estado de cada uma e o que falta para ativar. */
 export function useLevelRules() {
@@ -76,10 +80,14 @@ const ruleLabel = (key: LevelRuleKey) => LEVEL_RULE_LABEL[key] ?? key;
 const stampText = (verb: string, stamp: LevelRuleStamp) =>
   `${verb}${stamp.by ? ` por ${stamp.by.name}` : ""} em ${formatDate(stamp.at)}`;
 
-/** A linha de apoio da regra: quem aprovou, que mudou depois da aprovação, quem alterou, ou de onde veio o valor. */
-function supportText(key: LevelRuleKey, status: LevelRuleStatus | undefined): string | null {
+/**
+ * A linha de apoio da regra: quem aprovou, que mudou depois da aprovação (com o elo ativo, o que vale: o aprovado), quem
+ * alterou, ou de onde veio o valor.
+ */
+function supportText(key: LevelRuleKey, status: LevelRuleStatus | undefined, active: boolean): string | null {
   if (!status) return null;
   if (status.state === "approved" && status.approved) return stampText("Aprovado", status.approved);
+  if (status.approved && active) return `Vale o aprovado: ${status.approved.text}`;
   if (status.approved) return key === "confirmers" ? "Os perfis mudaram depois da aprovação" : "Mudou depois da aprovação";
   if (status.changed) return stampText("Alterado", status.changed);
   if (key === "confirmers") return "Pelos perfis de acesso";
@@ -93,6 +101,7 @@ function supportText(key: LevelRuleKey, status: LevelRuleStatus | undefined): st
 export function LevelRulesCard() {
   const rules = useLevelRules();
   const { toast } = useToast();
+  const canTechnicians = useCan("base.technicians");
   const latest = rules.data;
   const [dirty, setDirty] = useState(false);
   // A versão do formulário e as recargas (Recarregar recria o formulário mesmo na mesma versão).
@@ -117,7 +126,17 @@ export function LevelRulesCard() {
 
   return (
     <Card>
-      <CardHeader title="Elo por pontos" />
+      <CardHeader
+        title="Elo por pontos"
+        actions={
+          // A página pede também Técnicos (o desempenho de cada um): sem ele, o link levaria a "Sem acesso".
+          canTechnicians ? (
+            <Link href={LEVEL_OPENING_HREF} className={buttonClassName("secondary", "sm")}>
+              Abertura do elo
+            </Link>
+          ) : null
+        }
+      />
       {base ? (
         <LevelRulesForm
           key={`${base.version}:${round}`}
@@ -230,12 +249,13 @@ function LevelRulesForm({
   };
 
   const askApprove = async (key: LevelRuleKey) => {
-    // O texto do diálogo e o pedido saem das mesmas regras (uma releitura com o diálogo aberto não troca o que vai).
-    const text = rules.items[key]?.text ?? LEVEL_RULE_STATE.pending;
+    // O texto do diálogo e o pedido saem das mesmas regras (uma releitura com o diálogo aberto não troca o que vai). Com
+    // o elo ativo, faixas de pontos e bônus vão juntos: "Aprovar Faixas de pontos e Bônus de abertura?".
     const body = approveBody(rules, key);
+    const texts = body.keys.map((k) => rules.items[k]?.text ?? LEVEL_RULE_STATE.pending);
     const ok = await confirm({
-      title: `Aprovar ${ruleLabel(key)}?`,
-      description: `${text}. Fica no histórico com o seu nome.`,
+      title: `Aprovar ${body.keys.map(ruleLabel).join(" e ")}?`,
+      description: `${texts.join(". ")}. Fica no histórico com o seu nome.`,
       confirmLabel: "Aprovar",
     });
     if (ok) approve.mutate(body);
@@ -245,7 +265,7 @@ function LevelRulesForm({
   const rule = (key: LevelRuleKey, children: React.ReactNode) => {
     const status = rules.items[key];
     const state = status?.state ?? "pending";
-    const support = supportText(key, status);
+    const support = supportText(key, status, rules.active);
     return (
       <div
         id={ruleId(key)}
@@ -524,13 +544,21 @@ function LevelRulesForm({
   );
 }
 
-/** Situação: ainda não ativo, o que falta definir e aprovar (com o link para cada regra) e quem altera. */
+/**
+ * Situação: ativo desde quando e por quem, ou ainda não ativo; o que falta definir e aprovar (com o link para cada regra)
+ * e quem altera. Se a ativação está liberada neste servidor, quem diz é a página Abertura do elo.
+ */
 function Situation({ rules }: { rules: LevelRules }) {
   const define = rules.missing?.define ?? [];
   const approve = rules.missing?.approve ?? [];
   return (
     <section aria-label="Situação" className="flex flex-col gap-1 rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-sm text-ink-muted">
-      {rules.active ? null : (
+      {rules.active ? (
+        <p>
+          <strong className="font-semibold text-ink">Ativo desde {formatDate(rules.activated_at)}</strong>
+          {rules.activated_by ? ` · ${rules.activated_by.name}` : ""}.
+        </p>
+      ) : (
         <p>
           <strong className="font-semibold text-ink">Ainda não ativo.</strong> O elo de 12 meses continua valendo.
         </p>
@@ -546,7 +574,7 @@ function Situation({ rules }: { rules: LevelRules }) {
         </p>
       ) : null}
       {!define.length && !approve.length ? (
-        <p>{rules.active ? "Tudo aprovado." : "Tudo aprovado. A ativação entra com a abertura pelo histórico."}</p>
+        <p>{rules.active ? "Tudo aprovado." : "Tudo aprovado. Confira a abertura pelo histórico."}</p>
       ) : null}
       {rules.can_edit ? null : <p>Só supervisor e administrador alteram e aprovam.</p>}
     </section>
