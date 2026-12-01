@@ -133,6 +133,12 @@ Modelo inspirado no Field Control: o eixo da operação é o **local** (filial c
   `GET ?order=tickets&limit=8`: as lojas com mais OS primeiro, contando só as OS que a pessoa vê, e o empate pelo nome;
   sem `order`, por nome)
   - `LocationOut = {id, customer_id, customer:{id,name}, name, code, document, address_line, district, city, state, zip_code, latitude, longitude, contact_name, contact_phone, notes, is_active, open_tickets, total_tickets, last_ticket_at, contacts, legacy}`
+  - Desde 01/12/2026, `LocationOut` ganha `is_primary` (o **local principal** do cliente, padrão `false`), e o `POST
+    /customers/{id}/locations` e o `PATCH /locations/{id}` aceitam `is_primary: bool` opcional (`null` → 422). Um por
+    cliente: marcar um local desmarca o anterior do mesmo cliente na mesma transação (o cliente fica travado até gravar;
+    o índice único parcial `uq_locations_primary` fica de reserva, 409 "Este cliente já tem outro local principal. Tente
+    de novo"). Desmarcar deixa o cliente sem principal. A [integração](#integração-no-formato-do-field-control-2026-12-01)
+    usa o principal quando a OS vem sem local.
 - **Métricas derivadas:** `open_tickets`, `total_tickets` e `last_ticket_at` são calculadas a partir das OS, no escopo que o usuário pode ver. Não são digitadas.
 - **CPF/CNPJ** (`document`): aceita com ou sem pontuação e valida os dígitos verificadores, inclusive o **CNPJ alfanumérico** (Receita, jul/2026). Guardado sem pontuação e em maiúsculas. Inválido → 422.
 - `GET /assets?customer_id=&location_id=&asset_type=&q=` → `AssetOut[]` · `POST /assets` · `GET/PATCH /assets/{id}`
@@ -245,6 +251,20 @@ sem valor, para toda a gestão; o técnico recebe null. Sem rotina de vencimento
 `accepted_offer`: `{accepted_at, scope_read_at|null}` da oferta aceita pelo responsável atual (a mais recente, se ele
 aceitou mais de uma vez; a mesma consulta do `open_offers`), sem valor, para toda a gestão; null sem ela, e o técnico
 recebe null. Ver [Ofertas de OS](#ofertas-de-os-2026-11-18).)
+
+**Desde 01/12/2026** ([integração no formato do Field Control](#integração-no-formato-do-field-control-2026-12-01)):
+- `TicketCreate` e `TicketUpdate` ganham `deadline_at: "AAAA-MM-DD" | null`, o **"Prazo"** da OS (uma data, separada dos
+  prazos de resposta e solução do SLA). No `POST /tickets`, opcional (sem ele, a OS nasce sem prazo); no `PATCH`,
+  omitido mantém e `null` apaga, como os outros campos, e a troca entra no `changes` do evento `updated`
+  (`{"deadline_at": ["2026-12-20", "2026-12-24"]}`). Data inválida: 422 com o rótulo "Prazo".
+- `TicketDetail` ganha `deadline_at`, `external_id` (o id externo da integração, até 100, único quando preenchido),
+  `latitude` e `longitude` (as coordenadas que vieram na OS; as do local continuam no local),
+  `service_agreement: {id, name} | null` (acordo de atendimento), `task_type: {id, name} | null` (tipo de atividade) e
+  `request_ticket: {id, code} | null` (a solicitação do portal vinculada pela integração; nada muda nela). O técnico
+  recebe `null` em `deadline_at`, `external_id`, `service_agreement` e `request_ticket` (as coordenadas e o tipo de
+  atividade vêm).
+- `source` ganha o valor `integration` (rótulo "Integração" no `/meta`): a OS aberta pela integração.
+- Nada mais muda no `POST /tickets` nem no `PATCH /tickets/{id}`.
 
 `CommentOut = {id, ticket_id, author:UserRef|null, body, is_internal, created_at}`
 `EventOut = {id, ticket_id, actor:UserRef|null, event_type, from_value, to_value, note, data, created_at}` — `event_type` ∈ `created, updated, status_changed, assigned, comment_added, worklog_added, attachment_added`
