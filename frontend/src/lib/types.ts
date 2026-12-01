@@ -3357,7 +3357,7 @@ export interface LevelRules {
 }
 
 export interface LevelRulesIn extends LevelRuleValues { version: number }
-export interface LevelRulesApprove { version: number; keys: LevelRuleKey[] }
+export interface LevelRulesApprove { version: number; keys: LevelRuleKey[]; confirmers?: { profiles: UUID[]; people: UUID[] } }
 export interface LevelRuleChangeItem { item: LevelRuleKey; from: string | null; to: string | null }
 
 /** GET /level-rules/history, da mais nova para a mais antiga; actor null = Sistema. */
