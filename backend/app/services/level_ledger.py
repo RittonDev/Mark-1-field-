@@ -421,8 +421,9 @@ async def adjust(
     """Ajuste excepcional da central: −10.000 a 10.000, diferente de zero (422
     LEVEL_ADJUST_POINTS), com motivo de 10 a 500 caracteres (422 LEVEL_REASON) e autor.
     `request_id` é o id do diálogo (`adjustment:{id}`: o mesmo pedido repetido dá 409
-    LEVEL_DUPLICATE). Com o saldo mínimo em zero, a perda que não muda o saldo: 422
-    LEVEL_ADJUST_NO_EFFECT."""
+    LEVEL_DUPLICATE; estornado, o de novo entra no lugar dele). Com o saldo mínimo em zero, o
+    ajuste que não muda o saldo (a perda com o saldo em zero; o de novo que o histórico refeito
+    engole): 422 LEVEL_ADJUST_NO_EFFECT."""
     _require_technician(technician)
     limit = level_rules.ADJUST_MAX
     if (

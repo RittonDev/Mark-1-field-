@@ -648,6 +648,31 @@ async def test_corrections_follow_the_rebuilt_history(
             last = await ledger.current(db, tech.id)
             assert last is not None
             assert (last.points, last.seq) == (done[-1].balance_after, len(steps)), case
+
+        # O ajuste de novo (o mesmo diálogo) que o histórico refeito engole: em zero, o 422 do
+        # ajuste sem efeito; em negativo, exato.
+        tech = await _technician(db, "Tecnico Ajuste")
+        await ledger.open_balance(db, tech, 0, sup)
+        dialog = {"reason": REASON, "actor": sup, "request_id": uuid.uuid4()}
+        gain = await ledger.adjust(db, tech, points=100, **dialog)
+        await _adjust(db, tech, sup, -1000)
+        undo = await ledger.reverse(db, gain.id, reason=REASON, actor=sup)
+        again = ledger.adjust(db, tech, points=100, **dialog)
+        if mode == "zero":
+            assert (undo.points, undo.rule_points, undo.balance_after) == (0, -100, 0)
+            with pytest.raises(CodedError) as caught:
+                await again
+            _coded(
+                caught,
+                "LEVEL_ADJUST_NO_EFFECT",
+                422,
+                "Com o saldo mínimo em zero, este ajuste não muda o saldo",
+            )
+        else:
+            assert (undo.points, undo.rule_points, undo.balance_after) == (-100, None, -800)
+            entry = await again
+            assert (entry.points, entry.rule_points, entry.generation) == (100, None, 1)
+            assert entry.balance_after == -700
         await db.commit()
 
 
