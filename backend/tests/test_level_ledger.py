@@ -709,7 +709,12 @@ async def test_corrections_refuse_a_history_that_no_longer_matches(
         for attempt in attempts:
             with pytest.raises(CodedError) as caught:
                 await attempt()
-            _coded(caught, "LEVEL_HISTORY_MISMATCH", 409, ledger.HISTORY_MISMATCH)
+            _coded(
+                caught,
+                "LEVEL_HISTORY_MISMATCH",
+                409,
+                "O saldo do técnico não confere com o histórico do elo: a correção não foi lançada",
+            )
         count = select(func.count()).select_from(E).where(E.technician_id == tech.id)
         assert await db.scalar(count) == 4
 

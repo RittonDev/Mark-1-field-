@@ -25,7 +25,8 @@ versão: só é aprovado com os ids que a tela mostrou (diferentes: o mesmo 409)
 aprovados valem (`effective`): o livro de pontos (services/level_ledger.py) lê só eles. O saldo
 mínimo trava com o elo ativo ou com pontos no livro (422 LEVEL_MIN_BALANCE_LOCKED): o livro refaz o
 histórico com o aprovado agora, e os saldos gravados seguiram o de antes. Nesta etapa ninguém grava
-`activated_at`: o elo de 12 meses continua valendo e o livro recusa tudo.
+`activated_at`: o elo de 12 meses continua valendo e o livro recusa tudo menos a abertura (que só a
+ativação da Etapa 2 chama).
 
 Puras (a web repete em lib/levelRules.ts; os limites são lidos pela sonda da web, por isso os
 números sem "_"): tier_for_count, tier_for_balance, opening_balance, apply_floor, value_text,

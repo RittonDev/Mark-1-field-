@@ -282,7 +282,7 @@ function LevelRulesForm({
     );
   };
 
-  /** Sem `can_edit`: o texto da regra (ou "Falta definir"). */
+  /** Só leitura (sem `can_edit`, ou o saldo mínimo com o elo ativo): o texto da regra (ou "Falta definir"). */
   const readText = (key: LevelRuleKey) => <p className="text-sm text-ink">{rules.items[key]?.text ?? LEVEL_RULE_STATE.pending}</p>;
 
   const numberField = (field: LevelRuleField, value: string, onChange: (value: string) => void, unit: string, labelledBy: string) => (

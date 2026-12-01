@@ -3555,7 +3555,8 @@ pendente foi inventado (os +10/+5/−10 da conversa não entram). Código: `serv
 | `confirmers` | Quem confirma abandono e retorno | o administrador, os perfis e os ajustes próprios com "Elo: confirmar ocorrências" em Editar | Supervisor | só leitura |
 | `app_reasons` | Motivos no app | booleano | `false` | — |
 
-As cinco do QA e `app_reasons` são obrigatórias; as outras podem voltar a vazio. Faixas contíguas por construção: só o
+As cinco do QA e `app_reasons` são obrigatórias; as outras podem voltar a vazio (o saldo mínimo, só sem o elo ativo e
+sem pontos no livro). Faixas contíguas por construção: só o
 início é guardado (o fim é o início da próxima menos 1). Estado de cada regra pelo valor comparável (o valor; no bônus,
 `{bonus, points_bands}`, e faixa nova pede nova aprovação da abertura; em quem confirma, `{profiles, people}` com os ids
 ordenados): `pending` (vazio), `approved` (igual ao aprovado; voltar ao valor aprovado volta a aprovar) e `to_validate`
@@ -3609,7 +3610,7 @@ ordem da tela: a ativação (Etapa 2) recusa com 422 `LEVEL_RULES_PENDING`. `eff
 aprovados (a mudança vale depois de aprovada, mesmo com o elo ativo; o bônus, só com as faixas aprovadas com ele). O
 saldo mínimo é a exceção: com o elo ativo ou com pontos no livro ele não muda (422 `LEVEL_MIN_BALANCE_LOCKED`), porque o
 livro refaz o histórico com o aprovado agora e os saldos gravados seguiram o de antes. Nesta etapa ninguém grava
-`activated_at`: `active` fica falso e o livro recusa tudo.
+`activated_at`: `active` fica falso e o livro recusa tudo menos a abertura (que só a ativação da Etapa 2 chama).
 
 **Livro** (`services/level_ledger.py`; sem rota nesta etapa): `current(db, technician_id)` (o último `seq`) e
 `balances(db, ids)` (`DISTINCT ON`) → `Balance {technician_id, points, tier, seq, entry_id, at}`; `post(db, technician,

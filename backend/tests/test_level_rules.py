@@ -926,8 +926,10 @@ async def test_min_balance_locked_after_activation(
     client: AsyncClient, world: World, engine: AsyncEngine
 ) -> None:
     """(14.7) Com o elo ativo ou com pontos no livro, o saldo mínimo não muda (o livro refaz o
-    histórico com o aprovado agora): o PUT que muda e o aprovar dele dão 422
-    LEVEL_MIN_BALANCE_LOCKED e nada é gravado; as outras regras seguem. Antes, muda à vontade."""
+    histórico com o aprovado agora): o PUT que muda (depois da validação) e o aprovar dele (antes
+    do 409 de quem confirma) dão 422 LEVEL_MIN_BALANCE_LOCKED e nada é gravado; as outras regras
+    seguem, no PUT e no aprovar (o saldo mínimo já aprovado, pedido junto, fica como está). Antes,
+    muda à vontade."""
     sup = world.supervisor.headers
     url = f"{API}/level-rules"
     rules = await _put(client, sup, await _get(client, sup), **FILLED)
@@ -945,6 +947,11 @@ async def test_min_balance_locked_after_activation(
     active = await _get(client, sup)
     assert active["active"] is True
     rows = len(await _history(client, sup))
+    # Com um valor inválido junto, a validação vem antes da trava.
+    r = await client.put(
+        url, json=_body(active, min_balance="zero", abandonment_loss=10), headers=sup
+    )
+    assert (r.status_code, r.json()["code"]) == (422, "LEVEL_RULE_INVALID")
     for value in ("zero", None):
         r = await client.put(url, json=_body(active, min_balance=value), headers=sup)
         assert (r.status_code, r.json()) == (422, LOCKED), value
@@ -975,11 +982,22 @@ async def test_min_balance_locked_after_activation(
     assert after["items"]["completion_gain"]["state"] == "to_validate"
     assert len(await _history(client, sup)) == rows + 1  # só o save do ganho 9
 
+    # As outras regras seguem também no aprovar; o saldo mínimo já aprovado, pedido junto, fica
+    # como está (só o que está a validar trava).
+    def approved_value(doc: dict[str, Any]) -> None:
+        doc["items"]["min_balance"]["value"] = "negative"
+
+    await _edit_doc(engine, approved_value)
+    again = await _get(client, sup)
+    ok = await _approve(client, sup, again, "completion_gain", "min_balance")
+    assert ok["version"] == again["version"] + 1
+    assert ok["items"]["completion_gain"]["state"] == "approved"
+    assert ok["items"]["min_balance"]["approved"] == again["items"]["min_balance"]["approved"]
+
     # Sem `activated_at`, mas com pontos no livro (a abertura da ativação entra antes dele): o
     # mesmo 422.
     def inactive(doc: dict[str, Any]) -> None:
         doc["activated_at"] = doc["activated_by"] = None
-        doc["items"]["min_balance"]["value"] = "negative"
 
     await _edit_doc(engine, inactive)
     maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -993,6 +1011,30 @@ async def test_min_balance_locked_after_activation(
     r = await client.put(url, json=_body(booked, min_balance="zero"), headers=sup)
     assert (r.status_code, r.json()) == (422, LOCKED)
     assert (await _get(client, sup))["version"] == booked["version"]
+
+    # Com pontos no livro, aprovar o saldo mínimo a validar: o mesmo 422, e antes do 409 de quem
+    # confirma (os ids lidos ficaram velhos: o perfil Analista ganhou o item em outra aba).
+    await _edit_doc(engine, odd_value)
+    late = await _get(client, sup)
+    assert late["items"]["min_balance"]["state"] == "to_validate"
+    adm = world.admin.headers
+    profiles = (await client.get(f"{API}/access/profiles", headers=adm)).json()
+    analyst = next(p for p in profiles if p["system_key"] == "analyst")
+    r = await client.patch(
+        f"{API}/access/profiles/{analyst['id']}",
+        json={"items": {"base.level_confirm": "edit"}},
+        headers=adm,
+    )
+    assert r.status_code == 200, r.text
+    count = len(await _history(client, sup))
+    for keys in (["min_balance"], ["confirmers", "min_balance"]):
+        body = {"version": late["version"], "keys": keys, "confirmers": _seen(late)}
+        r = await client.post(f"{url}/approve", json=body, headers=sup)
+        assert (r.status_code, r.json()) == (422, LOCKED), keys
+    final = await _get(client, sup)
+    assert final["version"] == late["version"]
+    assert final["items"]["confirmers"]["state"] == "to_validate"
+    assert len(await _history(client, sup)) == count
 
 
 @requires_db

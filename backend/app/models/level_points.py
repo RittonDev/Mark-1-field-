@@ -5,7 +5,7 @@ technician_level_entries (`TechnicianLevelEntry`): um lançamento por ocorrênci
 `seq`): `balance_after = balance_before + points` e `tier_after` pelas faixas aprovadas. Correção é
 estorno (`kind` "reversal", `reverses_id`) mais o lançamento de novo, com a mesma `occurrence` e a
 `generation` seguinte, que entra no lugar da ocorrência: o saldo é o do histórico válido refeito
-(o saldo mínimo não muda depois da ativação; services/level_rules.py).
+(o saldo mínimo não muda com o elo ativo nem com pontos no livro; services/level_rules.py).
 Nada muda nem se apaga: o gatilho technician_level_entries_immutable recusa UPDATE e DELETE (o
 TRUNCATE da limpeza da demonstração e dos testes não dispara gatilho de linha), e as FKs são
 RESTRICT (o lançamento não deixa apagar técnico, autor nem OS). Só a central vê pontos.

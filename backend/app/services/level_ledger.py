@@ -21,7 +21,8 @@ LEVEL_HISTORY_MISMATCH: nada é lançado).
 2. só as regras aprovadas valem (level_rules.effective): as faixas de pontos e o saldo mínimo e, na
    abertura, também a abertura por atendimentos e o bônus (422 LEVEL_RULES_PENDING);
 3. fora a abertura, o elo ativo (`activated_at`, gravado na ativação da Etapa 2; 422
-   LEVEL_NOT_ACTIVE): nesta etapa o livro recusa tudo e o elo de 12 meses continua valendo;
+   LEVEL_NOT_ACTIVE): nesta etapa o livro recusa tudo menos a abertura e o elo de 12 meses continua
+   valendo;
 4. um lançamento por técnico de cada vez (trava "level-points:{id}" até o fim da transação: o seq e
    o saldo encadeiam também com duas gravações juntas);
 5. a mesma ocorrência: a última geração sem estorno é repetida (409 LEVEL_DUPLICATE); estornada, o
