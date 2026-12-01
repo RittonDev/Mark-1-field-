@@ -732,6 +732,12 @@ def _within(applied: int, rule: int) -> bool:
     return 0 <= applied <= rule if rule >= 0 else rule <= applied <= 0
 
 
+def _key(rng: random.Random) -> uuid.UUID:
+    """Um id tirado do sorteio: as chaves (e a ordem em que são sorteadas) se repetem a cada
+    rodada."""
+    return uuid.UUID(int=rng.getrandbits(128))
+
+
 # As operações sorteadas depois da abertura, com o peso de cada uma.
 OPERATIONS = {"adjust": 2, "completion": 1, "abandonment": 1, "reverse": 2, "again": 2}
 NEW_KINDS = {
@@ -776,14 +782,14 @@ async def _random_post(run: _Run, op: str, where: object) -> None:
         rule, occurrence = _opening_points(count), f"opening:{tech.id}"
         call = ledger.open_balance(db, tech, count, sup)
     elif kind == K.ADJUSTMENT:
-        dialog = gone.dialog if gone is not None and gone.dialog else uuid.uuid4()
+        dialog = gone.dialog if gone is not None and gone.dialog else _key(rng)
         rule = rng.choice((rng.randint(1, 400), -rng.randint(1, 1200)))
         occurrence = f"adjustment:{dialog}"
         call = ledger.adjust(db, tech, points=rule, reason=REASON, actor=sup, request_id=dialog)
     else:
         gain = kind == K.COMPLETION
         rule = rng.randint(1, 30) if gain else -rng.randint(80, 200)
-        occurrence = occurrence or _occurrence(kind.value)
+        occurrence = occurrence or f"{kind.value}:{_key(rng)}"
         call = ledger.post(
             db,
             tech,
