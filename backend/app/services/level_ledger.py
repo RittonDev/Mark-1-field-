@@ -255,12 +255,12 @@ def _rebuilt(
         if past.kind != K.REVERSAL and past.id not in reversed_ids and past.id != without
     ]
     if insert is not None:
-        occurrence, points = insert
+        occurrence, asked = insert
         end = max((past.seq for past in history), default=0) + 1
-        steps.append((first.get(occurrence, end), points))
+        steps.append((first.get(occurrence, end), asked))
     balance = 0
-    for _, points in sorted(steps, key=lambda step: step[0]):
-        balance += level_rules.apply_floor(min_balance, balance, points)[0]
+    for _, rule in sorted(steps, key=lambda step: step[0]):
+        balance += level_rules.apply_floor(min_balance, balance, rule)[0]
     return balance
 
 
