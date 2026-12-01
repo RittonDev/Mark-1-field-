@@ -170,6 +170,7 @@ export const TICKET_SOURCE: Record<TicketSource, string> = {
   whatsapp: "WhatsApp",
   monitoring: "Monitoramento",
   portal: "Portal do cliente",
+  integration: "Integração",
 };
 
 export const ASSET_TYPE: Record<AssetType, string> = {

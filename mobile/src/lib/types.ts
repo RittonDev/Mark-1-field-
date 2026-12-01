@@ -23,7 +23,7 @@ export type TicketStatus =
 export type TicketPriority = "critical" | "high" | "medium" | "low";
 export type Level = "high" | "medium" | "low"; // impacto e urgência
 export type TicketType = "incident" | "service_request" | "preventive" | "installation";
-export type TicketSource = "web" | "mobile" | "email" | "phone" | "whatsapp" | "monitoring" | "portal";
+export type TicketSource = "web" | "mobile" | "email" | "phone" | "whatsapp" | "monitoring" | "portal" | "integration";
 export type AssetType =
   | "printer"
   | "desktop"
@@ -325,6 +325,8 @@ export interface Location extends TicketStats {
   contact_phone: string | null;
   notes: string | null;
   is_active: boolean;
+  /** Local principal do cliente (um por cliente): vale quando a integração abre OS sem o local. Servidor antigo não manda. */
+  is_primary?: boolean;
 }
 
 export interface Asset {
@@ -547,6 +549,18 @@ export interface TicketDetail extends TicketListItem {
   allowed_transitions: TicketStatus[];
   can_edit: boolean;
   can_assign: boolean;
+  /** Prazo da OS ("AAAA-MM-DD"), separado dos prazos do SLA. Servidor antigo não manda. */
+  deadline_at?: string | null;
+  /** Id da OS no sistema que a criou pela integração (único quando preenchido). */
+  external_id?: string | null;
+  /** Coordenadas da OS (vêm da integração; o mapa continua com as do local). */
+  latitude?: number | null;
+  longitude?: number | null;
+  /** Acordo de atendimento e tipo de atividade (cadastros de Configurações, gravados pela integração). */
+  service_agreement?: Ref | null;
+  task_type?: Ref | null;
+  /** A solicitação do portal que esta OS atende (vínculo gravado pela integração). */
+  request_ticket?: TicketCodeRef | null;
 }
 
 export interface Page<T> {
@@ -704,6 +718,8 @@ export interface TicketCreatePayload {
    * como automáticos. Omitido, com `forms`: todos os ligados fora da lista ficam de fora (regra anterior).
    */
   forms_left_out?: UUID[];
+  /** Prazo da OS ("AAAA-MM-DD"). No PATCH: omitido mantém, null apaga. */
+  deadline_at?: string | null;
 }
 
 export type TicketUpdatePayload = Partial<
@@ -3672,4 +3688,63 @@ export interface MyHistoryPage {
   total: number | null;
   /** O total de cada mês desta página, mesmo quando o mês continua na próxima. */
   months: HistoryMonthCount[];
+}
+
+// --------------------------------------------------------------------------- integração no formato do Field Control
+
+/** A OS citada só pelo código (a solicitação do portal vinculada). */
+export interface TicketCodeRef {
+  id: UUID;
+  /** "OS-000123". */
+  code: string;
+}
+
+/** Acordo de atendimento (GET /service-agreements): só o nome, gravado na OS pela integração. */
+export interface ServiceAgreement {
+  id: UUID;
+  name: string;
+  is_active: boolean;
+}
+
+/** Tipo de atividade (GET /task-types): só o nome, gravado na OS pela integração. */
+export interface TaskType {
+  id: UUID;
+  name: string;
+  is_active: boolean;
+}
+
+/** POST dos dois cadastros; nome repetido: 409. */
+export interface NamedItemCreate { name: string }
+/** PATCH dos dois cadastros: só o que mudou. */
+export interface NamedItemUpdate { name?: string; is_active?: boolean }
+
+/** Chave da API de integração. A chave inteira só vem uma vez, na criação. */
+export interface IntegrationKey {
+  id: UUID;
+  name: string;
+  /** O começo da chave, para reconhecer na lista. */
+  prefix: string;
+  created_at: ISODate;
+  created_by: Ref | null;
+  last_used_at: ISODate | null;
+  /** Revogada não volta. */
+  revoked_at: ISODate | null;
+}
+
+/** GET e PUT /integration (só o administrador). */
+export interface IntegrationSettings {
+  enabled: boolean;
+  keys: IntegrationKey[];
+}
+
+/** PUT /integration. */
+export interface IntegrationToggle { enabled: boolean }
+
+/** POST /integration/keys: o nome, de 3 a 80 caracteres. */
+export interface IntegrationKeyCreate { name: string }
+
+/** A resposta do POST /integration/keys: `secret` é a chave inteira, só aqui. */
+export interface IntegrationKeyCreated {
+  key: IntegrationKey;
+  secret: string;
 }
