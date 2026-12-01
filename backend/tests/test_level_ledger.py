@@ -146,17 +146,14 @@ async def test_refuses_until_rules_are_approved_and_active(engine: AsyncEngine, 
             "Falta aprovar as regras do elo: Faixas de pontos, Saldo mínimo",
         )
 
-        # Aprovadas só algumas: falta o resto do que o lançamento lê.
-        doc = await _activate(db, active=False, approved=False)
-        doc["items"]["points_bands"]["approved"] = {
-            "value": doc["items"]["points_bands"]["value"],
-            "text": "",
-            "at": AT,
-            "by": None,
-        }
+        # Aprovadas só as faixas de pontos: falta o resto do que o lançamento lê.
+        await _activate(db, active=False, approved=False)
         row = await db.get(SystemSetting, lr.SETTING_KEY)
         assert row is not None
-        row.value = {**doc}
+        doc = lr.normalize(row.value)  # cópia nova: o JSONB é regravado
+        bands = doc["items"]["points_bands"]
+        bands["approved"] = {"value": bands["value"], "text": "", "at": AT, "by": None}
+        row.value = doc
         await db.commit()
         with pytest.raises(CodedError) as caught:
             await ledger.post(db, tech, **completion, occurrence=_occurrence("c"), actor=None)
