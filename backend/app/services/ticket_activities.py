@@ -1,47 +1,51 @@
 """Atividades da OS (a visita): a máquina, a montagem antes de cada escrita e os ganchos.
 
-A OS é a missão; a atividade é a visita ("Atividade 2"). Uma linha por visita em ticket_activities
-(models/ticket_activity.py), mantida pelo fluxo de hoje. "Atividades do dia" (services/activities.py)
-é outra coisa: derivada na hora, uma linha por OS.
+A OS é a missão; a atividade é a visita ("Atividade 2"). Uma linha por visita em
+ticket_activities (models/ticket_activity.py), mantida pelo fluxo de hoje. "Atividades do dia"
+(services/activities.py) é outra coisa: derivada na hora, uma linha por OS.
 
-**Invariante I.** OS aberta (O = new, triage, assigned, scheduled, en_route, in_progress, on_hold_*,
-reopened) com responsável T tem exatamente uma atividade em aberto, de T; fora disso, nenhuma.
+**Invariante I.** OS aberta (O = new, triage, assigned, scheduled, en_route, in_progress,
+on_hold_*, reopened) com responsável T tem exatamente uma atividade em aberto, de T; fora disso,
+nenhuma.
 
-**A máquina** (pura: recebe valores, muda as linhas `Row` e devolve os efeitos; não lê banco). Nova
-atividade de T em t: `seq` = máximo + 1, nativa, os auxiliares de agora sem T, aberta em t; a agenda
-da OS só entra se não venceu (início ≥ t), com o carimbo t.
-- R1 `assignee_changed` (o responsável muda; trocar só o grupo não conta): OS resolvida ou fechada →
-  corrige a última concluída (técnico novo, fora dos auxiliares, `corrected_from/at/by`; efeito
-  "corrigida"); cancelada → nada; aberta → fecha a aberta como `reassigned` e abre a do novo.
-- R2 `status_changed`: → en_route e → in_progress garantem a aberta e marcam a 1ª saída e a 1ª chegada
-  (chegada pelo app, pelo app sem internet ou pela central); de em campo (en_route, in_progress,
-  on_hold_*) → assigned, scheduled, new ou triage: a aberta iniciada fecha `rescheduled` e abre outra
-  ("Nova visita"); → resolved fecha a aberta como `completed` (efeito "concluída"); → cancelled fecha
-  `cancelled`; → reopened (de resolved, closed ou cancelled) abre o retorno; → closed e on_hold_*:
-  nada; o resto repara a invariante I.
-- R3 `schedule_changed`: a agenda da aberta não iniciada acompanha a da OS: no lugar (o carimbo muda
-  com o início; só o fim não mexe; sem agenda, nulo), ou, com o início dela vencido e mudado, fecha
-  `rescheduled` e abre outra com a agenda nova (mesmo no passado: remarcar é explícito).
+**A máquina** (pura: recebe valores, muda as linhas `Row` e devolve os efeitos; não lê banco).
+Nova atividade de T em t: `seq` = máximo + 1, nativa, os auxiliares de agora sem T, aberta em t; a
+agenda da OS só entra se não venceu (início ≥ t), com o carimbo t.
+- R1 `assignee_changed` (o responsável muda; trocar só o grupo não conta): OS resolvida ou
+  fechada → corrige a última concluída (técnico novo, fora dos auxiliares,
+  `corrected_from/at/by`; efeito "corrigida"); cancelada → nada; aberta → fecha a aberta como
+  `reassigned` e abre a do novo.
+- R2 `status_changed`: → en_route e → in_progress garantem a aberta e marcam a 1ª saída e a 1ª
+  chegada (pelo app, pelo app sem internet ou pela central); de em campo (en_route, in_progress,
+  on_hold_*) → assigned, scheduled, new ou triage: a aberta iniciada fecha `rescheduled` e abre
+  outra ("Nova visita"); → resolved fecha a aberta como `completed` (efeito "concluída"); →
+  cancelled fecha `cancelled`; → reopened (de resolved, closed ou cancelled) abre o retorno; →
+  closed e on_hold_*: nada; o resto repara a invariante I.
+- R3 `schedule_changed`: a agenda da aberta não iniciada acompanha a da OS: no lugar (o carimbo
+  muda com o início; só o fim não mexe; sem agenda, nulo), ou, com o início dela vencido e
+  mudado, fecha `rescheduled` e abre outra com a agenda nova (mesmo no passado: remarcar é
+  explícito).
 - R4 `unproductive`: a improdutiva do momento v (a hora do aparelho aceita; sem ela, o início da
-  última ida a campo quando a agenda nova ficou; senão agora) vai para a visita anterior do técnico se
-  ela terminou remarcada depois de v e a aberta é posterior a v; senão fecha a aberta como
-  `unproductive` e abre outra do técnico.
+  última ida a campo quando a agenda nova ficou; senão agora) vai para a visita anterior do
+  técnico se ela terminou remarcada depois de v e a aberta é posterior a v; senão fecha a aberta
+  como `unproductive` e abre outra do técnico.
 - R5 `helpers_changed`: os auxiliares da aberta.
-- R6 `times_corrected`: "Corrigir horários" acha a atividade de cada campo pelo valor antigo (senão: na
-  OS do Field Control a concluída de maior `seq`; na nativa a de menor chegada; no fim, a concluída de
-  maior `seq`), grava o novo, zera a hora do aparelho do campo e guarda o par antigo/novo.
-- `fill_declared`: a ação que a central já tinha feito pelo técnico chega pelo sync ("já aplicada"):
-  a hora do aparelho anterior à gravada preenche só o campo vazio.
+- R6 `times_corrected`: "Corrigir horários" acha a atividade de cada campo pelo valor antigo
+  (senão: na OS do Field Control a concluída de maior `seq`; na nativa a de menor chegada; no fim,
+  a concluída de maior `seq`), grava o novo, zera a hora do aparelho do campo e guarda o par
+  antigo/novo.
+- `fill_declared`: a ação que a central já tinha feito pelo técnico chega pelo sync ("já
+  aplicada"): a hora do aparelho anterior à gravada preenche só o campo vazio.
 
-**Montagem e ganchos.** `prepare(db, ticket, now)` é o 1º passo de todo caminho que grava na OS: trava
-a linha da OS (só a coluna id, sem reler a OS) e, com a marca do histórico sem falha, monta pelo
-histórico (services/ticket_activities_history.py) com a OS de antes da operação. Os ganchos (`on_*`)
-rodam nos pontos únicos de escrita da OS (services/tickets.py): OS ainda marcada → não mexem (vai
-para o log); senão máquina → grava as linhas por SQL direto (a linha da OS nunca é gravada: a versão
-não sobe) → efeitos para services/level_hooks.py, cada um no seu SAVEPOINT (erro de regra do livro
-ou do banco desfaz só o efeito e vai para o log; impasse e falha de serialização sobem). Os ganchos
-nunca montam histórico e nunca pegam FOR UPDATE nas atividades (o UPDATE delas pega FOR NO KEY
-UPDATE: não mudam id, ticket_id nem seq).
+**Montagem e ganchos.** `prepare(db, ticket, now)` é o 1º passo de todo caminho que grava na OS:
+trava a linha da OS (só a coluna id, sem reler a OS) e, com a marca do histórico sem falha, monta
+pelo histórico (services/ticket_activities_history.py) com a OS de antes da operação. Os ganchos
+(`on_*`) rodam nos pontos únicos de escrita da OS (services/tickets.py): OS ainda marcada → não
+mexem (vai para o log); senão máquina → grava as linhas por SQL direto (a linha da OS nunca é
+gravada: a versão não sobe) → efeitos para services/level_hooks.py, cada um no seu SAVEPOINT (erro
+de regra do livro ou do banco desfaz só o efeito e vai para o log; impasse e falha de serialização
+sobem). Os ganchos nunca montam histórico e nunca pegam FOR UPDATE nas atividades (o UPDATE delas
+pega FOR NO KEY UPDATE: não mudam id, ticket_id nem seq).
 """
 
 import contextlib
@@ -530,22 +534,34 @@ def fill_declared(
     mine = [row for row in rows if row.technician_id == technician_id]
     if to == S.EN_ROUTE:
         row = _last(r for r in mine if r.en_route_at is not None)
-        if row is not None and row.en_route_at is not None and row.en_route_declared_at is None:
-            if declared_at < row.en_route_at:
-                row.en_route_declared_at = declared_at
+        if (
+            row is not None
+            and row.en_route_at is not None
+            and row.en_route_declared_at is None
+            and declared_at < row.en_route_at
+        ):
+            row.en_route_declared_at = declared_at
     elif to == S.IN_PROGRESS:
         row = _last(r for r in mine if r.arrived_at is not None)
-        if row is not None and row.arrived_at is not None and row.arrived_declared_at is None:
-            if declared_at < row.arrived_at:
-                row.arrived_declared_at = declared_at
-                row.arrival_source = A.APP_OFFLINE
-                if row.arrival_distance_m is None:
-                    row.arrival_distance_m = distance_m
+        if (
+            row is not None
+            and row.arrived_at is not None
+            and row.arrived_declared_at is None
+            and declared_at < row.arrived_at
+        ):
+            row.arrived_declared_at = declared_at
+            row.arrival_source = A.APP_OFFLINE
+            if row.arrival_distance_m is None:
+                row.arrival_distance_m = distance_m
     elif to == S.RESOLVED:
         row = _last(r for r in mine if r.result == R.COMPLETED)
-        if row is not None and row.finished_at is not None and row.finished_declared_at is None:
-            if declared_at < row.finished_at:
-                row.finished_declared_at = declared_at
+        if (
+            row is not None
+            and row.finished_at is not None
+            and row.finished_declared_at is None
+            and declared_at < row.finished_at
+        ):
+            row.finished_declared_at = declared_at
 
 
 # --------------------------------------------------------------------------- valores lidos
