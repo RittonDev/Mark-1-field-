@@ -147,7 +147,7 @@ Modelo inspirado no Field Control: o eixo da operação é o **local** (filial c
 - `GET /categories` → `CategoryOut[]` (`{id,name,full_name,description,parent_id,default_team_id,default_team,is_active}`; `full_name` = "Impressoras > Atolamento de papel")
 - `POST /categories` · `PATCH /categories/{id}` (admin/supervisor)
 - `GET /sla-policies` → `[{priority,response_minutes,resolution_minutes,id}]` (o `id` é o `deadlineContract.id` da
-  integração, `POST /orders`)
+  integração, `POST /orders`; nulo na prioridade que ainda usa o padrão, sem meta salva)
 - `PUT /sla-policies/{priority}` (admin) `{response_minutes, resolution_minutes}`
 
 ### Tipos de serviço (duração estimada × real)

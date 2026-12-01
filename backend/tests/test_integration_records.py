@@ -197,7 +197,9 @@ async def test_sla_policies_show_the_contract_id(
     assert [p["id"] for p in policies if p["priority"] == "low"] == [str(policy.id)]
     for item in policies:
         assert set(item) == {"id", "priority", "response_minutes", "resolution_minutes"}
-        assert uuid.UUID(item["id"])
+        # Sem linha gravada, a prioridade usa o padrão e não tem id (não serve de contrato).
+        if item["priority"] != "low":
+            assert item["id"] is None
 
 
 async def test_deadline_on_create_and_patch(client: AsyncClient, world: World) -> None:
