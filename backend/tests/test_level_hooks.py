@@ -23,13 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app import main as app_main
 from app.core.config import settings
-from app.core.enums import (
-    ActivityResult,
-    ActivitySource,
-    ArrivalSource,
-    LevelTier,
-    UserRole,
-)
+from app.core.enums import ActivityResult, ActivitySource, ArrivalSource, LevelTier
 from app.models import Ticket, TicketActivity, User
 from app.schemas.technician_level import LevelSummary, MyLevel
 from app.schemas.ticket import TicketTransition
@@ -40,6 +34,7 @@ from tests.conftest import Actor, World, requires_db
 from tests.test_api import create, transition
 from tests.test_b1_sync import op, push
 from tests.test_level_ledger import REASON, _activate, _maker, _ticket
+from tests.test_level_rules import FILLED as RULE_VALUES
 from tests.test_level_rules import _approve, _get, _put
 from tests.test_offers import make_technician
 
@@ -424,17 +419,7 @@ async def test_late_opening_counts_the_frozen_record(
     monkeypatch.setattr(settings, "LEVEL_ACTIVATION_ENABLED", True)
     alfa = world.tech
     sup = world.supervisor.headers
-    rules = await _put(client, sup, await _get(client, sup), completion_gain=7)
-    rules = await _put(
-        client,
-        sup,
-        rules,
-        on_time_gain=3,
-        late={"mode": "deduct", "points": 4},
-        min_balance="negative",
-        arrival_tolerance=15,
-        arrival_time="server",
-    )
+    rules = await _put(client, sup, await _get(client, sup), **RULE_VALUES)
     await _approve(client, sup, rules, *level_rules.RULE_KEYS)
     first = await resolve(client, alfa, await in_progress(client, world, alfa))
     seen = (await client.get(f"{API}/level-opening", headers=sup)).json()
@@ -487,17 +472,7 @@ async def test_recategorization_on_approval(
     alfa, beta = world.tech, world.tech_other
     sup = world.supervisor.headers
     former = await make_technician(engine, "Tecnico Antigo")
-    rules = await _put(
-        client,
-        sup,
-        await _get(client, sup),
-        completion_gain=7,
-        on_time_gain=3,
-        late={"mode": "deduct", "points": 4},
-        min_balance="negative",
-        arrival_tolerance=15,
-        arrival_time="server",
-    )
+    rules = await _put(client, sup, await _get(client, sup), **RULE_VALUES)
     await _approve(client, sup, rules, *level_rules.RULE_KEYS)
     await sql(
         engine,
@@ -592,7 +567,7 @@ async def test_badge_and_since_come_from_the_ledger(
     }
     r = await client.get(f"{API}/technicians", headers=world.supervisor.headers)
     assert r.status_code == 200, r.text
-    listed = {row["id"]: row["level"] for row in r.json()["items"]}
+    listed = {row["id"]: row["level"] for row in r.json()}
     assert listed[str(gama.user.id)]["tier"] == "diamond"
     assert listed[str(alfa.user.id)]["at_risk"] is False
 
@@ -667,7 +642,7 @@ async def test_twelve_month_level_is_archived(
     assert (r.status_code, r.json()) == (409, ARCHIVED)
     r = await client.get(f"{API}/technicians", headers=sup)
     assert r.status_code == 200, r.text
-    assert {row["level"]["tier"] for row in r.json()["items"]} == {"bronze"}
+    assert {row["level"]["tier"] for row in r.json()} == {"bronze"}
     async with engine.connect() as conn:
         assert await conn.scalar(text("SELECT count(*) FROM technician_levels")) == 0
 
@@ -780,4 +755,3 @@ def test_occurrence_and_reasons() -> None:
     assert level_hooks.CORRECTION_REASON.format(code="OS-000123", seq=2) == (
         "Correção do técnico da atividade 2 da OS-000123"
     )
-    assert UserRole.TECHNICIAN in {UserRole.TECHNICIAN}
