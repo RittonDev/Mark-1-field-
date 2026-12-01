@@ -3410,7 +3410,8 @@ export type ArrivalSource = "app" | "app_offline" | "central" | "fieldcontrol";
  * Uma atividade da OS (GET /tickets/{id}/activities, em ordem de `seq`): a OS é a missão, cada ida do técnico é uma
  * atividade. `technician_name`: só do Field Control sem cadastro achado. Os `*_declared_at`: a hora que o aparelho marcou
  * sem internet. `times_corrected`: o horário antigo e o novo de cada campo que a central corrigiu (numa 2ª correção, o
- * antigo continua o original).
+ * antigo continua o original). `technician_role`: o papel de agora do cadastro do responsável (nulo sem cadastro); só
+ * o técnico tem ficha, e o responsável pode ser da gestão (quem assumiu a OS, o escritório no Field Control).
  */
 export interface TicketActivity {
   id: UUID;
@@ -3445,6 +3446,7 @@ export interface TicketActivity {
   corrected_by: Ref | null;
   times_corrected: Partial<Record<"en_route" | "arrival" | "finished", [ISODate, ISODate]>> | null;
   times_corrected_at: ISODate | null;
+  technician_role: UserRole | null;
 }
 
 // --------------------------------------------------------------------------- elo por pontos: abertura (Etapa 2)

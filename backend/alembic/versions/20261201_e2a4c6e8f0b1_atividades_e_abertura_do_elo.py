@@ -19,8 +19,10 @@ models/ticket_activity, os checks de models/level_opening e o nome da FK de mode
 tests/test_activities_migration.py confere. Todos os nomes de restrição vão escritos (o passo também
 roda sem a convenção do env.py).
 
-O downgrade tira a FK e o índice do livro e apaga as tabelas na ordem inversa (só antes da ativação:
-as atividades gravadas pelos ganchos se perdem e a nova subida remonta pelo histórico).
+O downgrade tira a FK e o índice do livro e apaga as tabelas na ordem inversa, só antes da ativação
+(as atividades gravadas pelos ganchos e as revisões da abertura se perdem, e a nova subida remonta
+pelo histórico). Depois da ativação (uma linha em level_openings ou um lançamento do livro com
+activity_id), recusa com RuntimeError antes de apagar qualquer coisa.
 
 Revision ID: e2a4c6e8f0b1
 Revises: d9e1f3a5b7c2
@@ -77,6 +79,17 @@ def _mark_all() -> int:
     """Toda OS que já existe ganha a marca do histórico. Rodar de novo não marca nada (0)."""
     result = op.get_bind().execute(MARK_ALL)
     return max(result.rowcount or 0, 0)
+
+
+# A descida recusa depois da ativação do elo: a abertura registrada ou um lançamento do livro que
+# aponta para uma atividade.
+ACTIVATED = sa.text(
+    "SELECT EXISTS (SELECT 1 FROM level_openings)"
+    f" OR EXISTS (SELECT 1 FROM {LEDGER} WHERE activity_id IS NOT NULL)"
+)
+REFUSAL = (
+    "O elo por pontos já foi ativado: a e2a4c6e8f0b1 não desce (o livro aponta para as atividades)"
+)
 
 
 # ------------------------------------------------------------------ colunas comuns
@@ -279,6 +292,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Depois da ativação não há volta: recusa antes de apagar qualquer coisa (sem isso a descida
+    # passava, o livro ficava apontando para atividades que não existem e a subida seguinte falhava
+    # na FK do livro, com a API sem subir).
+    if op.get_bind().execute(ACTIVATED).scalar():
+        raise RuntimeError(REFUSAL)
     op.drop_constraint(op.f(LEDGER_ACTIVITY_FK), LEDGER, type_="foreignkey")
     op.drop_index(op.f(LEDGER_ACTIVITY_INDEX), table_name=LEDGER)
     op.drop_index(op.f("ix_level_opening_records_ticket_id"), table_name="level_opening_records")

@@ -1,8 +1,9 @@
 // Página "Abertura do elo" (Configurações › Elo, Etapa 2): os filtros na URL, as linhas e os textos da Situação, das
-// categorias, da conciliação e das revisões, a tabela de Técnicos (busca, chips e ordem), as duas planilhas, as ações da
-// barra de selecionadas, por que a ativação está travada e o passo da preparação do histórico. Puro e só com
-// `import type` (a sonda tests/level-opening.test.mjs roda direto no Node): os rótulos de lib/constants.ts e as datas de
-// lib/format.ts chegam pelos parâmetros (a tela passa os de lá; a sonda, os mesmos). Só a central vê pontos.
+// categorias, da conciliação, dos nomes repetidos e das revisões, a tabela de Técnicos (busca, chips e ordem), as duas
+// planilhas, as ações da barra de selecionadas, os erros que releem a página, por que a ativação está travada e o passo
+// da preparação do histórico. Puro e só com `import type` (a sonda tests/level-opening.test.mjs roda direto no Node): os
+// rótulos de lib/constants.ts e as datas de lib/format.ts chegam pelos parâmetros (a tela passa os de lá; a sonda, os
+// mesmos). Só a central vê pontos.
 
 import type {
   ActivityResult,
@@ -364,12 +365,25 @@ export function contextText(c: NonNullable<LevelOpening["context"]>): string {
   return `${base} · ${activities}${results.length ? `: ${results.join(", ")}` : ""}`;
 }
 
-/** "Nomes repetidos: {n} nomes aparecem em mais de um cadastro." e a orientação. */
-export function repeatedNamesText(n: number): { strong: string; rest: string } {
+/**
+ * "Nomes repetidos: {n} nomes aparecem em mais de um cadastro." e, com `guide`, a orientação "Para contar os atendimentos
+ * no cadastro certo, filtre pelo técnico e use Contar." (a tela passa `guide` só com Editar, antes da ativação e fora da
+ * preparação: sem isso não há Contar).
+ */
+export function repeatedNamesText(n: number, guide: boolean): { strong: string; rest: string } {
+  const names = `${countText(n, "nome aparece", "nomes aparecem")} em mais de um cadastro.`;
   return {
     strong: "Nomes repetidos:",
-    rest: `${countText(n, "nome aparece", "nomes aparecem")} em mais de um cadastro. Para contar os atendimentos no cadastro certo, filtre pelo técnico e use Contar.`,
+    rest: guide ? `${names} Para contar os atendimentos no cadastro certo, filtre pelo técnico e use Contar.` : names,
   };
+}
+
+/**
+ * Os considerados de um cadastro dos nomes repetidos ("1 considerado", "12 considerados"); durante a preparação, null (a
+ * API manda 0: a simulação ainda não existe, e o 0 seria falso).
+ */
+export function repeatedCountText(counted: number, preparing: boolean): string | null {
+  return preparing ? null : countText(counted, "considerado", "considerados");
 }
 
 // --------------------------------------------------------------------------- revisões
@@ -402,6 +416,18 @@ export function reasonProblem(reason: string): string | null {
 /** O `seen` do pedido: a revisão que a tela mostrou de cada marcada (`decided_at` ou null). */
 export function seenOf(records: readonly Pick<LevelOpeningRecord, "activity_id" | "review">[]): Record<UUID, ISODate | null> {
   return Object.fromEntries(records.map((r) => [r.activity_id, r.review?.at ?? null]));
+}
+
+/** Os erros em que o que a tela mostra ficou velho: OS novas por montar, o elo ativado ou outra pessoa revisou. */
+const RELOADS_OPENING: ReadonlySet<string> = new Set(["LEVEL_HISTORY_NOT_READY", "LEVEL_OPENING_CLOSED", "LEVEL_OPENING_REVIEW_CHANGED"]);
+
+/**
+ * O erro de uma revisão (o diálogo e o "Voltar ao padrão") que relê a página: o toast com a mensagem, a página relida e o
+ * diálogo fechado. 422 `LEVEL_HISTORY_NOT_READY` (marca nova depois que a simulação apareceu: a página volta a
+ * "Preparando"), 422 `LEVEL_OPENING_CLOSED` (ativado em outra tela) e 409 `LEVEL_OPENING_REVIEW_CHANGED`.
+ */
+export function reloadsOpening(code: string | null | undefined): boolean {
+  return code ? RELOADS_OPENING.has(code) : false;
 }
 
 // --------------------------------------------------------------------------- barra de selecionadas

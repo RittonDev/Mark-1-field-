@@ -2,7 +2,8 @@
 
 pull: delta por `updated_at` desde o último `server_time` recebido.
 push: lote de operações feitas offline, idempotentes por `client_op_id`;
-cada operação roda num SAVEPOINT, então uma rejeitada não derruba as outras.
+cada operação roda num SAVEPOINT, então uma rejeitada não derruba as outras. Impasse com outra
+gravação derruba o lote inteiro (503 CONCURRENT_WRITE, nada gravado), e o app reenvia.
 """
 
 import contextlib
@@ -12,12 +13,13 @@ from datetime import datetime, timedelta
 
 from pydantic import ValidationError
 from sqlalchemy import and_, or_, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.enums import TicketEventType, UserRole
 from app.db.base import utcnow
+from app.db.errors import retryable
 from app.models import SyncOperation, Ticket, TicketComment, TicketEvent, TicketWorklog, User
 from app.schemas.forms import TicketFormAnswers
 from app.schemas.part_request import PartRequestIn
@@ -236,7 +238,9 @@ async def _attempt(
 
     Nenhum erro de uma operação derruba o lote: o que não é regra de negócio (dado que o banco
     recusa, defeito) vira "rejeitada" com um texto simples e fica no log. Sem isso o lote voltava
-    com 500, o app reenviava para sempre e deixava de receber OS novas.
+    com 500, o app reenviava para sempre e deixava de receber OS novas. A exceção é o impasse e a
+    falha de serialização com outra gravação (40P01, 40001, `db.errors.retryable`): sobem, e o
+    lote inteiro volta com 503 para o app reenviar (repetir resolve).
     """
     try:
         async with db.begin_nested():
@@ -252,6 +256,15 @@ async def _attempt(
         return "rejected", str(exc), False
     except DomainError as exc:
         return "rejected", str(exc), True
+    except DBAPIError as exc:
+        if retryable(exc):
+            # Impasse ou falha de serialização com outra gravação (40P01, 40001): sobe, o push
+            # inteiro responde 503 CONCURRENT_WRITE sem gravar nada (nem as operações anteriores
+            # do lote) e o app reenvia o lote, idempotente por client_op_id. Como "rejeitada", o
+            # app descartaria a ação do técnico.
+            raise
+        log.exception("Falha ao aplicar a operação %s (%s)", op.client_op_id, op.type)
+        return "rejected", UNEXPECTED, True
     except Exception:
         log.exception("Falha ao aplicar a operação %s (%s)", op.client_op_id, op.type)
         return "rejected", UNEXPECTED, True

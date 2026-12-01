@@ -12,9 +12,10 @@ nenhuma.
 Nova atividade de T em t: `seq` = máximo + 1, nativa, os auxiliares de agora sem T, aberta em t; a
 agenda da OS só entra se não venceu (início ≥ t), com o carimbo t.
 - R1 `assignee_changed` (o responsável muda; trocar só o grupo não conta): OS resolvida ou
-  fechada → corrige a última concluída (técnico novo, fora dos auxiliares,
-  `corrected_from/at/by`; efeito "corrigida"); cancelada → nada; aberta → fecha a aberta como
-  `reassigned` e abre a do novo.
+  fechada → corrige a última concluída (técnico novo, ou nenhum; fora dos auxiliares;
+  `corrected_from` = o técnico dela antes, ou o "era" que ela já tinha quando estava sem técnico,
+  e nulo quando volta para quem era; `corrected_at/by`; efeito "corrigida"); cancelada → nada;
+  aberta → fecha a aberta como `reassigned` e abre a do novo.
 - R2 `status_changed`: → en_route e → in_progress garantem a aberta e marcam a 1ª saída e a 1ª
   chegada (pelo app, pelo app sem internet ou pela central); de em campo (en_route, in_progress,
   on_hold_*) → assigned, scheduled, new ou triage: a aberta iniciada fecha `rescheduled` e abre
@@ -297,7 +298,13 @@ def assignee_changed(
     actor_id: uuid.UUID | None = None,
 ) -> list[Effect]:
     """R1: o responsável da OS passou a `new_id` (`facts.status` = a situação antes de qualquer
-    mudança de status da mesma atribuição)."""
+    mudança de status da mesma atribuição).
+
+    Na OS resolvida ou fechada, a última concluída passa a `new_id` (nulo: fica sem técnico, como
+    quando a central limpa o responsável porque ninguém atendeu). O "era" (`corrected_from_id`) é o
+    técnico dela antes; se ela estava sem técnico (passou por "sem técnico"), fica o "era" que ela
+    já tinha, e some quando ela volta para quem era. O efeito "corrigida" leva o técnico dela antes
+    e o novo."""
     if facts.status in DONE_STATES:
         done = last_completed(rows)
         if done is None:
@@ -306,8 +313,9 @@ def assignee_changed(
         before = done.technician_id
         if before == new_id:
             return []
+        was = before if before is not None else done.corrected_from_id
         done.technician_id = new_id
-        done.corrected_from_id = before
+        done.corrected_from_id = was if was != new_id else None
         done.corrected_at = at
         done.corrected_by_id = actor_id
         return [Corrected(done, before, new_id)]
@@ -743,7 +751,8 @@ async def build_pending(db: AsyncSession, ticket: Ticket) -> bool:
 
 
 async def listing(db: AsyncSession, ticket_id: uuid.UUID) -> list[TicketActivityOut]:
-    """As atividades da OS em ordem de `seq`, com os nomes (uma consulta de usuários)."""
+    """As atividades da OS em ordem de `seq`, com os nomes e o papel de agora do responsável de
+    cada uma (uma consulta de usuários): a aba só leva à ficha de técnico com "technician"."""
     rows = await load_rows(db, ticket_id)
     wanted: set[uuid.UUID] = set()
     for row in rows:
@@ -758,14 +767,20 @@ async def listing(db: AsyncSession, ticket_id: uuid.UUID) -> list[TicketActivity
             if i is not None
         )
     names: dict[uuid.UUID, str] = {}
+    roles: dict[uuid.UUID, UserRole] = {}
     if wanted:
-        found = await db.execute(select(User.id, User.name).where(User.id.in_(wanted)))
-        names = {user_id: name for user_id, name in found.all()}
+        found = await db.execute(select(User.id, User.name, User.role).where(User.id.in_(wanted)))
+        for user_id, name, role in found.all():
+            names[user_id] = name
+            roles[user_id] = role
 
     def ref(user_id: uuid.UUID | None) -> Ref | None:
         if user_id is None or user_id not in names:
             return None
         return Ref(id=user_id, name=names[user_id])
+
+    def role_of(user_id: uuid.UUID | None) -> UserRole | None:
+        return roles.get(user_id) if user_id is not None else None
 
     out: list[TicketActivityOut] = []
     for row in rows:
@@ -797,6 +812,7 @@ async def listing(db: AsyncSession, ticket_id: uuid.UUID) -> list[TicketActivity
                 corrected_by=ref(row.corrected_by_id),
                 times_corrected=row.times_corrected,
                 times_corrected_at=row.times_corrected_at,
+                technician_role=role_of(row.technician_id),
             )
         )
     return out

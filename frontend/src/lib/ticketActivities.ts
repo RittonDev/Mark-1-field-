@@ -1,9 +1,9 @@
-// Aba "Atividades" da OS (elo por pontos, Etapa 2): cada atividade (a visita) em texto, do jeito que a aba mostra. Puro e
-// só com `import type` (a sonda tests/ticket-activities.test.mjs roda direto no Node): as horas saem pelos formatadores de
-// lib/format.ts que a tela passa, os rótulos dos resultados vêm de ACTIVITY_RESULT (lib/constants.ts) e o limite de
-// "longe da loja" é a cópia do de components/ticket/geo.ts, que a sonda confere.
+// Aba "Atividades" da OS (elo por pontos, Etapa 2): cada atividade (a visita) em texto, do jeito que a aba mostra, e o
+// vazio da aba. Puro e só com `import type` (a sonda tests/ticket-activities.test.mjs roda direto no Node): as horas saem
+// pelos formatadores de lib/format.ts que a tela passa, os rótulos dos resultados vêm de ACTIVITY_RESULT (lib/constants.ts)
+// e o limite de "longe da loja" é a cópia do de components/ticket/geo.ts, que a sonda confere.
 
-import type { ActivityResult, ISODate, TicketActivity, UUID } from "./types";
+import type { ActivityResult, ISODate, TicketActivity, TicketStatus, UUID } from "./types";
 
 /** Acima disso a chegada fica "longe da loja" (= FAR_FROM_STORE_M de components/ticket/geo.ts). */
 export const ACTIVITY_FAR_M = 1000;
@@ -28,12 +28,22 @@ export interface ActivityPart {
   title?: string;
 }
 
+/**
+ * O responsável da atividade: com cadastro (`id`), só o nome do Field Control (sem `id`) ou "Sem técnico". `linkable`: o
+ * cadastro é de técnico (só ele tem ficha); o da gestão fica só com o nome.
+ */
+export interface ActivityTechnician {
+  id: UUID | null;
+  name: string;
+  linkable: boolean;
+}
+
 /** A atividade como a aba mostra. */
 export interface ActivityView {
   /** "Atividade 2". */
   title: string;
-  /** O responsável: com cadastro (`id`: o link da ficha), só o nome do Field Control (sem `id`) ou "Sem técnico". */
-  technician: { id: UUID | null; name: string };
+  /** O responsável (o link da ficha só com `linkable`). */
+  technician: ActivityTechnician;
   /** "e mais 2" (os auxiliares durante a atividade) e os nomes deles; vazio sem auxiliar. */
   helpers: { text: string; names: string[] };
   /** "Concluída", "Improdutiva". */
@@ -59,11 +69,30 @@ const metersAway = (meters: number) => `a ${Math.round(meters).toLocaleString("p
 /** "a 3,4 km da loja": a distância de quem chegou longe (no `title`). */
 const kmAway = (meters: number) => `a ${(meters / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} km da loja`;
 
-/** O responsável: o cadastro, o nome que veio do Field Control (sem cadastro achado) ou "Sem técnico". */
-export function activityTechnician(a: Pick<TicketActivity, "technician" | "technician_name">): { id: UUID | null; name: string } {
-  if (a.technician) return { id: a.technician.id, name: a.technician.name };
+/**
+ * O responsável: o cadastro, o nome que veio do Field Control (sem cadastro achado) ou "Sem técnico". Link da ficha só
+ * para o técnico: o responsável da gestão (o analista que assumiu a OS, o e-mail do escritório no Field Control) não tem
+ * ficha, e o link daria "Técnico não encontrado".
+ */
+export function activityTechnician(a: Pick<TicketActivity, "technician" | "technician_name" | "technician_role">): ActivityTechnician {
+  if (a.technician) return { id: a.technician.id, name: a.technician.name, linkable: a.technician_role === "technician" };
   const name = (a.technician_name ?? "").trim();
-  return { id: null, name: name || NO_TECHNICIAN };
+  return { id: null, name: name || NO_TECHNICIAN, linkable: false };
+}
+
+/** As situações em que a OS acabou (resolvida, fechada, cancelada): a atividade não começa mais sozinha. */
+const ENDED: ReadonlySet<TicketStatus> = new Set(["resolved", "closed", "cancelled"]);
+
+/**
+ * O vazio da aba: "Nenhuma atividade ainda." e, só com a OS aberta, "A atividade começa quando a OS ganha um técnico.".
+ * Na OS resolvida, fechada ou cancelada a 2ª linha não vale (corrigir quem atendeu sem visita concluída não abre
+ * atividade, e a OS cuja montagem pelo histórico falhou também chega vazia): fica só o título.
+ */
+export function activitiesEmpty(status: TicketStatus): { title: string; description: string | null } {
+  return {
+    title: "Nenhuma atividade ainda.",
+    description: ENDED.has(status) ? null : "A atividade começa quando a OS ganha um técnico.",
+  };
 }
 
 /**

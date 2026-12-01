@@ -132,8 +132,15 @@ function OpeningBody({
           <OpeningRecords opening={opening} query={query} onChange={onChange} />
         </>
       )}
-      {/* Durante a montagem não há situações para mostrar: os cadastros ficam só com o link da ficha. */}
-      <OpeningRepeatedNames groups={opening.repeated_names} technicians={opening.technicians} onPick={preparing ? undefined : onPick} />
+      {/* Durante a montagem não há situações nem considerados para mostrar: os cadastros ficam só com o link da ficha. A
+          frase de usar o Contar só vale com Editar, antes da ativação e fora da montagem. */}
+      <OpeningRepeatedNames
+        groups={opening.repeated_names}
+        technicians={opening.technicians}
+        preparing={preparing}
+        guide={opening.can_edit && !opening.active && !preparing}
+        onPick={preparing ? undefined : onPick}
+      />
     </div>
   );
 }

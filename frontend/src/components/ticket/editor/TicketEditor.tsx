@@ -970,7 +970,7 @@ export function TicketEditor({
         {tab !== "geral" ? (
           <div key={tab} role="tabpanel" id={`${tabsId}-panel-${tab}`} aria-labelledby={`${tabsId}-tab-${tab}`} className="animate-enter">
             {tab === "prazos" ? <DeadlinesTab ticket={ticket} onFixTimes={() => setTimesOpen(true)} /> : null}
-            {tab === "atividades" ? <ActivitiesTab ticketId={ticket.id} /> : null}
+            {tab === "atividades" ? <ActivitiesTab ticketId={ticket.id} status={ticket.status} /> : null}
             {tab === "localizacao" ? <LocationTab ticket={ticket} /> : null}
             {tab === "vinculos" ? <LinksTab ticket={ticket} /> : null}
             {tab === "orcamentos" && canQuotes ? <QuotesCard ticket={ticket} /> : null}

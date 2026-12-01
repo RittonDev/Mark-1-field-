@@ -9,14 +9,17 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
-from app.core.enums import ActivityResult, ActivitySource, ArrivalSource
+from app.core.enums import ActivityResult, ActivitySource, ArrivalSource, UserRole
 from app.schemas.common import Ref
 
 
 class TicketActivityOut(BaseModel):
     """Uma atividade da OS, na ordem (`seq`). `technician`: o responsável dela (com cadastro);
     `technician_name`: só no Field Control sem técnico achado. `times_corrected`: {"en_route" |
-    "arrival" | "finished": [antigo, novo]} (ISO) dos campos que a central corrigiu."""
+    "arrival" | "finished": [antigo, novo]} (ISO) dos campos que a central corrigiu.
+    `technician_role`: o papel de agora do cadastro de `technician` (nulo sem cadastro): a gestão
+    também atende (o analista que assume a OS, o autor de escritório do Field Control), e a aba só
+    leva à ficha de técnico com "technician"."""
 
     id: uuid.UUID
     seq: int
@@ -43,3 +46,4 @@ class TicketActivityOut(BaseModel):
     corrected_by: Ref | None
     times_corrected: dict[str, list[str]] | None
     times_corrected_at: datetime | None
+    technician_role: UserRole | None

@@ -7,6 +7,16 @@ só o efeito e vai para o log; impasse e falha de serialização sobem (a opera�
 `level_rules.approve` chama `recategorize` (faixas de pontos aprovadas com o elo ativo) e o ganho e
 a correção chamam `ensure_opening` (abertura de quem chega depois da ativação).
 
+O ganho segue o técnico da atividade. A correção estorna o ganho que vale do técnico antigo e dá ao
+novo os pontos da regra dele; sem esse ganho (o antigo nulo, da gestão ou já estornado), o novo
+ganha pelas conclusões estornadas da atividade ou, sem nenhuma, como na conclusão. Assim A → gestão
+→ A, A → ninguém → A e a visita concluída pela gestão e corrigida para o técnico terminam com o
+ganho no técnico certo. "Antes da ativação" é estar no registro da abertura
+(`level_opening_records`), nunca a hora do fim: a atividade recebida na ativação não ganha pela
+correção (corrigir a abertura é da Etapa 5), mas a conclusão que esperou a trava da ativação
+(termina antes dela e fica fora do registro) e a que "Corrigir horários" levou para antes dela
+ganham.
+
 Travas, nesta ordem: a linha da OS (o `prepare` da operação), a compartilhada das regras e os
 técnicos (`level-points:{id}`, em ordem de id). Todo efeito pega a compartilhada ANTES de ler se o
 elo está ativo, também com o elo inativo: inativo, só pega a trava, lê o documento e sai. Assim a
@@ -27,7 +37,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.enums import LevelEntryKind, OpeningRecordStatus, UserRole
-from app.models import LevelOpeningRecord, Ticket, TicketActivity, User
+from app.models import LevelOpeningRecord, TechnicianLevelEntry, Ticket, TicketActivity, User
 from app.schemas.ticket import format_ticket_code
 from app.services import level_ledger, level_rules
 from app.services.errors import CodedError
@@ -35,6 +45,7 @@ from app.services.errors import CodedError
 log = logging.getLogger(__name__)
 
 K = LevelEntryKind
+E = TechnicianLevelEntry
 
 COMPLETION_REASON = "Atendimento concluído: {code} · atividade {seq}"
 CORRECTION_REASON = "Correção do técnico da atividade {seq} da {code}"
@@ -73,6 +84,19 @@ def _completion_reason(ticket: Ticket, activity: TicketActivity) -> str:
     return COMPLETION_REASON.format(code=format_ticket_code(ticket.number), seq=activity.seq)
 
 
+def _gain(effective: Mapping[str, Any]) -> int | None:
+    """O ganho aprovado por conclusão quando é um inteiro maior que 0; None senão (nada lança)."""
+    gain = effective.get("completion_gain")
+    if isinstance(gain, bool) or not isinstance(gain, int) or gain <= 0:
+        return None
+    return gain
+
+
+def _rule_points(points: int, rule_points: int | None) -> int:
+    """Os pontos da regra de um lançamento: `rule_points` quando houver, senão `points`."""
+    return points if rule_points is None else rule_points
+
+
 async def on_completed(
     db: AsyncSession, ticket: Ticket, activity: TicketActivity, now: datetime
 ) -> None:
@@ -87,8 +111,8 @@ async def on_completed(
     technician = await _technician(db, activity.technician_id)
     if technician is None or activity.arrived_at is None:
         return
-    gain = rules[1].get("completion_gain")
-    if isinstance(gain, bool) or not isinstance(gain, int) or gain <= 0:
+    gain = _gain(rules[1])
+    if gain is None:
         return
     await level_ledger.lock(db, technician.id)
     await ensure_opening(db, technician)
@@ -109,6 +133,43 @@ async def on_completed(
             raise
 
 
+async def _points_without_the_old_gain(
+    db: AsyncSession, activity: TicketActivity, effective: Mapping[str, Any]
+) -> int | None:
+    """Os pontos do técnico novo quando o antigo não tem ganho que vale; None = nada a lançar.
+    Lê as conclusões desta atividade no livro (pelo índice de `activity_id`; nunca pela ocorrência
+    nem pelo `seq`, que é de cada técnico) e os estornos delas:
+    - alguma ainda vale (de outro técnico): log e nada (o livro já tem a conclusão; não duplica);
+    - há conclusões, todas estornadas: os pontos da regra da última;
+    - nenhuma: a atividade no registro da ativação não ganha (corrigir a abertura é da Etapa 5),
+      nem sem chegada (a fila da Etapa 3, como na conclusão), nem com o ganho aprovado que não é
+      maior que 0; senão, o ganho aprovado."""
+    gains = (
+        await db.execute(
+            select(E.id, E.points, E.rule_points)
+            .where(E.activity_id == activity.id, E.kind == K.COMPLETION)
+            .order_by(E.created_at, E.generation)
+        )
+    ).all()
+    if gains:
+        ids = [gain_id for gain_id, _, _ in gains]
+        undone = set(await db.scalars(select(E.reverses_id).where(E.reverses_id.in_(ids))))
+        if any(gain_id not in undone for gain_id in ids):
+            log.warning(
+                "Elo: a atividade %s ainda tem uma conclusão que vale no livro; a correção não lança",
+                activity.id,
+            )
+            return None
+        _, points, rule_points = gains[-1]
+        return _rule_points(points, rule_points)
+    received = await db.scalar(
+        select(LevelOpeningRecord.activity_id).where(LevelOpeningRecord.activity_id == activity.id)
+    )
+    if received is not None or activity.arrived_at is None:
+        return None
+    return _gain(effective)
+
+
 async def on_corrected(
     db: AsyncSession,
     ticket: Ticket,
@@ -118,35 +179,46 @@ async def on_corrected(
     actor: User | None,
     now: datetime,
 ) -> None:
-    """O técnico de uma atividade concluída mudou de `old_id` para `new_id`: o estorno do ganho
-    do antigo e o lançamento para o novo (com o elo ativo). Trava compartilhada → ativo → os dois
-    técnicos em ordem de id → o ganho que vale do antigo (sem ele, concluída antes da ativação ou
-    ganho 0: nada) → o estorno ("Correção do técnico da atividade 2 da OS-000123", quem corrigiu;
-    vale mesmo que o antigo não seja mais técnico) → o novo com papel técnico: a abertura dele, se
-    falta, e o ganho com os pontos da regra do original. O novo sem papel técnico (da gestão) ou
-    sem ninguém: só o estorno. De volta ao antigo, o ganho dele entra na geração seguinte."""
-    if await _active_rules(db) is None:
+    """O técnico de uma atividade concluída mudou de `old_id` para `new_id` (os dois podem ser
+    nulos: o responsável tirado de OS resolvida ou fechada, ou a concluída sem técnico), com o elo
+    ativo. Trava compartilhada → ativo (senão sai) → os técnicos não nulos em ordem de id → sem
+    autor, log e sai antes de gravar. Depois:
+    - com o ganho que vale do antigo (`completion:{atividade}:{antigo}`, a última geração sem
+      estorno): o estorno ("Correção do técnico da atividade 2 da OS-000123", quem corrigiu; vale
+      mesmo que o antigo não seja mais técnico), e os pontos do novo são os da regra dele;
+    - sem ele (o antigo nulo, da gestão ou já estornado): sem estorno, os pontos saem das
+      conclusões desta atividade no livro (`_points_without_the_old_gain`).
+    O novo com papel técnico: a abertura dele, se falta, e `completion:{atividade}:{novo}` com
+    esses pontos, quem corrigiu e o motivo da conclusão; nulo ou sem papel técnico (da gestão): só
+    o estorno, se houve. De volta a quem já ganhou, a geração seguinte dele, no lugar."""
+    rules = await _active_rules(db)
+    if rules is None:
         return
     for technician_id in sorted({i for i in (old_id, new_id) if i is not None}):
         await level_ledger.lock(db, technician_id)
-    if old_id is None:
-        return
-    entry = await level_ledger.valid_entry(db, completion_occurrence(activity.id, old_id))
-    if entry is None:
-        return
     if actor is None:
-        # O estorno pede autor (quem corrigiu); a correção sempre vem de alguém.
+        # O estorno e o ganho da correção pedem autor (quem corrigiu); a correção sempre vem de
+        # alguém.
         log.warning("Elo: a correção da atividade %s chegou sem autor", activity.id)
         return
-    code = format_ticket_code(ticket.number)
-    await level_ledger.reverse(
-        db, entry.id, reason=CORRECTION_REASON.format(seq=activity.seq, code=code), actor=actor
-    )
+    entry = None
+    if old_id is not None:
+        entry = await level_ledger.valid_entry(db, completion_occurrence(activity.id, old_id))
+    points: int | None
+    if entry is not None:
+        code = format_ticket_code(ticket.number)
+        await level_ledger.reverse(
+            db, entry.id, reason=CORRECTION_REASON.format(seq=activity.seq, code=code), actor=actor
+        )
+        points = _rule_points(entry.points, entry.rule_points)
+    else:
+        points = await _points_without_the_old_gain(db, activity, rules[1])
+    if points is None:
+        return
     technician = await _technician(db, new_id)
     if technician is None:
         return
     await ensure_opening(db, technician)
-    points = entry.rule_points if entry.rule_points is not None else entry.points
     await level_ledger.post(
         db,
         technician,

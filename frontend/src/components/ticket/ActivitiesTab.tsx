@@ -10,8 +10,8 @@ import { api } from "@/lib/api";
 import { ACTIVITY_RESULT } from "@/lib/constants";
 import { dayKey, formatShort, formatTime } from "@/lib/format";
 import { useCan } from "@/lib/permissions";
-import { type ActivityFormat, activityView, NO_TECHNICIAN } from "@/lib/ticketActivities";
-import type { TicketActivity, UUID } from "@/lib/types";
+import { activitiesEmpty, type ActivityFormat, activityView, NO_TECHNICIAN } from "@/lib/ticketActivities";
+import type { TicketActivity, TicketStatus, UUID } from "@/lib/types";
 
 /** As horas da aba com os formatadores de lib/format.ts (o dia e a hora no fuso da operação). */
 const FORMAT: ActivityFormat = { short: formatShort, time: formatTime, day: dayKey };
@@ -39,7 +39,8 @@ function ActivityItem({ activity, canTechnicians }: { activity: TicketActivity; 
       <p className="text-sm text-ink">
         <span className="font-bold">{view.title}</span>
         {" · "}
-        {technician.id && canTechnicians ? (
+        {/* Ficha só de técnico: o responsável da gestão fica com o nome (sem link). */}
+        {technician.id && technician.linkable && canTechnicians ? (
           <TechnicianLink id={technician.id} className={NAME_LINK}>
             {technician.name}
           </TechnicianLink>
@@ -90,14 +91,16 @@ function ActivitiesSkeleton() {
 
 /**
  * Aba "Atividades" da OS (só leitura): cada ida do técnico, como no Field Control (a OS é a missão; a atividade, a
- * visita). Quem atendeu (link da ficha com acesso a Técnicos), como terminou, o combinado e o realizado, a hora que o
- * aparelho marcou sem internet, a distância até a loja na chegada e as correções da central.
+ * visita). Quem atendeu (link da ficha do técnico com acesso a Técnicos), como terminou, o combinado e o realizado, a hora
+ * que o aparelho marcou sem internet, a distância até a loja na chegada e as correções da central. `status`: a situação
+ * da OS (o vazio da OS encerrada não diz que a atividade começa quando ela ganha um técnico).
  */
-export function ActivitiesTab({ ticketId }: { ticketId: UUID }) {
+export function ActivitiesTab({ ticketId, status }: { ticketId: UUID; status: TicketStatus }) {
   const activities = useTicketActivities(ticketId);
   // A ficha do técnico é da tela Técnicos: sem ela, o nome fica em texto.
   const canTechnicians = useCan("base.technicians");
   const items = activities.data ?? [];
+  const empty = activitiesEmpty(status);
   return (
     <Card>
       {activities.isLoading ? (
@@ -107,12 +110,7 @@ export function ActivitiesTab({ ticketId }: { ticketId: UUID }) {
           <ErrorBox message={apiErrorText(activities.error)} onRetry={() => void activities.refetch()} />
         </div>
       ) : items.length === 0 ? (
-        <EmptyState
-          size="sm"
-          icon={<Route />}
-          title="Nenhuma atividade ainda."
-          description="A atividade começa quando a OS ganha um técnico."
-        />
+        <EmptyState size="sm" icon={<Route />} title={empty.title} description={empty.description} />
       ) : (
         <ol className="divide-y divide-line" aria-label="Atividades da OS">
           {items.map((activity) => (
