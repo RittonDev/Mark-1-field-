@@ -225,6 +225,17 @@ formato, então vale o mesmo cuidado (o `pg_dump` antes, a migration só no star
 `MEDIA_ROOT/documents/`, para apagar à mão): ver [docs/API.md](docs/API.md#gestão-dos-técnicos-2026-11-26),
 **Publicação**.
 
+A `e2a4c6e8f0b1` (atividades da OS e abertura do elo por pontos, 01/12/2026, depois da `d9e1f3a5b7c2`) cria as
+atividades, as marcas do histórico e as tabelas da abertura, marca todas as OS e liga o livro de pontos às atividades
+(FK de `activity_id`). Vale o mesmo cuidado (o `pg_dump` antes, a migration só no start da API nova, com a antiga
+parada); depois de um `docker cp`, suba com `docker restart` ou `docker compose up -d --build`, nunca `up -d` sem
+`--build` (recria o contêiner pela imagem e joga fora o código copiado). Logo depois de toda subida, confira que não
+há OS sem marca e sem atividade com técnico atribuído. Para voltar, só antes da ativação do elo: o
+`alembic downgrade d9e1f3a5b7c2` com o código novo (perde as atividades gravadas pelos ganchos e as revisões da
+abertura), o código antigo com o arquivo da migration apagado do contêiner e o `alembic current` conferido. Depois da
+ativação, a descida recusa. O roteiro completo está em [docs/API.md](docs/API.md#atividades-da-os-2026-12-01),
+**Publicação e volta**.
+
 ## Pré-visualização ao vivo (web e app)
 
 Para ver as mudanças aparecerem enquanto o código é editado, deixe rodando num terminal:

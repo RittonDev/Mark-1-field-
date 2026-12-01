@@ -293,6 +293,10 @@ Tela própria da operação, como no Field Control (aquela em que, segundo o lev
 Ver `docs/MOBILE_SYNC.md`.
 - `GET /sync/pull?since=<iso>` → `{server_time, tickets:TicketDetail[], comments, worklogs, revoked_ticket_ids}`
 - `POST /sync/push` `{operations:[{client_op_id, type:"transition"|"comment"|"worklog"|"update"|"form_answers"|"unproductive"|"part_request", ticket_id, payload, client_timestamp?}]}` → `{server_time, results:[{client_op_id, status:"applied"|"duplicate"|"rejected"|"conflict", error?, ticket?}]}`
+  - Desde 01/12/2026, uma operação do lote que bate num impasse com outra gravação (40P01 ou 40001) derruba o lote
+    inteiro: 503 `{"detail": "Outra gravação ao mesmo tempo. Tente de novo"}` e nada do lote fica gravado; o app reenvia
+    o lote inteiro (ver [Atividades da OS](#atividades-da-os-2026-12-01), **Montagem e ganchos**). Antes a operação
+    voltava `rejected`.
 - `POST /devices` `{platform:"ios"|"android"|"web", token, app_version?}` → `200 {push:"live"|"simulated"}` (`live`: o provedor entrega push a essa plataforma e o app não repete o aviso com notificação própria; hoje sempre `simulated`, o push ainda não está ligado) · `DELETE /devices/{token}` → 204 (404 para token de outro usuário)
 
 ### Rastreamento do técnico (jornada e GPS)
@@ -3793,19 +3797,20 @@ internet", com a distância se faltava; o fim da última concluída). O horário
 situação, a improdutiva, corrigir horários, o acompanhamento, o aceite da oferta, o cancelamento pelo portal, cada OS do
 fechamento automático, o sync "já aplicada" e o GET das atividades): trava a linha da OS (`SELECT id ... FOR UPDATE`, sem
 reler a OS; a versão segue conferida) e, com a marca sem falha, monta pelo histórico com a OS de antes da operação, os
-eventos nativos anteriores a ela e todos os do Field Control (abaixo, em **Histórico**). Os ganchos rodam nos pontos únicos de escrita (`_change_status`, agora assíncrono, `_assign`,
-`_set_helpers`, a agenda do PATCH e da transição, a improdutiva, os horários corrigidos): OS ainda marcada (falha
-registrada) → não mexem; senão a máquina, as linhas e os efeitos para o livro de pontos (`level_hooks.on_completed` e
-`on_corrected`), cada um no seu SAVEPOINT (erro de regra do livro ou do banco desfaz só o efeito e vai para o log;
-impasse e falha de serialização sobem). No PATCH, a agenda entra depois do técnico e antes dos auxiliares: quem sai
-fica com a agenda dele, a atividade nova pega a já gravada e os auxiliares novos caem nela. O `push` do sync trava as
-linhas de todas as OS do lote, em ordem de id, antes das operações; o fechamento automático trava as OS em ordem de id e
-pula as travadas (a OS em edição fecha na rodada seguinte), conferindo a situação sob a trava. No `push`, o impasse (40P01)
-ou a falha de serialização (40001) de uma operação sobe (`db.errors.retryable`): o lote inteiro responde 503
-`{"detail": "Outra gravação ao mesmo tempo. Tente de novo"}` (o `CONCURRENT_WRITE` de `main.py`, sem `code`) sem gravar
-nada, nem as operações anteriores do lote, nem o registro delas, nem aviso em tempo real; o app mantém a fila e reenvia o
-lote (`SERVER_DOWN` em `mobile/src/lib/sync.ts`; as operações são idempotentes por `client_op_id`). Antes virava
-`rejected`, e o app descartava a ação. Os outros erros de uma operação continuam virando `rejected`.
+eventos nativos anteriores a ela e todos os do Field Control (abaixo, em **Histórico**). Os ganchos rodam nos pontos
+únicos de escrita (`_change_status`, agora assíncrono, `_assign`, `_set_helpers`, a agenda do PATCH e da transição, a
+improdutiva, os horários corrigidos): OS ainda marcada (falha registrada) → não mexem; senão a máquina, as linhas e os
+efeitos para o livro de pontos (`level_hooks.on_completed` e `on_corrected`), cada um no seu SAVEPOINT (erro de regra do
+livro ou do banco desfaz só o efeito e vai para o log; impasse e falha de serialização sobem). No PATCH, a agenda entra
+depois do técnico e antes dos auxiliares: quem sai fica com a agenda dele, a atividade nova pega a já gravada e os
+auxiliares novos caem nela. O `push` do sync trava as linhas de todas as OS do lote, em ordem de id, antes das operações;
+o fechamento automático trava as OS em ordem de id e pula as travadas (a OS em edição fecha na rodada seguinte),
+conferindo a situação sob a trava. No `push`, o impasse (40P01) ou a falha de serialização (40001) de uma operação sobe
+(`db.errors.retryable`): o lote inteiro responde 503 `{"detail": "Outra gravação ao mesmo tempo. Tente de novo"}` (o
+`CONCURRENT_WRITE` de `main.py`, sem `code`) sem gravar nada, nem as operações anteriores do lote, nem o registro delas,
+nem aviso em tempo real; o app mantém a fila e reenvia o lote (`SERVER_DOWN` em `mobile/src/lib/sync.ts`; as operações
+são idempotentes por `client_op_id`). Antes virava `rejected`, e o app descartava a ação. Os outros erros de uma
+operação continuam virando `rejected`.
 
 **Histórico.** A marca (`ticket_activity_backfill`) vem da migração (toda OS que existia) e do importador do Field
 Control (cada OS que ele insere, na mesma transação; a pulada por já existir não é marcada; o `--report` conta as
@@ -4082,8 +4087,10 @@ motivo da revisão; ficam a decisão, o técnico escolhido, quem e quando), como
 nelas dá 403 `QUEUE_FORBIDDEN`. Contagens, totais e conciliação ficam globais.
 
 **Publicação.** Com a API das atividades (migração `e2a4c6e8f0b1`), antes da web; a chave fica desligada. Conferir só
-lendo: a página "Abertura do elo" em "Preparando…" e depois com os números; Configurações › Elo "Ainda não ativo". Depois
-da ativação não há volta (o livro aponta para as atividades).
+lendo: a página "Abertura do elo" em "Preparando…" e depois com os números; Configurações › Elo "Ainda não ativo". O
+roteiro, a conferência das OS sem marca depois de toda subida e a volta (só antes da ativação; perde também as revisões
+da abertura) estão em [Atividades da OS](#atividades-da-os-2026-12-01), **Publicação e volta**. Depois da ativação não
+há volta: a descida da `e2a4c6e8f0b1` recusa (o livro aponta para as atividades).
 
 ## Acesso: perfis por tela e visibilidade de filas
 
