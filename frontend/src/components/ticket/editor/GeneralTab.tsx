@@ -1747,6 +1747,8 @@ export function GeneralView({ ticket }: { ticket: TicketDetail }) {
   const storeAddress = loc ? [loc.address_line, [loc.city, loc.state].filter(Boolean).join(" - ")].filter(Boolean).join(", ") : "";
   const helpers = ticket.helpers ?? [];
   const requester = ticket.requester?.name ?? ticket.requester_name;
+  const deadline = deadlineValue(ticket.deadline_at);
+  const osCoords = coordsText(ticket.latitude, ticket.longitude);
   return (
     <div className="@container flex flex-col gap-4">
       <Card>
@@ -1829,6 +1831,37 @@ export function GeneralView({ ticket }: { ticket: TicketDetail }) {
           <ViewItem label="Descrição da conclusão" wide>
             {longText(ticket.resolution_notes)}
           </ViewItem>
+          {/* Campos da integração: o Prazo sempre; os só de leitura quando a OS tem. */}
+          <ViewItem label="Prazo">{deadline ? formatDate(deadline) : null}</ViewItem>
+          {identificationExtras(ticket).map((item) => (
+            <ViewItem key={item.key} label={item.label}>
+              {item.key === "external" ? <span className="font-mono">{item.value}</span> : item.value}
+            </ViewItem>
+          ))}
+          {ticket.request_ticket ? (
+            <ViewItem label="Solicitação vinculada">
+              <TicketLink
+                ticketId={ticket.request_ticket.id}
+                label={`Abrir a solicitação vinculada ${ticket.request_ticket.code}`}
+                className="rounded font-mono font-semibold text-brand-ink underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-brand/45 focus-visible:outline-none"
+              >
+                {ticket.request_ticket.code}
+              </TicketLink>
+            </ViewItem>
+          ) : null}
+          {osCoords && ticket.latitude != null && ticket.longitude != null ? (
+            <ViewItem label="Coordenadas da OS">
+              <a
+                href={coordsMapsUrl(ticket.latitude, ticket.longitude)}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium text-brand-ink tabular-nums hover:underline"
+                aria-label={`Ver no mapa as coordenadas da OS: ${osCoords}`}
+              >
+                {osCoords}
+              </a>
+            </ViewItem>
+          ) : null}
         </dl>
       </Card>
       <RatingCard ticket={ticket} />

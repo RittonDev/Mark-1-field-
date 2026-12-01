@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, ApiError, type Query, request } from "./api";
 import { DOCUMENT_REFRESH_MS } from "./documents";
+import { OS_CATALOGS, type OsCatalogKind } from "./integration";
 import { TECH_CATALOGS } from "./techCatalog";
 import type {
   AccessCatalog,
@@ -16,11 +17,14 @@ import type {
   DayActivities,
   FavoriteCityDetail,
   FavoritesOut,
+  IntegrationSettings,
   LiveTechnician,
   MapDistances,
   Location,
   Page,
+  ServiceAgreement,
   ServiceType,
+  TaskType,
   Team,
   TechCatalogItem,
   TechCatalogKind,
@@ -345,5 +349,29 @@ export function useCityFavorites(locationId: UUID | null | undefined) {
     enabled: Boolean(locationId),
     staleTime: 5 * 60_000,
     retry: false,
+  });
+}
+
+/**
+ * Acordos de atendimento ou tipos de atividade (Configurações), em ordem alfabética. `includeInactive`: também os
+ * desativados (a lista de Configurações). Chave [service-agreements | task-types, "all" | "active"]: gravar no cadastro
+ * invalida pela primeira parte.
+ */
+export function useOsCatalog(kind: OsCatalogKind, includeInactive = false) {
+  const { path, queryKey } = OS_CATALOGS[kind];
+  return useQuery({
+    queryKey: [queryKey, includeInactive ? "all" : "active"],
+    queryFn: ({ signal }) =>
+      api.get<(ServiceAgreement | TaskType)[]>(path, { include_inactive: includeInactive || undefined }, { signal }),
+    staleTime: LOOKUP_STALE,
+  });
+}
+
+/** A API de integração (só o administrador): ligada ou não e as chaves. Gravar atualiza a chave ["integration"]. */
+export function useIntegration(enabled = true) {
+  return useQuery({
+    queryKey: ["integration"],
+    queryFn: ({ signal }) => api.get<IntegrationSettings>("/integration", undefined, { signal }),
+    enabled,
   });
 }
