@@ -195,15 +195,15 @@ async def test_down_and_up_on_the_driver(engine: AsyncEngine, world: World) -> N
             assert "is_primary" not in location_columns
             index_names = {row[1] for row in down["indexes"]}
             assert not ({M.PRIMARY_INDEX, M.EXTERNAL_ID_INDEX, M.REQUEST_INDEX} & index_names)
-            # O que já existia fica: as OS e os locais, e as linhas iguais das duas tabelas.
-            kept = [row for row in shape["columns"] if row[0] in CHANGED_TABLES]
+            # O que já existia fica: as OS e os locais, e as outras colunas das duas tabelas iguais.
+            added = {("tickets", name) for name in NEW_TICKET_COLUMNS}
+            added.add(("locations", "is_primary"))
             kept = [
                 row
-                for row in kept
-                if row[1] not in NEW_TICKET_COLUMNS
-                and (row[0], row[1]) != ("locations", "is_primary")
+                for row in shape["columns"]
+                if row[0] in CHANGED_TABLES and (row[0], row[1]) not in added
             ]
-            assert [row for row in down["columns"]] == kept
+            assert down["columns"] == kept
             assert await conn.scalar(text("SELECT count(*) FROM tickets")) == 1
             assert await conn.scalar(text("SELECT count(*) FROM locations")) == 1
 
