@@ -1165,6 +1165,8 @@ async def _load(
                 actor_id=row.actor_id,
                 from_value=row.from_value,
                 to_value=row.to_value,
+                # Da nota, só importa se é a da task cancelada no Field Control (a da conclusão
+                # pode ser longa: não vem do banco).
                 note=FC_CANCELLED_NOTE if row.fc_cancel else None,
                 data=row.data if isinstance(row.data, dict) else {},
             )
