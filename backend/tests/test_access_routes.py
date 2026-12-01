@@ -235,6 +235,8 @@ CORE = {
     ("GET", "/tickets/{ticket_id}/comments"),
     ("POST", "/tickets/{ticket_id}/comments"),
     ("GET", "/tickets/{ticket_id}/events"),
+    # Atividades (visitas) da OS, aba do editor (Elo por pontos, Etapa 2).
+    ("GET", "/tickets/{ticket_id}/activities"),
     ("DELETE", "/attachments/{attachment_id}"),
     ("GET", "/tickets/{ticket_id}/forms/suggestions"),
     ("POST", "/tickets/{ticket_id}/forms"),

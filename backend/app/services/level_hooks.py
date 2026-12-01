@@ -1,10 +1,10 @@
 """Elo por pontos (Etapa 2): os efeitos das atividades no livro de pontos.
 
-Os ganchos das atividades (services/ticket_activities.py) despacham os efeitos da máquina para cá,
-cada um no seu SAVEPOINT, depois de gravar as linhas: `on_completed` (efeito "concluída", R2) e
-`on_corrected` (efeito "corrigida", R1). `level_rules.approve` chama `recategorize` (faixas de pontos
-aprovadas com o elo ativo) e o ganho e a correção chamam `ensure_opening` (abertura de quem chega
-depois da ativação).
+Os ganchos das atividades (services/ticket_activities.py) despacham os efeitos da máquina para
+cá, cada um no seu SAVEPOINT, depois de gravar as linhas: `on_completed` (efeito "concluída", R2)
+e `on_corrected` (efeito "corrigida", R1). `level_rules.approve` chama `recategorize` (faixas de
+pontos aprovadas com o elo ativo) e o ganho e a correção chamam `ensure_opening` (abertura de quem
+chega depois da ativação).
 
 Nesta entrega só as assinaturas, sem efeito: o corpo vem na abertura e ativação do elo (o livro só
 lança com o elo ativo, e ninguém ativa antes dela). Os efeitos nunca rodam numa montagem pelo

@@ -2,14 +2,15 @@
 
 level_opening_reviews (`LevelOpeningReview`): a revisão de um atendimento concluído (uma por
 atividade; a nova substitui, "Voltar ao padrão" apaga). Guarda o motivo da exceção e o técnico da
-atividade na hora da revisão: se mudarem, a revisão fica desatualizada. Congeladas depois da ativação.
+atividade na hora da revisão: se mudarem, a revisão fica desatualizada. Congeladas depois da
+ativação.
 
-level_openings (`LevelOpening`): o registro da ativação (uma linha só): o corte, a impressão, as regras
-usadas, os totais e a lista de técnicos da simulação.
+level_openings (`LevelOpening`): o registro da ativação (uma linha só): o corte, a impressão, as
+regras usadas, os totais e a lista de técnicos da simulação.
 
-level_opening_records (`LevelOpeningRecord`): um por atendimento recebido na ativação, com a situação e
-o técnico creditado. Só INSERT. `ticket_id` é cópia sem FK (filtro e máscara de fila): uma FK pegaria
-a linha da OS na ativação.
+level_opening_records (`LevelOpeningRecord`): um por atendimento recebido na ativação, com a
+situação e o técnico creditado. Só INSERT. `ticket_id` é cópia sem FK (filtro e máscara de fila):
+uma FK pegaria a linha da OS na ativação.
 
 A migração e2a4c6e8f0b1 tem cópias dos checks (tests/test_activities_migration.py confere).
 """

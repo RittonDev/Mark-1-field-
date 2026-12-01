@@ -9,10 +9,10 @@ atividade em aberto, dele (uq_ticket_activities_open garante a "uma"). Ninguém 
 responsável da OS; a do livro de pontos para cá é RESTRICT (models/level_points.py).
 
 ticket_activity_backfill (`TicketActivityBackfill`): a OS que ainda vai montar as atividades pelo
-histórico. A migração marca toda OS que já existe e o importador do Field Control marca as que cria;
-a OS criada pela API nasce com atividades e nunca é marcada. A montagem reivindica a marca (DELETE
-... RETURNING) num SAVEPOINT; a que falha volta com `failed_at` e `error` (só o tipo do erro e o nome
-da restrição, sem dado).
+histórico. A migração marca toda OS que já existe e o importador do Field Control marca as que
+cria; a OS criada pela API nasce com atividades e nunca é marcada. A montagem reivindica a marca
+(DELETE ... RETURNING) num SAVEPOINT; a que falha volta com `failed_at` e `error` (só o tipo do
+erro e o nome da restrição, sem dado).
 
 A migração e2a4c6e8f0b1 tem cópias dos checks e do predicado do índice parcial
 (tests/test_activities_migration.py confere).

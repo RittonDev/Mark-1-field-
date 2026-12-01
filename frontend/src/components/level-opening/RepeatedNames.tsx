@@ -1,5 +1,6 @@
 "use client";
 
+import clsx from "clsx";
 import { TechnicianLink } from "@/components/technicians/TechnicianLink";
 import { Card, CardHeader } from "@/components/ui";
 import { countText, repeatedNamesText } from "@/lib/levelOpening";
@@ -8,7 +9,7 @@ import type { LevelOpeningRepeatedName, LevelOpeningTechnician, UUID } from "@/l
 /**
  * Nomes repetidos: os técnicos com o mesmo nome (sem acento nem maiúsculas) em mais de um cadastro, com os considerados de
  * cada um. O nome leva à ficha; clicar no cadastro mostra as situações dele (como a linha da tabela de Técnicos). Sem
- * nenhum, não aparece.
+ * `onPick` (o histórico ainda sendo montado), só o link. Sem nenhum nome repetido, não aparece.
  */
 export function OpeningRepeatedNames({
   groups,
@@ -17,7 +18,7 @@ export function OpeningRepeatedNames({
 }: {
   groups: LevelOpeningRepeatedName[];
   technicians: LevelOpeningTechnician[];
-  onPick: (technicianId: UUID) => void;
+  onPick?: (technicianId: UUID) => void;
 }) {
   if (!groups.length) return null;
   const text = repeatedNamesText(groups.length);
@@ -30,22 +31,25 @@ export function OpeningRepeatedNames({
           <strong className="font-semibold text-ink">{text.strong}</strong> {text.rest}
         </p>
         <ul className="grid gap-3 md:grid-cols-2">
-          {groups.map((group) => (
-            <li key={group.name} className="rounded-lg border border-line">
+          {groups.map((group, index) => (
+            <li key={`${group.name}-${index}`} className="rounded-lg border border-line">
               <p className="border-b border-line px-3 py-2 font-semibold text-ink">{group.name}</p>
               <ul className="divide-y divide-line">
                 {group.technicians.map(({ technician, counted }) => (
                   <li
                     key={technician.id}
-                    tabIndex={0}
-                    title={`Ver as situações de ${technician.name}`}
-                    className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2 transition-colors hover:bg-[var(--row-hover)] focus-visible:bg-[var(--row-hover)] focus-visible:outline-none"
+                    tabIndex={onPick ? 0 : undefined}
+                    title={onPick ? `Ver as situações de ${technician.name}` : undefined}
+                    className={clsx(
+                      "flex items-center justify-between gap-3 px-3 py-2",
+                      onPick && "cursor-pointer transition-colors hover:bg-[var(--row-hover)] focus-visible:bg-[var(--row-hover)] focus-visible:outline-none",
+                    )}
                     onClick={(e) => {
-                      if (!e.currentTarget.contains(e.target as Node) || window.getSelection()?.toString()) return;
+                      if (!onPick || !e.currentTarget.contains(e.target as Node) || window.getSelection()?.toString()) return;
                       onPick(technician.id);
                     }}
                     onKeyDown={(e) => {
-                      if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+                      if (!onPick || e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
                       e.preventDefault();
                       onPick(technician.id);
                     }}

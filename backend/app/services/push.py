@@ -6,7 +6,8 @@ Messaging (cobre Android e iOS) e troque em `get_provider()`.
 
 O que avisa o técnico (o app é dele): OS nova, oferta de OS para ele aceitar, entrar ou sair
 de uma visita, visita agendada ou remarcada, OS cancelada e a decisão do pedido de peça. Corrigir
-quem atendeu uma OS resolvida ou fechada (`ticket.assigned` com `data.correction`) não avisa ninguém.
+quem atendeu uma OS resolvida ou fechada (`ticket.assigned` com `data.correction`) não avisa
+ninguém.
 Acompanhamento não gera aviso: o app não tem conversa (a central fala com ele pelo grupo de
 WhatsApp).
 

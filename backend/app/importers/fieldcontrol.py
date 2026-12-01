@@ -669,6 +669,21 @@ WIPE_SQL = [
     # O livro de pontos do elo é imutável (o gatilho recusa DELETE) e as FKs dele são RESTRICT:
     # sai primeiro, por TRUNCATE (não dispara gatilho de linha).
     ("technician_level_entries", "TRUNCATE technician_level_entries"),
+    # A abertura do elo e as atividades das OS (o registro antes das atividades, pelo RESTRICT;
+    # tudo antes de tickets e users).
+    ("level_opening_records", "DELETE FROM level_opening_records"),
+    ("level_opening_reviews", "DELETE FROM level_opening_reviews"),
+    ("level_openings", "DELETE FROM level_openings"),
+    ("ticket_activities", "DELETE FROM ticket_activities"),
+    ("ticket_activity_backfill", "DELETE FROM ticket_activity_backfill"),
+    # O elo volta a inativo (regras e aprovações ficam; quem reimporta ativa de novo), com a versão
+    # seguinte: o cartão de Configurações › Elo recria o formulário.
+    (
+        "level.rules",
+        "UPDATE system_settings SET value = value || jsonb_build_object("
+        "'activated_at', null, 'activated_by', null, "
+        "'version', (value->>'version')::int + 1) WHERE key = 'level.rules'",
+    ),
     ("ticket_part_requests", "DELETE FROM ticket_part_requests"),
     ("quotes", "DELETE FROM quotes"),
     ("ticket_expenses", "DELETE FROM ticket_expenses"),

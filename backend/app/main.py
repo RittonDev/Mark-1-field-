@@ -21,7 +21,13 @@ from app.core.enums import QuoteStatus
 from app.db.errors import RETRY_SQLSTATES, constraint_name, db_sqlstate
 from app.db.session import SessionLocal
 from app.models import Quote
-from app.services import mail, technician_levels, technician_regions, validation_messages
+from app.services import (
+    mail,
+    technician_levels,
+    technician_regions,
+    ticket_activities_history,
+    validation_messages,
+)
 from app.services import onboarding as onboarding_svc
 from app.services.activities import local_today
 from app.services.errors import (
@@ -121,6 +127,8 @@ _JOBS: tuple[tuple[str, Callable[[AsyncSession], Awaitable[int]]], ...] = (
     ("Elos dos técnicos", _refresh_levels),
     ("Retenção das fichas de técnico (LGPD)", onboarding_svc.purge_expired),
     ("Fila de e-mails (retenção)", mail.purge_old),
+    # Por último: os blocos fazem commit em sessões próprias e não seguram as rotinas de antes.
+    ("Atividades do histórico", ticket_activities_history.run_job),
 )
 
 
@@ -592,6 +600,10 @@ CONSTRAINT_MESSAGES: dict[str, str] = {
     "uq_technician_level_entries_occurrence": "Esta ocorrência já foi lançada no elo",
     "uq_technician_level_entries_reverses_id": "Este lançamento já foi estornado",
     "uq_technician_level_entries_seq": "Outro lançamento deste técnico entrou agora. Tente de novo",
+    # Atividades da OS e abertura do elo (Etapa 2): o serviço trava a OS antes (uma atividade em
+    # aberto por OS) e a ativação trava as regras; os índices ficam de reserva.
+    "uq_ticket_activities_open": "Esta OS já tem uma atividade em aberto. Tente de novo",
+    "uq_level_openings_singleton": "A abertura do elo já foi registrada",
 }
 CONFLICT = "Conflito de dados: registro duplicado ou referência inválida"
 
