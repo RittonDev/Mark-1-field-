@@ -22,8 +22,10 @@ Gravar (PUT) e aprovar sobem a versão (outra versão: 409 LEVEL_RULES_CHANGED) 
 "level-rules" e deixam uma linha em level_rule_changes com o texto das regras (`value_text`); sem a
 linha, gravam o seed antes. Nada mudou, nada é gravado. Quem confirma muda pelos perfis sem subir a
 versão: só é aprovado com os ids que a tela mostrou (diferentes: o mesmo 409). Só os valores
-aprovados valem (`effective`): o livro de pontos (services/level_ledger.py) lê só eles. Nesta etapa
-ninguém grava `activated_at`: o elo de 12 meses continua valendo e o livro recusa tudo.
+aprovados valem (`effective`): o livro de pontos (services/level_ledger.py) lê só eles. O saldo
+mínimo trava com o elo ativo ou com pontos no livro (422 LEVEL_MIN_BALANCE_LOCKED): o livro refaz o
+histórico com o aprovado agora, e os saldos gravados seguiram o de antes. Nesta etapa ninguém grava
+`activated_at`: o elo de 12 meses continua valendo e o livro recusa tudo.
 
 Puras (a web repete em lib/levelRules.ts; os limites são lidos pela sonda da web, por isso os
 números sem "_"): tier_for_count, tier_for_balance, opening_balance, apply_floor, value_text,
@@ -45,7 +47,7 @@ from app.core.enums import LevelTier, UserRole
 from app.core.labels import LEVEL_TIER_LABELS
 from app.core.text import fold
 from app.db.base import utcnow
-from app.models import AccessProfile, LevelRuleChange, SystemSetting, User
+from app.models import AccessProfile, LevelRuleChange, SystemSetting, TechnicianLevelEntry, User
 from app.schemas.level_rules import (
     RULE_KEYS,
     RULE_LABELS,
@@ -78,6 +80,7 @@ ORIGINS = ("qa", "default", "central")
 # Erros (servidor: sem ponto final).
 RULES_CHANGED = "As regras do elo mudaram em outra tela. Recarregue"
 RULE_EMPTY = "Falta definir: {label}"
+MIN_BALANCE_LOCKED = "Depois da ativação do elo, o saldo mínimo não muda"
 PAGE_ERROR = "Página do histórico inválida. Recarregue a tela"
 BEFORE_MAX = 100
 
@@ -550,7 +553,8 @@ def activation_missing(doc: Mapping[str, Any], confirmers: Confirmers | None) ->
 
 def effective(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Só o que vale: {chave: valor aprovado}. A regra nunca aprovada fica de fora (a mudança só
-    vale depois de aprovada, mesmo com o elo ativo). A abertura vale com as faixas de pontos que
+    vale depois de aprovada, mesmo com o elo ativo; o saldo mínimo, esse, não muda depois da
+    ativação: `_min_balance_locked`). A abertura vale com as faixas de pontos que
     valem: aprovada com outras faixas, fica de fora até a nova aprovação. Em quem confirma,
     {profiles, people} da aprovação."""
     out: dict[str, Any] = {}
@@ -694,6 +698,15 @@ def _check_version(doc: Mapping[str, Any], version: int) -> None:
         raise CodedError(RULES_CHANGED, "LEVEL_RULES_CHANGED", 409)
 
 
+async def _min_balance_locked(db: AsyncSession, doc: Mapping[str, Any]) -> bool:
+    """O saldo mínimo trava com o elo ativo ou com pontos já lançados (a abertura da ativação entra
+    antes do `activated_at`): o livro (services/level_ledger.py) refaz o histórico válido com o
+    saldo mínimo aprovado agora, e os saldos gravados seguiram o de antes."""
+    if is_active(doc):
+        return True
+    return await db.scalar(select(TechnicianLevelEntry.id).limit(1)) is not None
+
+
 def values_in(data: LevelRulesIn) -> dict[str, Any]:
     """Os 12 valores do PUT como ficam gravados ("Só deixa de ganhar" grava `points` null)."""
     raw = data.model_dump()
@@ -723,9 +736,10 @@ def _write(
 async def save(db: AsyncSession, data: LevelRulesIn, actor: User) -> LevelRulesOut:
     """PUT: grava os 12 valores. O que mudou ganha a origem "central" e quem/quando; a aprovação
     fica guardada (voltar ao valor aprovado volta a aprovar). Versão lida diferente: 409
-    LEVEL_RULES_CHANGED; valor inválido: 422 LEVEL_RULE_INVALID com o 1º problema. Nada mudou,
-    nada é gravado. O histórico leva o texto que mudou (a abertura também quando mudam as
-    faixas)."""
+    LEVEL_RULES_CHANGED; valor inválido: 422 LEVEL_RULE_INVALID com o 1º problema; o saldo mínimo
+    mudado com o elo ativo ou com pontos no livro: 422 LEVEL_MIN_BALANCE_LOCKED (nada é gravado).
+    Nada mudou, nada é gravado. O histórico leva o texto que mudou (a abertura também quando mudam
+    as faixas)."""
     row, doc = await _locked(db)
     _check_version(doc, data.version)
     new = values_in(data)
@@ -733,6 +747,8 @@ async def save(db: AsyncSession, data: LevelRulesIn, actor: User) -> LevelRulesO
     old = values_of(doc)
     confirmers = await current_confirmers(db)
     changed = [key for key in VALUE_KEYS if new[key] != old[key]]
+    if "min_balance" in changed and await _min_balance_locked(db, doc):
+        raise CodedError(MIN_BALANCE_LOCKED, "LEVEL_MIN_BALANCE_LOCKED", 422)
     if changed:
         row, at = _row_to_write(db, row)
         for key in changed:
@@ -768,7 +784,8 @@ async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> Lev
     como está (nada a aprovar: nada gravado). Versão lida diferente: 409 LEVEL_RULES_CHANGED.
     Quem confirma muda pelos perfis sem subir a versão: a validar, só é aprovado com os ids que a
     tela mostrou (`data.confirmers`); sem eles ou diferentes dos de agora, 409 LEVEL_RULES_CHANGED
-    e nada é gravado, nem as outras regras do pedido."""
+    e nada é gravado, nem as outras regras do pedido. O saldo mínimo a validar com o elo ativo ou
+    com pontos no livro: 422 LEVEL_MIN_BALANCE_LOCKED, e também nada é gravado."""
     row, doc = await _locked(db)
     _check_version(doc, data.version)
     asked = set(data.keys)
@@ -779,6 +796,8 @@ async def approve(db: AsyncSession, data: LevelRulesApprove, actor: User) -> Lev
         if state[key] == "pending":
             raise CodedError(RULE_EMPTY.format(label=RULE_LABELS[key]), "LEVEL_RULE_EMPTY", 422)
     todo = [key for key in keys if state[key] == "to_validate"]
+    if "min_balance" in todo and await _min_balance_locked(db, doc):
+        raise CodedError(MIN_BALANCE_LOCKED, "LEVEL_MIN_BALANCE_LOCKED", 422)
     if "confirmers" in todo and _seen_value(data.confirmers) != confirmers.value:
         raise CodedError(RULES_CHANGED, "LEVEL_RULES_CHANGED", 409)
     if todo:

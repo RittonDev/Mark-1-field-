@@ -11,7 +11,10 @@ agora a cada passo. Correção = estorno (`reverse`) + o lançamento de novo, qu
 ocorrência (na geração seguinte: a mesma ocorrência nunca vale duas vezes ao mesmo tempo); o saldo
 é o do histórico válido refeito. Com "Pode ficar negativo" tudo fica exato (o estorno é −pontos e
 o lançamento de novo, os pontos da regra); com "Para em zero", o ganho aplicado fica entre 0 e o da
-regra e a perda, entre a da regra e 0.
+regra e a perda, entre a da regra e 0. Isso pede o mesmo saldo mínimo para todo o livro: ele não
+muda com o elo ativo nem com pontos lançados (level_rules, 422 LEVEL_MIN_BALANCE_LOCKED), e o
+estorno e o lançamento de novo conferem antes que o saldo atual é o refeito (409
+LEVEL_HISTORY_MISMATCH: nada é lançado).
 
 `post` (e `open_balance`, `adjust` e `reverse`, que passam por ele):
 1. só técnico (422 LEVEL_NOT_TECHNICIAN);
@@ -27,7 +30,8 @@ regra e a perda, entre a da regra e 0.
 7. os pontos aplicados, sempre com o saldo mínimo sobre o saldo atual (em zero, a perda para no
    zero): no lançamento novo (geração 0), os da regra; no estorno, a diferença do histórico válido
    refeito sem o original e com ele; no lançamento de novo (geração 1 em diante), a diferença com o
-   novo no lugar da ocorrência e sem ele. `rule_points` guarda o pedido quando o aplicado foi outro
+   novo no lugar da ocorrência e sem ele, depois de conferir que o saldo atual é o do histórico
+   refeito (409 LEVEL_HISTORY_MISMATCH). `rule_points` guarda o pedido quando o aplicado foi outro
    (no estorno, os aplicados do original ao contrário);
 8. a categoria depois pelas faixas aprovadas (o Diamante não tem teto), `seq` + 1, INSERT e flush.
 
@@ -65,6 +69,7 @@ ADJUST_NO_EFFECT = "Com o saldo mínimo em zero, este ajuste não muda o saldo"
 NOT_REVERSIBLE = "Estorno e recategorização não se estornam"
 ALREADY_REVERSED = "Este lançamento já foi estornado"
 ENTRY_NOT_FOUND = "Lançamento não encontrado"
+HISTORY_MISMATCH = "O saldo do técnico não confere com o histórico do elo: a correção não foi lançada"
 
 LOCK_KEY = "level-points:{technician_id}"
 # As regras que cada lançamento lê (as aprovadas).
@@ -303,6 +308,10 @@ async def _post(
         # Estorno e lançamento de novo: a diferença que fazem no histórico válido refeito.
         history = await _history(db, technician.id)
         before = _rebuilt(history, floor)
+        if before != balance:
+            # Só com o saldo mínimo trocado com pontos no livro (level_rules recusa): a diferença
+            # sobre o saldo gravado criaria pontos ou deixaria penalidade, num livro sem conserto.
+            raise CodedError(HISTORY_MISMATCH, "LEVEL_HISTORY_MISMATCH", 409)
         if reverses is not None:
             change = _rebuilt(history, floor, without=reverses.id) - before
         else:
@@ -457,7 +466,8 @@ async def reverse(
     com `rule_points` = os aplicados do original ao contrário quando o estorno aplicou outro; a
     mesma OS e atividade, `reverses_id` e a ocorrência `reversal:{id}`; motivo de 10 a 500
     caracteres e autor. O original fica como está. 404 "Lançamento não encontrado"; estorno e
-    recategorização: 422 LEVEL_NOT_REVERSIBLE; já estornado: 409 LEVEL_ALREADY_REVERSED. Correção
+    recategorização: 422 LEVEL_NOT_REVERSIBLE; já estornado: 409 LEVEL_ALREADY_REVERSED; saldo fora
+    do histórico refeito: 409 LEVEL_HISTORY_MISMATCH. Correção
     = o estorno + o lançamento de novo (na geração seguinte), que entra no lugar da ocorrência; o
     saldo é o do histórico válido refeito."""
     entry = await db.get(TechnicianLevelEntry, entry_id)
