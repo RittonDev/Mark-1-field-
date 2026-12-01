@@ -14,6 +14,7 @@ import { api, apiErrorCode, errorMessage } from "@/lib/api";
 import { LEVEL_ARRIVAL_TIME, LEVEL_LATE_MODE, LEVEL_MIN_BALANCE, LEVEL_RULE_LABEL, LEVEL_RULE_STATE } from "@/lib/constants";
 import { formatDate } from "@/lib/format";
 import {
+  approveBody,
   countBandRows,
   draftOf,
   formatPoints,
@@ -27,6 +28,7 @@ import {
   levelRuleProblems,
   openingBalance,
   openingLine,
+  originText,
   pointsBandRows,
   previewBands,
   readInt,
@@ -51,7 +53,8 @@ import type {
 
 // Configurações › Elo (elo por pontos, Etapa 1): as 13 regras com o estado de cada uma (falta definir, a validar,
 // aprovado), a aprovação com quem e quando, a prévia (não grava) e a situação da ativação. Só a central vê pontos. Até a
-// ativação (Etapa 2), o elo de 12 meses continua valendo.
+// ativação (Etapa 2), o elo de 12 meses continua valendo; depois dela, o saldo mínimo fica fixo (o servidor recusa
+// mudar: os saldos já lançados seguem a regra aprovada).
 
 export const LEVEL_RULES_KEY = ["level-rules", "current"] as const;
 
@@ -73,33 +76,14 @@ const ruleLabel = (key: LevelRuleKey) => LEVEL_RULE_LABEL[key] ?? key;
 const stampText = (verb: string, stamp: LevelRuleStamp) =>
   `${verb}${stamp.by ? ` por ${stamp.by.name}` : ""} em ${formatDate(stamp.at)}`;
 
-/**
- * A linha de apoio da regra: quem aprovou, que mudou depois da aprovação, quem alterou, ou de onde veio o valor. As
- * faixas de abertura por atendimentos são regra do QA (mudar é deliberado e passa pela aprovação); os outros valores do
- * QA são sugestões.
- */
+/** A linha de apoio da regra: quem aprovou, que mudou depois da aprovação, quem alterou, ou de onde veio o valor. */
 function supportText(key: LevelRuleKey, status: LevelRuleStatus | undefined): string | null {
   if (!status) return null;
   if (status.state === "approved" && status.approved) return stampText("Aprovado", status.approved);
   if (status.approved) return key === "confirmers" ? "Os perfis mudaram depois da aprovação" : "Mudou depois da aprovação";
   if (status.changed) return stampText("Alterado", status.changed);
   if (key === "confirmers") return "Pelos perfis de acesso";
-  if (status.origin === "qa") return key === "count_bands" ? "Regra do QA" : "Sugestão do QA";
-  if (status.origin === "default") return "Padrão do sistema";
-  return null;
-}
-
-/**
- * O pedido de aprovação: a versão lida e a regra. "Quem confirma" sai dos perfis de acesso e muda sem subir a versão:
- * vão junto os perfis e as pessoas que a tela mostrou, e o servidor só aprova esse conjunto (mudou: 409).
- */
-function approveBody(rules: LevelRules, key: LevelRuleKey): LevelRulesApprove {
-  const body: LevelRulesApprove = { version: rules.version, keys: [key] };
-  if (key === "confirmers") {
-    const { profiles, people } = rules.confirmers;
-    body.confirmers = { profiles: profiles.map((p) => p.id), people: people.map((p) => p.id) };
-  }
-  return body;
+  return originText(key, status.origin);
 }
 
 /**
@@ -465,7 +449,8 @@ function LevelRulesForm({
             )}
             {rule(
               "min_balance",
-              canEdit ? (
+              // Depois da ativação fica fixo: o saldo de todo técnico é refeito com ele (o servidor recusa mudar).
+              canEdit && !rules.active ? (
                 <ListField<LevelMinBalance>
                   labelledBy={nameOf("min_balance")}
                   value={draft.min_balance}
@@ -473,7 +458,12 @@ function LevelRulesForm({
                   onChange={(v) => set({ min_balance: v })}
                 />
               ) : (
-                readText("min_balance")
+                <>
+                  {readText("min_balance")}
+                  {rules.active ? (
+                    <p className="text-xs text-ink-muted">Fica fixo depois da ativação: os saldos já lançados seguem esta regra.</p>
+                  ) : null}
+                </>
               ),
             )}
           </div>

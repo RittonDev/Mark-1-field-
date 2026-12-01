@@ -3578,7 +3578,9 @@ ganha V: `GET /level-rules`, `/level-rules/history` e E (só administrador e sup
   `version` lida; inteiros e booleano estritos) → `LevelRulesOut`. O que mudou ganha `origin` "central", quem e quando; a
   aprovação fica guardada; `version` + 1 e uma linha `save` com o texto que mudou (o do bônus também quando mudam as
   faixas). Nada mudou: nada é gravado. 409 `LEVEL_RULES_CHANGED` "As regras do elo mudaram em outra tela. Recarregue"
-  (outra versão); 422 `LEVEL_RULE_INVALID` com o 1º problema, na ordem da tela (abaixo).
+  (outra versão); 422 `LEVEL_RULE_INVALID` com o 1º problema, na ordem da tela (abaixo); 422 `LEVEL_MIN_BALANCE_LOCKED`
+  "Depois da ativação do elo, o saldo mínimo não muda" quando o saldo mínimo muda com o elo ativo ou com pontos no livro
+  (nada é gravado; a tela mostra a regra só para leitura depois da ativação).
 - `POST /level-rules/approve` (a guarda do PUT) `{version, keys, confirmers?: {profiles: uuid[], people: uuid[]}}` (1 a
   13 chaves) → `LevelRulesOut`: aprova as pedidas que estão `to_validate` (valor, texto, quem e quando; `version` + 1 e
   uma linha `approve`); a aprovada fica como está (nada a aprovar: nada gravado); uma vazia dá 422 `LEVEL_RULE_EMPTY`
@@ -3587,7 +3589,8 @@ ganha V: `GET /level-rules`, `/level-rules/history` e E (só administrador e sup
   do GET que ela mostrou, e quem confirma a validar só é aprovado com esses ids iguais aos de agora (comparados como
   texto, sem repetição e ordenados). Sem o campo ou com ids diferentes: o mesmo 409 `LEVEL_RULES_CHANGED` "As regras do
   elo mudaram em outra tela. Recarregue", e nada é gravado, nem as outras chaves do pedido. As outras regras não pedem o
-  campo; quem confirma já aprovado fica como está, sem conferir.
+  campo; quem confirma já aprovado fica como está, sem conferir. O saldo mínimo a validar com o elo ativo ou com pontos
+  no livro: o mesmo 422 `LEVEL_MIN_BALANCE_LOCKED` do PUT, e nada é gravado.
 - `GET /level-rules/history` (a guarda do GET) `?limit=` (1 a 200, padrão 50) `&before={created_at}|{id}` (os da última
   linha recebida) → `[{id, created_at, action, actor: Ref|null (null = Sistema), note, changes: [{item, from, to}]}]`,
   do mais novo para o mais antigo. `before` estragado: 422 "Página do histórico inválida. Recarregue a tela".
@@ -3603,8 +3606,10 @@ Tipo errado (texto, decimal, null no booleano): o 422 de validação de sempre.
 
 **Trava de ativação.** `level_rules.activation_missing(doc, confirmers)` dá as regras `pending` ou `to_validate`, na
 ordem da tela: a ativação (Etapa 2) recusa com 422 `LEVEL_RULES_PENDING`. `effective(doc)` devolve só os valores
-aprovados (a mudança vale depois de aprovada, mesmo com o elo ativo; o bônus, só com as faixas aprovadas com ele). Nesta
-etapa ninguém grava `activated_at`: `active` fica falso e o livro recusa tudo.
+aprovados (a mudança vale depois de aprovada, mesmo com o elo ativo; o bônus, só com as faixas aprovadas com ele). O
+saldo mínimo é a exceção: com o elo ativo ou com pontos no livro ele não muda (422 `LEVEL_MIN_BALANCE_LOCKED`), porque o
+livro refaz o histórico com o aprovado agora e os saldos gravados seguiram o de antes. Nesta etapa ninguém grava
+`activated_at`: `active` fica falso e o livro recusa tudo.
 
 **Livro** (`services/level_ledger.py`; sem rota nesta etapa): `current(db, technician_id)` (o último `seq`) e
 `balances(db, ids)` (`DISTINCT ON`) → `Balance {technician_id, points, tier, seq, entry_id, at}`; `post(db, technician,
@@ -3628,7 +3633,8 @@ o saldo mínimo sobre o saldo atual (`apply_floor`; em zero, a perda para no zer
 - estorno: refeito sem o original − refeito com ele; pode dar 0 (o estorno fica registrado). `rule_points` = os
   aplicados do original ao contrário, quando o estorno aplicou outro;
 - lançamento de novo (geração 1 em diante, por `post`, `open_balance` ou `adjust`, de uma ocorrência cuja última geração
-  foi estornada): entra no lugar da ocorrência (o `seq` da geração 0); refeito com o novo no lugar − refeito sem ele.
+  foi estornada): entra no lugar da ocorrência (o `seq` da 1ª geração dela no livro do técnico; no fim, se ela ainda não
+  passou por ele); refeito com o novo no lugar − refeito sem ele.
   `rule_points` = os da regra, quando o aplicado foi outro. Ajuste de novo que não muda o saldo: 422
   `LEVEL_ADJUST_NO_EFFECT`.
 
@@ -3637,6 +3643,11 @@ estorno é −pontos e o lançamento de novo, os pontos da regra). Com "Para em 
 cria pontos: abertura 73 (1.001), abandono −80 (921), estorno da abertura −921 (`rule_points` −1.001, saldo 0) e a
 abertura de novo com 101 atendimentos aplica +1.421 (`rule_points` 1.501), Ouro com 1.421, o mesmo saldo de abrir com
 101 e perder 80.
+
+Tudo isso pede o mesmo saldo mínimo para o livro inteiro: ele não muda com o elo ativo nem com pontos lançados (acima).
+Antes de lançar, o estorno e o lançamento de novo conferem que o saldo atual é o do histórico refeito; se não for (o
+saldo mínimo mudou por fora), 409 `LEVEL_HISTORY_MISMATCH` e nada é lançado (a diferença sobre o saldo gravado criaria
+pontos ou deixaria uma penalidade que não sai mais). O lançamento novo (geração 0) segue sobre o saldo gravado.
 
 | código | HTTP | mensagem |
 |---|---|---|
@@ -3650,6 +3661,7 @@ abertura de novo com 101 atendimentos aplica +1.421 (`rule_points` 1.501), Ouro 
 | `LEVEL_ADJUST_NO_EFFECT` | 422 | "Com o saldo mínimo em zero, este ajuste não muda o saldo" |
 | `LEVEL_NOT_REVERSIBLE` | 422 | "Estorno e recategorização não se estornam" |
 | `LEVEL_ALREADY_REVERSED` | 409 | "Este lançamento já foi estornado" |
+| `LEVEL_HISTORY_MISMATCH` | 409 | "O saldo do técnico não confere com o histórico do elo: a correção não foi lançada" |
 | — | 404 | "Lançamento não encontrado" |
 
 Erros do banco (`CONSTRAINT_MESSAGES`, 409), de reserva para duas gravações juntas: o gatilho → "Lançamento de pontos não

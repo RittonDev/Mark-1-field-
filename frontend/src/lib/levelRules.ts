@@ -9,6 +9,10 @@ import type {
   LevelLateMode,
   LevelMinBalance,
   LevelPointsBands,
+  LevelRuleKey,
+  LevelRuleOrigin,
+  LevelRules,
+  LevelRulesApprove,
   LevelRuleValues,
   LevelTier,
 } from "./types";
@@ -379,4 +383,27 @@ export function previewBands(
     },
     bonus: whole(draft.opening_bonus),
   };
+}
+
+/**
+ * O pedido de aprovação: a versão lida e a regra. "Quem confirma" sai dos perfis de acesso e muda sem subir a versão:
+ * vão junto os perfis e as pessoas que a tela mostrou, e o servidor só aprova esse conjunto (mudou: 409).
+ */
+export function approveBody(rules: Pick<LevelRules, "version" | "confirmers">, key: LevelRuleKey): LevelRulesApprove {
+  const body: LevelRulesApprove = { version: rules.version, keys: [key] };
+  if (key === "confirmers") {
+    const { profiles, people } = rules.confirmers;
+    body.confirmers = { profiles: profiles.map((p) => p.id), people: people.map((p) => p.id) };
+  }
+  return body;
+}
+
+/**
+ * De onde veio o valor que a central nunca alterou: as faixas de abertura por atendimentos são regra do QA (mudar é
+ * deliberado e passa pela aprovação); os outros valores do QA são sugestões.
+ */
+export function originText(key: LevelRuleKey, origin: LevelRuleOrigin | null): string | null {
+  if (origin === "qa") return key === "count_bands" ? "Regra do QA" : "Sugestão do QA";
+  if (origin === "default") return "Padrão do sistema";
+  return null;
 }

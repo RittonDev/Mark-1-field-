@@ -1,7 +1,8 @@
 // Elo por pontos, Etapa 1 (Configurações › Elo): os rótulos e a ordem das regras em lib/constants.ts (a mesma cópia do
-// app, sem números), a categoria pela quantidade e pelo saldo e a abertura (a tabela do pytest), as mensagens da tela e
-// o formulário (lib/levelRules.ts) e a permissão "Elo: confirmar ocorrências" (lib/permissions.ts). Com a pasta backend
-// ao lado, os limites, os rótulos e a permissão iguais aos do servidor; sem ela (contêiner só da web), essas pulam.
+// app, sem números), a categoria pela quantidade e pelo saldo e a abertura (a tabela do pytest), as mensagens da tela, o
+// formulário, o pedido de aprovação e a linha de apoio (lib/levelRules.ts) e a permissão "Elo: confirmar ocorrências"
+// (lib/permissions.ts). Com a pasta backend ao lado, os limites, os rótulos e a permissão iguais aos do servidor; sem ela
+// (contêiner só da web), essas pulam.
 // Dados fictícios. Sem dependência nova: node:test com o type stripping do Node 22.
 // Na pasta frontend: node --experimental-strip-types --test "tests/*.test.mjs"
 import assert from "node:assert/strict";
@@ -9,6 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import * as C from "../src/lib/constants.ts";
 import {
+  approveBody,
   countBandRows,
   draftOf,
   formatPoints,
@@ -21,6 +23,7 @@ import {
   levelRuleProblems,
   openingBalance,
   openingLine,
+  originText,
   pointsBandRows,
   previewBands,
   readInt,
@@ -424,6 +427,47 @@ describe("formulário", () => {
     assert.equal(previewBands(draft({ opening_bonus: "500" })), null);
     // Erro em outra regra não estraga a prévia.
     assert.notEqual(previewBands(draft({ rework_loss: "1" })), null);
+  });
+});
+
+describe("aprovar e a linha de apoio", () => {
+  const shown = Object.freeze({
+    version: 7,
+    confirmers: {
+      profiles: [
+        { id: "00000000-0000-4000-8000-000000000002", name: "Supervisor" },
+        { id: "00000000-0000-4000-8000-000000000001", name: "Analista" },
+      ],
+      people: [{ id: "00000000-0000-4000-8000-000000000003", name: "Ana Exemplo" }],
+    },
+  });
+
+  it("approveBody: só Quem confirma leva os ids que a tela mostrou (o servidor só aprova esse conjunto)", () => {
+    assert.deepEqual(approveBody(shown, "confirmers"), {
+      version: 7,
+      keys: ["confirmers"],
+      confirmers: {
+        profiles: ["00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000001"],
+        people: ["00000000-0000-4000-8000-000000000003"],
+      },
+    });
+    for (const key of C.LEVEL_RULE_ORDER.filter((k) => k !== "confirmers")) {
+      assert.deepEqual(approveBody(shown, key), { version: 7, keys: [key] }, key);
+    }
+    assert.deepEqual(approveBody({ version: 1, confirmers: { profiles: [], people: [] } }, "confirmers").confirmers, {
+      profiles: [],
+      people: [],
+    });
+  });
+
+  it("originText: a abertura por atendimentos é regra do QA; os outros valores do QA são sugestões", () => {
+    assert.equal(originText("count_bands", "qa"), "Regra do QA");
+    for (const key of C.LEVEL_RULE_ORDER.filter((k) => k !== "count_bands")) {
+      assert.equal(originText(key, "qa"), "Sugestão do QA", key);
+    }
+    assert.equal(originText("app_reasons", "default"), "Padrão do sistema");
+    assert.equal(originText("count_bands", "central"), null);
+    assert.equal(originText("min_balance", null), null);
   });
 });
 
