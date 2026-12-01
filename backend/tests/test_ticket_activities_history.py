@@ -701,6 +701,137 @@ async def test_fieldcontrol_with_native_events_before_the_mark(
     assert new["finished_at"] == moments["resolved:status_changed"]
 
 
+async def _put_times(client: AsyncClient, world: World, tid: uuid.UUID, body: dict) -> None:
+    """ "Corrigir horários" pela rota, com a versão de agora da OS."""
+    detail = await _detail(client, world, tid)
+    r = await client.put(
+        f"{API}/tickets/{tid}/times",
+        json={"reason": "Ajuste do horário", "expected_version": detail["version"], **body},
+        headers=world.admin.headers,
+    )
+    assert r.status_code == 200, r.text
+
+
+def _same_shape(found: list[dict[str, Any]], number: int) -> list[dict[str, Any]]:
+    """As linhas de uma OS para comparar com as de outra OS do mesmo export: sem o id, a OS, os
+    carimbos e a hora da correção, e com a task sem o número da OS."""
+    out = []
+    for row in _strip(found):
+        kept = {k: v for k, v in row.items() if k not in ("ticket_id", "times_corrected_at")}
+        if kept["external_ref"] is not None:
+            kept["external_ref"] = kept["external_ref"].replace(str(number), "#")
+        out.append(kept)
+    return out
+
+
+@requires_db
+async def test_fieldcontrol_times_corrected_before_the_build(
+    client: AsyncClient,
+    world: World,
+    engine: AsyncEngine,
+    export: Path,  # noqa: F811
+) -> None:
+    """ "Corrigir horários" numa OS do Field Control antes da montagem (sem a marca, como antes da
+    publicação, ou com a marca em falha): a montagem desfaz a correção também nos eventos do Field
+    Control e o `times_corrected` aplica o par; cada OS fica igual à mesma correção feita depois do
+    lote (o gancho): a chegada e a conclusão da concluída e a chegada da aberta."""
+    orders = [
+        *(
+            _fc(n, _task(f"t{n}", "done", 1, "09:00", started="10:00", completed="11:00"))
+            for n in (601, 602, 604, 611, 612, 614)
+        ),
+        *(_fc(n, _task(f"t{n}", "in-progress", 1, "09:00", started="10:00")) for n in (603, 613)),
+    ]
+    _write(export, "ordens_de_servico.json", orders)
+    await _run(engine, export, wipe=True)
+    alfa = (await _users(engine))["1"]
+    ids = {n: await _ticket_id(engine, n) for n in (601, 602, 603, 604, 611, 612, 613, 614)}
+    arrival, finish = {"arrived_at": _iso("10:10")}, {"resolved_at": _iso("10:50")}
+    # (corrigida antes da montagem, a referência corrigida depois, o corpo)
+    pairs = ((601, 611, arrival), (602, 612, finish), (603, 613, arrival), (604, 614, arrival))
+    # Sem a marca (antes da publicação): a correção não monta nada; a migração marca depois.
+    for before, _, body in pairs[:3]:
+        tid = ids[before]
+        await sql(engine, "DELETE FROM ticket_activity_backfill WHERE ticket_id = :t", t=tid)
+        await _put_times(client, world, tid, body)
+        assert await rows(engine, tid) == []
+        await _mark(engine, tid)
+    # A marca em falha (depois da publicação): a correção não mexe; `retry_failed` e o lote.
+    await sql(
+        engine,
+        "UPDATE ticket_activity_backfill SET failed_at = now(), error = 'RuntimeError'"
+        " WHERE ticket_id = :t",
+        t=ids[604],
+    )
+    await _put_times(client, world, ids[604], arrival)
+    assert await rows(engine, ids[604]) == []
+    async with _maker(engine)() as db:
+        assert await history.retry_failed(db) == 1
+        await db.commit()
+    assert await _build_all(engine) == len(orders)
+    # As referências: montadas antes, corrigidas depois (a R6 do gancho).
+    for _, after, body in pairs:
+        await _put_times(client, world, ids[after], body)
+    for before, after, _ in pairs:
+        got, want = await rows(engine, ids[before]), await rows(engine, ids[after])
+        assert _same_shape(got, before) == _same_shape(want, after), before
+        assert all(r["times_corrected_at"] is not None for r in got), before
+        await invariant(engine, ids[before])
+
+    arrival_pair = {"arrival": [_at("10:00").isoformat(), _at("10:10").isoformat()]}
+    for number in (601, 604):
+        [one] = await rows(engine, ids[number])
+        assert (one["technician_id"], one["result"], one["external_ref"]) == (alfa, C, f"t{number}")
+        assert (one["arrived_at"], one["arrival_source"]) == (_at("10:10"), "fieldcontrol")
+        assert one["finished_at"] == _at("11:00") and one["times_corrected"] == arrival_pair
+    [one] = await rows(engine, ids[602])
+    assert (one["arrived_at"], one["finished_at"]) == (_at("10:00"), _at("10:50"))
+    assert one["times_corrected"] == {
+        "finished": [_at("11:00").isoformat(), _at("10:50").isoformat()]
+    }
+    [one] = await rows(engine, ids[603])
+    assert (one["technician_id"], one["result"], one["external_ref"]) == (alfa, OP, "t603")
+    assert (one["arrived_at"], one["arrival_source"]) == (_at("10:10"), "fieldcontrol")
+    assert one["times_corrected"] == arrival_pair
+
+
+@requires_db
+async def test_fieldcontrol_events_in_the_future_enter(
+    client: AsyncClient,
+    world: World,
+    engine: AsyncEngine,
+    export: Path,  # noqa: F811
+) -> None:
+    """O corte de hora (`created_at < now`) vale só para os eventos nativos: os do Field Control e
+    os apontamentos dele entram todos, mesmo com a hora no futuro (o relógio do aparelho). A
+    concluída existe, com a chegada pelo apontamento dela (sem ele, a concluída sem início levaria
+    a chegada da task em atendimento)."""
+    day = (datetime.now(UTC) + timedelta(days=3)).date().isoformat()
+    orders = [
+        _fc(701, _task("t701", "done", 1, "09:00", started="10:00", completed="11:00", day=day)),
+        _fc(
+            702,
+            _task("t702b", "done", 1, "08:30", completed="11:00", day=day),
+            _task("t702a", "in-progress", 1, "09:00", started="10:00", day=day),
+        ),
+    ]
+    _write(export, "ordens_de_servico.json", orders)
+    await _run(engine, export, wipe=True)
+    alfa = (await _users(engine))["1"]
+    assert await _build_all(engine) == len(orders)
+    tid = await _ticket_id(engine, 701)
+    assert [_tuple(r) for r in await rows(engine, tid)] == [
+        (alfa, C, _at("10:00", day), _at("11:00", day), "t701", _at("09:00", day), None)
+    ]
+    await invariant(engine, tid)
+    tid = await _ticket_id(engine, 702)
+    assert [_tuple(r) for r in await rows(engine, tid)] == [
+        (alfa, C, None, _at("11:00", day), "t702b", _at("08:30", day), None),
+        (alfa, OP, _at("10:00", day), None, "t702a", _at("09:00", day), None),
+    ]
+    await invariant(engine, tid)
+
+
 # ------------------------------------------------------------------ o mesmo que o lote e a operação
 
 
@@ -1390,7 +1521,9 @@ def _ev(kind: TicketEventType, minutes: int, **kw: Any) -> Event:
 
 def test_pure_fieldcontrol_cases() -> None:
     """Casos do Field Control pela montagem pura: a cancelada na hora da própria âncora fica com
-    ela (e a concluída posterior do mesmo técnico com a sua); a aberta é a âncora sem desfecho mais
+    ela (e a concluída posterior do mesmo técnico com a sua); a âncora separada (a única com a hora
+    de uma cancelada) vai para a concluída que ficou sem outra (a task criada no instante do
+    cancelamento: OS-000125, 126 e 129 do gabarito); a aberta é a âncora sem desfecho mais
     recente do responsável quando nenhuma task posterior teve desfecho; OS aberta sem responsável
     fica sem aberta; nome igual pela normalização da migração."""
     tid, alfa, beta = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -1435,6 +1568,73 @@ def test_pure_fieldcontrol_cases() -> None:
     assert all(
         r.source == ActivitySource.FIELDCONTROL and r.seq == i for i, r in enumerate(found, 1)
     )
+
+    def minutes(m: int) -> datetime:
+        return T0 + timedelta(minutes=m)
+
+    def outline(found: list[Any]) -> list[tuple[Any, ...]]:
+        return [
+            (r.technician_id, r.result, r.external_ref, r.opened_at, r.arrived_at, r.finished_at)
+            for r in found
+        ]
+
+    # A task sem colaborador (sem âncora) cancelada sem completedAt, criada no instante da de Alfa:
+    # a separada vai para a concluída de Alfa e a cancelada fica sem técnico.
+    events = [
+        created,
+        anchor(0, "B", alfa),
+        status(0, "cancelled", note=cancelled_note),
+        status(60, "in_progress", alfa),
+        status(120, "resolved", alfa),
+        status(120, "closed"),
+    ]
+    log = Worklog(uuid.uuid4(), alfa, minutes(60), minutes(120))
+    found = history.assemble(Source(TicketState(tid, S.CLOSED, alfa, T0), events, [log], users))
+    assert outline(found) == [
+        (None, R.CANCELLED, None, T0, None, T0),
+        (alfa, R.COMPLETED, "B", T0, minutes(60), minutes(120)),
+    ]
+
+    # A de Alfa cancelada às 10:00 e a de Beta criada às 10:00 em ponto: a cancelada fica com a de
+    # Alfa (sem "Sem desfecho" falso) e a concluída de Beta com a dela.
+    events = [
+        created,
+        anchor(0, "A", alfa),
+        status(60, "cancelled", note=cancelled_note),
+        anchor(60, "B", beta, name="Tecnico Beta"),
+        status(90, "in_progress", beta),
+        status(120, "resolved", beta),
+        status(120, "closed"),
+    ]
+    log = Worklog(uuid.uuid4(), beta, minutes(90), minutes(120))
+    found = history.assemble(Source(TicketState(tid, S.CLOSED, beta, T0), events, [log], users))
+    assert outline(found) == [
+        (alfa, R.CANCELLED, "A", T0, None, minutes(60)),
+        (beta, R.COMPLETED, "B", minutes(60), minutes(90), minutes(120)),
+    ]
+
+    # A 1ª acima depois de uma concluída de Alfa (a 1ª task dele já foi da concluída anterior).
+    events = [
+        created,
+        anchor(-60, "A", alfa),
+        status(-30, "in_progress", alfa),
+        status(0, "resolved", alfa),
+        anchor(30, "C", alfa),
+        status(30, "cancelled", note=cancelled_note),
+        status(60, "in_progress", alfa),
+        status(120, "resolved", alfa),
+        status(120, "closed"),
+    ]
+    logs = [
+        Worklog(uuid.uuid4(), alfa, minutes(-30), T0),
+        Worklog(uuid.uuid4(), alfa, minutes(60), minutes(120)),
+    ]
+    found = history.assemble(Source(TicketState(tid, S.CLOSED, alfa, T0), events, logs, users))
+    assert outline(found) == [
+        (alfa, R.COMPLETED, "A", minutes(-60), minutes(-30), T0),
+        (None, R.CANCELLED, None, minutes(30), None, minutes(30)),
+        (alfa, R.COMPLETED, "C", minutes(30), minutes(60), minutes(120)),
+    ]
 
     # A concluída de uma task anterior não impede a aberta da task efetiva (em atendimento).
     events = [
