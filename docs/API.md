@@ -4123,6 +4123,131 @@ roteiro, a conferência das OS sem marca depois de toda subida e a volta (só an
 da abertura) estão em [Atividades da OS](#atividades-da-os-2026-12-01), **Publicação e volta**. Depois da ativação não
 há volta: a descida da `e2a4c6e8f0b1` recusa (o livro aponta para as atividades).
 
+## Integração no formato do Field Control (2026-12-01)
+
+Um sistema de fora (ERP, chamados do cliente) abre OS aqui no formato do "Criar ordem de serviço" do Field Control
+(`POST /orders`), com uma chave de API. Contrato: `qa/fc-integracao-contrato.md`. Nada do que existe muda: `POST
+/tickets`, `PATCH /tickets/{id}` e os erros das outras rotas continuam iguais. Migração `f4a6c8e0b2d5` (depois da
+`e2a4c6e8f0b1`): as tabelas `integration_keys`, `service_agreements` e `task_types`, `locations.is_primary` e, em
+`tickets`, `deadline_at`, `external_id`, `latitude`, `longitude`, `service_agreement_id`, `task_type_id` e
+`request_ticket_id` (todas opcionais; a descida tira só isso).
+
+### Administração (só o administrador)
+- `GET /integration` → `{enabled, keys: IntegrationKeyOut[]}` (as chaves das mais novas para as antigas, as
+  revogadas também). Sem linha em `system_settings` (`integration.enabled` = `{"enabled": bool}`), desligada.
+- `PUT /integration` `{enabled: bool}` → o mesmo.
+- `POST /integration/keys` `{name}` (3 a 80, espaços sobrando saem) → 201 `{key: IntegrationKeyOut, secret}`. `secret`
+  é a chave inteira (`mfk_` + `secrets.token_urlsafe(32)`) e **só aparece nesta resposta**: o banco guarda o sha256
+  (hex, único) e o começo (`prefix`, os 12 primeiros caracteres).
+- `POST /integration/keys/{id}/revoke` → `IntegrationKeyOut` (revogada não volta; revogar de novo não muda nada; 404
+  "Chave não encontrada").
+- `IntegrationKeyOut = {id, name, prefix, created_at, created_by: {id, name} | null, last_used_at, revoked_at}`.
+- Outros papéis: 403 de sempre.
+
+### Acordos de atendimento e tipos de atividade (Configurações)
+Cadastros mínimos (nome e ativo, sem regra de cálculo): a OS só guarda o escolhido pela integração.
+- `GET /service-agreements` e `GET /task-types` (toda a gestão; o técnico não) `?q=&include_inactive=` →
+  `[{id, name, is_active}]` por nome; `q` acha parte do nome sem acento e sem maiúsculas; sem `include_inactive`, só os
+  ativos.
+- `POST` `{name}` (2 a 160) → 201, já ativo. `PATCH /service-agreements/{id}` e `PATCH /task-types/{id}` `{name?,
+  is_active?}` (null é ignorado; 404 "Acordo de atendimento não encontrado" / "Tipo de atividade não encontrado").
+  Gravar pede Configurações em Editar (como os motivos de violação).
+- Nome repetido (sem diferença de acento ou maiúsculas, também entre os desativados): 409 `{"detail": "Já existe um
+  acordo de atendimento com este nome" | "Já existe um tipo de atividade com este nome", "code":
+  "CATALOG_NAME_TAKEN"}`; os índices únicos do nome ficam de reserva, com a mesma mensagem. Sem exclusão: desativar.
+
+### `POST /orders`
+Sem login. Na ordem:
+1. `X-Api-Key` ausente → 401 `{"message": "Chave de API ausente"}`; desconhecida ou revogada → 401 `{"message": "Chave
+   de API inválida"}` (procura pelo sha256; a chave nunca vai para o log).
+2. Integração desligada → 403 `{"message": "Integração desligada"}`; quem criou a chave não é mais administrador ativo →
+   403 `{"message": "Quem criou a chave não está mais ativo"}`.
+3. Limite: 100 por minuto por chave (janela fixa de 60 s; com `REDIS_URL`, vale para todas as instâncias). Acima → 429
+   `{"message": "Muitas requisições"}` com `Retry-After` (segundos). Toda resposta com chave válida (inclusive os 403, o
+   422, o 429 e o 500) leva `RateLimit-Limit`, `RateLimit-Remaining` e `RateLimit-Reset` (segundos até a janela
+   acabar). Dentro do limite, grava o `last_used_at` da chave na hora (mesmo que a OS seja recusada depois).
+4. `User-Agent` ausente ou vazio → 422 com `property` "User-Agent", `reason` "required".
+5. O corpo (JSON). Erros → 422 `{"code": "resourceValidationErr", "errors": [{"code": null, "reason", "message",
+   "property"}]}`, todos de uma vez quando der; `reason` ∈ `required`, `invalid value`, `not found`, `duplicated`;
+   `property` no formato do FC (`@.customer`, `@.tasks[0].scheduling.coords.latitude`, `@.customFields[1].value`);
+   `message` em pt-BR sem ponto final. Corpo que não é JSON: `invalid value` em `@`.
+6. Erro inesperado → 500 `{"errorEventId": "<32 hex>", "message": "Erro interno"}` (o mesmo id vai para o log, com o
+   erro). Envio maior que o limite: o 413 de sempre (`{"detail"}`).
+
+A OS nasce pela abertura de sempre (todas as validações dela valem), com `source = integration`, **sem analista** (fila
+geral: `owner_id` null), quem criou a chave como autor (`created_by` e o ator do histórico) e os formulários ligados ao
+tipo de OS. Erro de uma regra da abertura que não tem campo próprio: `invalid value` em `@`. A OS recusada não gasta
+número (as conferências vêm antes de gravar).
+
+| Campo | Regra | Vai para |
+|---|---|---|
+| `identifier` | ausente ou `null`; com valor → `invalid value` "A numeração das OS é automática" | o número automático |
+| `description` | texto, cortado em 2.000 | descrição (Escopo) |
+| (título) | o nome do tipo de OS (até 200; tipo com nome de menos de 3 caracteres → `invalid value` em `@.service`) | título |
+| `customer` (obrigatório) | `{id}` (o cliente, ativo ou não) ou `{name}` (parte do nome, sem acento e maiúsculas, entre os ativos, o 1º por nome); `not found` "Cliente não encontrado" | cliente |
+| `service` (obrigatório) | `{id}` ou `{name}` do mesmo jeito: tipo de OS ativo, geral ou do catálogo do cliente; `not found` "Tipo de OS não encontrado" | tipo de OS (e a duração dele) |
+| `location` | `{id}` ou `{name}`: local ativo do cliente; `not found` "Localização não encontrada". Omitido (ou `{}`): o local principal ativo; sem ele, o único local ativo; senão `required` "Informe a localização: o cliente não tem local principal" | local |
+| `ticket` | `{id}` de uma OS com `source = portal`, ou `null`; senão `not found` "Solicitação não encontrada" | `request_ticket` (a solicitação não muda) |
+| `deadlineAt` | `AAAA-MM-DD` ou `null` | `deadline_at` ("Prazo") |
+| `deadlineContract` | `{id}` de uma linha gravada em `sla_policies` (a meta de uma prioridade salva em Configurações; `GET /sla-policies` ainda não mostra o id); `not found` "Contrato de prazos não encontrado" | a prioridade dela (e os prazos do SLA) |
+| `serviceAgreement` | `{id}` de um acordo ativo; `not found` "Acordo de atendimento não encontrado". Com `deadlineContract` junto → `invalid value` em `@.serviceAgreement` "Envie o contrato de prazos ou o acordo de atendimento, não os dois" | `service_agreement` |
+| `external` | `{id}` (texto ou número, até 100) ou `null`; acima de 100 → `invalid value`; já usado → `duplicated` "Já existe uma OS com este id externo" | `external_id` |
+| `address` (obrigatório) | `zipCode` (8 dígitos, com ou sem traço; senão `invalid value` "O CEP deve ter 8 dígitos"), `street`, `number`, `city`, `state` obrigatórios; `neighborhood` e `complement` opcionais (`complement` aceita `null`); cortes: rua 50, número 10, bairro 50, complemento 50, cidade 50, estado 30 | igual ao do local (mesmo CEP em dígitos e a rua, sem acento e maiúsculas, dentro da linha do endereço do local): nada. Diferente: "Endereço do atendimento" (`service_address`, até 255) = "Rua, número - complemento, bairro, cidade/UF, CEP 00000-000" (partes vazias somem) |
+| `coords` (obrigatório) | `latitude` -90..90 e `longitude` -180..180 (números) | `latitude`/`longitude` da OS |
+| `customFields` | lista ou `null`; ver abaixo | respostas dos formulários |
+| `tasks` (obrigatório) | exatamente 1; ver abaixo | técnico, agenda, duração, recado |
+
+**`customFields`.** Cada item `{id, value}`; `id` = `"{id do modelo de formulário}:{id do campo}"` de um modelo ativo
+ligado ao tipo de OS (`service_type_ids`). Modelo de outro tipo, campo inexistente ou id fora do formato → `invalid
+value` "Campo de outro tipo de OS"; sem `id` (o formato antigo do FC, com `name`/`type`/`position`) → `invalid value`
+"Envie o id do campo"; o mesmo `id` duas vezes → `duplicated` "Campo repetido". `value: null` = sem resposta. Por tipo:
+texto e texto longo até 500 caracteres; número (número ou texto como "23,5"); data `AAAA-MM-DD`; escolha única = uma
+das opções; sim/não = `true`/`false`. Várias escolhas, confirmação, foto e seção → `invalid value` "Este campo não pode
+ser respondido pela API". As respostas entram no formulário da OS pela gravação de sempre (o formulário fica "em
+andamento"); os obrigatórios **não** são exigidos aqui (o técnico responde em campo).
+
+**`tasks[0]`.**
+- `status` (obrigatório): `pending` ou `scheduled`; `in-progress`, `done`, `canceled`, `reported`, `on-route` e `paused` →
+  `invalid value` "Situação não aceita na criação"; outro valor → `invalid value` "Situação inválida".
+- `employee` `{id, name}` (opcional): o colaborador pelo `id` (o `name` não liga) vira o técnico responsável, com as
+  regras de hoje de quem recebe OS (a mensagem de hoje em `invalid value`, ex. "Responsável inválido", "{nome} está sem
+  acesso ao app: libere o acesso em Técnicos"); não achou → `not found` "Colaborador não encontrado".
+- `taskType` `{id}` (opcional): tipo de atividade ativo → `task_type`; senão `not found` "Tipo de atividade não
+  encontrado".
+- `description` → "Recado para o técnico" (`visit_note`, cortado em 5.000). `statusDescription` até 6.000 (acima →
+  `invalid value`), aceito e não gravado. `position` (inteiro) e `archived` (booleano): aceitos e não gravados.
+- `duration` (minutos, 1 a 10.080, ou `null`) → duração estimada; sem ela, a do tipo de OS.
+- `scheduling` (obrigatório): `date` `AAAA-MM-DD` e `time` `HH:MM:SS` (ou `HH:MM`), hora de Brasília → início da
+  agenda (o fim vem da duração). Só a data → `invalid value` em `.time` "Informe a hora: não há agenda só com data"; só a
+  hora → `invalid value` em `.date`; sem as duas, sem agenda. `coords` obrigatórias (mesmas faixas), aceitas e não
+  gravadas; `type` é ignorado. `status: scheduled` sem data e hora → `invalid value` em `.status` "Atividade agendada
+  precisa de data e hora".
+- Conflito de agenda do técnico → `invalid value` em `@.tasks[0].scheduling` com a mensagem de hoje, sem o ponto
+  ("Tecnico Alfa já tem 1 OS neste horário").
+
+**Resposta 201** (nomes do FC):
+```json
+{"id": "uuid", "identifier": "OS-000123", "number": 123,
+ "customer": {"id": "uuid", "name": "Cliente Exemplo"}, "service": {"id": "uuid", "name": "Manutenção preventiva"},
+ "location": {"id": "uuid", "name": "Loja Exemplo"}, "description": "...", "deadlineAt": "2026-12-20",
+ "deadlineContract": null, "serviceAgreement": {"id": "uuid"}, "external": {"id": "ERP-000123"},
+ "coords": {"latitude": -23.5, "longitude": -46.6},
+ "tasks": [{"id": "uuid | null", "status": "scheduled", "employee": {"id": "uuid", "name": "Tecnico Alfa"},
+            "taskType": {"id": "uuid"}, "duration": 120,
+            "scheduling": {"type": "scheduled-date-and-time", "date": "2026-12-02", "time": "14:00:00"}}]}
+```
+`tasks[0].id` é a atividade aberta da OS (com técnico), senão `null`; `status` é `scheduled` com técnico e agenda,
+senão `pending`; `scheduling.type` é `scheduled-date-and-time` com data e hora, `non-scheduled` sem (data e hora
+`null`); `duration` é a duração estimada gravada. A OS com técnico nasce "Atribuído" (como na Nova OS).
+
+**O que fica diferente do Field Control.** Os ids são os daqui (UUID); id numérico do FC → `not found`. Sem numeração
+manual (`identifier`). Uma atividade só por OS, criada só como `pending` ou `scheduled`, sem agenda só com data. As
+coordenadas da atividade, `statusDescription`, `position` e `archived` não ficam gravados. O contrato de prazos é a
+`SlaPolicy` (a prioridade); o acordo de atendimento e o tipo de atividade só ficam gravados, sem cálculo. Sem
+`condition` nos campos customizados (nem `hidden by condition`) e sem o formato antigo. O 403 é a integração desligada
+ou quem criou a chave fora (não há conta nem plano). A solicitação vinculada não muda de situação. Ainda sem `PUT
+/orders/{id}`.
+
 ## Acesso: perfis por tela e visibilidade de filas
 
 O papel (`users.role`) continua decidindo o canal (web ou app), a hierarquia de cadastro (quem cria e altera
@@ -4336,7 +4461,7 @@ V = Visualizar, E = Editar; "a \| b" = basta uma das telas.
 | `setup.messages` | V: `GET /message-templates`. E: `PUT /message-templates`, `POST /message-templates/reset` |
 | `setup.service_types` | E: `POST /service-types`, `PATCH /service-types/{id}`, `POST /service-types/{id}/apply-observed` |
 | `setup.users` | V: `GET /access/profiles`. E: `POST /users`, `PATCH /users/{id}` (admin e supervisor), `POST`/`PATCH /teams` |
-| `setup.settings` | V: `GET /level-rules`, `/level-rules/history`; `GET /level-opening` e `/level-opening/records` (e Técnicos, no serviço). E: `PUT /settings/company`, `/settings/expenses`, `/settings/field`, `/ticket-tag-rules`, `POST`/`PATCH /categories`, `POST`/`PATCH /violation-reasons`, `POST /technician-tools`, `PATCH`/`DELETE /technician-tools/{id}`, `POST /technician-areas`, `PATCH`/`DELETE /technician-areas/{id}`, `POST /technician-skills`, `PATCH`/`DELETE /technician-skills/{id}`; `PUT /level-rules` e `POST /level-rules/approve` (E e só admin e supervisor); `POST /level-opening/prepare`, e `POST /level-opening/reviews` e `/level-opening/activate` (e Técnicos, no serviço) (E e só admin e supervisor) |
+| `setup.settings` | V: `GET /level-rules`, `/level-rules/history`; `GET /level-opening` e `/level-opening/records` (e Técnicos, no serviço). E: `PUT /settings/company`, `/settings/expenses`, `/settings/field`, `/ticket-tag-rules`, `POST`/`PATCH /categories`, `POST`/`PATCH /violation-reasons`, `POST /technician-tools`, `PATCH`/`DELETE /technician-tools/{id}`, `POST /technician-areas`, `PATCH`/`DELETE /technician-areas/{id}`, `POST /technician-skills`, `PATCH`/`DELETE /technician-skills/{id}`; `PUT /level-rules` e `POST /level-rules/approve` (E e só admin e supervisor); `POST /level-opening/prepare`, e `POST /level-opening/reviews` e `/level-opening/activate` (e Técnicos, no serviço) (E e só admin e supervisor); desde 01/12/2026, `POST /service-agreements`, `PATCH /service-agreements/{id}`, `POST /task-types`, `PATCH /task-types/{id}` |
 
 Sem tela (toda a gestão): as leituras que a Nova OS, o editor, a OS, os filtros, a Minha fila e o Início usam
 (`/customers`, `/customers/{id}/locations`, `/locations`, `/locations/{id}`, `/intake/context`,
@@ -4349,7 +4474,13 @@ Sem tela (toda a gestão): as leituras que a Nova OS, o editor, a OS, os filtros
 `PUT`/`DELETE /tickets/{id}/ratings/{technician_id}`, com a visibilidade de filas; desde 01/12/2026, as atividades da OS:
 `GET /tickets/{id}/activities`, também com a visibilidade de filas). Os três catálogos do perfil técnico
 também respondem ao técnico (só os itens ativos). `PUT /sla-policies` continua só do administrador e os motivos de
-visita improdutiva continuam com toda a gestão.
+visita improdutiva continuam com toda a gestão. Desde 01/12/2026, também sem tela: `GET /service-agreements` e
+`GET /task-types` (o técnico não).
+
+Integração no formato do Field Control (desde 01/12/2026): `GET`/`PUT /integration`, `POST /integration/keys` e
+`POST /integration/keys/{id}/revoke` são só do administrador (regra dura, fora da matriz); `POST /orders` é sem login,
+com a chave no `X-Api-Key` (o inventário a vê como pública; ver
+[Integração no formato do Field Control](#integração-no-formato-do-field-control-2026-12-01)).
 
 Só do técnico (o papel; fora da matriz, gestão e cliente recebem 403): as rotas `/me/*` de sempre (ofertas, cadastro
 e foto, notas fiscais, elo), desde 2026-11-19 `GET /me/stats`, `GET /me/history` e `GET /me/earnings/months`, desde
