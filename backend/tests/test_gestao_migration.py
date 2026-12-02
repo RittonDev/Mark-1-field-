@@ -85,6 +85,7 @@ def test_copies_match_the_app() -> None:
     assert M.SKILL_LEVELS == tuple(onboarding.SKILL_LEVELS) == get_args(SkillLevel)
     assert M.DEFAULT_LEVEL == "basico"
     assert M.NAME_MAX == technician_catalogs.NAME_MAX == 80
+    assert M.MAX_ITEMS == technician_catalogs.MAX_ITEMS
     for model in (ServiceArea, Skill, TechnicianTool):
         assert model.__table__.c.name.type.length == M.NAME_MAX
         assert model.__table__.c.name_key.type.length == M.KEY_MAX == 160
@@ -146,6 +147,38 @@ def test_skill_names_seed_defaults_first() -> None:
     # As padrão primeiro, também quando repetem entre si (fica a grafia da primeira).
     assert M.seed_skill_names(("PABX IP", "pabx ip"), []) == ["PABX IP"]
     assert M.seed_skill_names(M.DEFAULT_SKILLS, []) == list(M.DEFAULT_SKILLS)
+
+
+def test_names_only_from_rejected_fichas_come_inactive() -> None:
+    """O nome que só aparece em ficha reprovada (ou expirada) entra desativado; se também aparece
+    num técnico, numa ficha que vale ou entre as padrão, fica ativo (a grafia da primeira)."""
+    recorded = ["Python Exemplo", "linux"]
+    rejected = ["Geladeira Exemplo", "PYTHON exemplo", "LINUX", "", None, "geladeira  exemplo"]
+    assert M.seed_skills(("Linux",), recorded, rejected) == [
+        ("Linux", True),
+        ("Python Exemplo", True),
+        ("Geladeira Exemplo", False),
+    ]
+    assert M.seed_skills(M.DEFAULT_SKILLS, [], []) == [(n, True) for n in M.DEFAULT_SKILLS]
+
+
+def test_catalog_report_says_what_was_created() -> None:
+    """O resumo do fim da subida (o log do alembic): quantos itens, ativos e desativados, e o
+    aviso quando os ativos passam do limite (só os ativos contam)."""
+    lines = M.catalog_report({"area": (12, 10), "skill": (318, 301), "tool": (20, 20)})
+    assert lines == [
+        "Áreas de atuação: 12 itens criados (ativos 10, desativados 2)",
+        "Aptidões: 318 itens criados (ativos 301, desativados 17); acima do limite de 300 ativos:"
+        " desative em Configurações › Técnicos para poder incluir outros",
+        "Ferramental: 20 itens (ativos 20, desativados 0)",
+    ]
+    assert M.catalog_report({})[0] == "Áreas de atuação: 0 itens criados (ativos 0, desativados 0)"
+
+
+def test_downgrade_losses_are_in_the_docstring() -> None:
+    """As perdas da descida no docstring, também a grafia do técnico nas aptidões."""
+    doc = " ".join((M.__doc__ or "").split())
+    assert "a grafia que cada técnico e cada ficha deu à aptidão (volta a do catálogo" in doc
 
 
 def test_area_codes_become_ids_and_unknown_codes_become_areas() -> None:
@@ -655,6 +688,97 @@ async def test_data_steps_run_on_the_driver(engine: AsyncEngine) -> None:
             ]
             # De novo: nada a mudar.
             assert await _on_driver(conn, *M.DOWNGRADE_STEPS) == [0] * len(M.DOWNGRADE_STEPS)
+        finally:
+            await transaction.rollback()
+
+
+@requires_db
+async def test_rejected_fichas_do_not_create_public_items(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nome de aptidão e código de área que só aparecem em ficha reprovada (ou expirada sem
+    análise, que a rotina reprova) entram desativados e sem o 1º uso; também numa ficha pendente,
+    ficam ativos e usados. A ficha reprovada não conta como uso nem para os itens padrão. Rodar de
+    novo não muda nada; o log do fim diz quantos itens a migração criou."""
+    logged: list[str] = []
+
+    class Log:
+        def info(self, message: str, *args: Any) -> None:
+            logged.append(message % args)
+
+    monkeypatch.setattr(M, "log", Log())
+    async with engine.connect() as conn:
+        transaction = await conn.begin()
+        try:
+            at = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+            rejected = await _application(
+                conn,
+                status="rejected",
+                created_at=at,
+                reviewed_at=at,
+                service_areas=["energia", "codigo-so-reprovada"],
+                skills=[
+                    {"name": "Conserto de Geladeira Exemplo", "level": "basico"},
+                    {"name": "Nobreaks", "level": "intermediario"},
+                    {"name": "Solda Exemplo", "level": "avancado"},
+                ],
+            )
+            await _application(
+                conn,
+                status="rejected",
+                review_note="Expirada sem análise",
+                created_at=at,
+                reviewed_at=at,
+                service_areas=["codigo-expirado"],
+                skills=[{"name": "Antena Exemplo", "level": "basico"}],
+            )
+            await _application(
+                conn,
+                created_at=datetime(2026, 11, 20, 9, 0, tzinfo=UTC),
+                service_areas=["redes", "codigo-so-reprovada"],
+                skills=[{"name": "solda exemplo", "level": "basico"}],
+            )
+
+            counts = await _on_driver(conn, *M.DATA_STEPS)
+            # 10 áreas; 16 + "solda exemplo" + 2 desativadas; sem ferramental; áreas e aptidões das
+            # 3 fichas; 1º uso: Redes, a área nova que a pendente cita e "solda exemplo".
+            assert counts == [10, 19, 0, 3, 3, 3, 0]
+
+            skill_rows = await conn.execute(
+                text("SELECT name, is_active, used_at IS NOT NULL AS used FROM skill_catalog")
+            )
+            skills = {row["name"]: (row["is_active"], row["used"]) for row in skill_rows.mappings()}
+            assert skills["Conserto de Geladeira Exemplo"] == (False, False)
+            assert skills["Antena Exemplo"] == (False, False)
+            assert skills["solda exemplo"] == (True, True)  # também na pendente
+            assert skills["Nobreaks"] == (True, False)  # padrão, só na reprovada: sem uso
+            assert sum(active for active, _ in skills.values()) == 17
+            area_rows = await conn.execute(
+                text("SELECT code, is_active, used_at IS NOT NULL AS used FROM area_catalog")
+            )
+            areas = {row["code"]: (row["is_active"], row["used"]) for row in area_rows.mappings()}
+            assert areas["codigo-expirado"] == (False, False)
+            assert areas["codigo-so-reprovada"] == (True, True)  # a pendente também cita
+            assert areas["energia"] == (True, False)
+            assert areas["redes"] == (True, True)
+            assert len(areas) == 12
+            # A reprovada guarda os ids (o da desativada também).
+            ficha_sql = "SELECT skills::text FROM technician_applications WHERE id = :id"
+            stored = await _json(conn, ficha_sql, id=rejected)
+            ids = await _ids_by(conn, "SELECT name, id FROM skill_catalog")
+            assert [item["skill_id"] for item in stored] == [
+                ids["Conserto de Geladeira Exemplo"],
+                ids["Nobreaks"],
+                ids["solda exemplo"],
+            ]
+
+            assert await _on_driver(conn, *M.DATA_STEPS) == [0] * len(M.DATA_STEPS)
+            await _on_driver(conn, M._report)
+            assert logged == [
+                "c8f2a4e6b0d3: Áreas de atuação: 12 itens criados (ativos 11, desativados 1)",
+                "c8f2a4e6b0d3: Aptidões: 19 itens criados (ativos 17, desativados 2)",
+                "c8f2a4e6b0d3: Ferramental: 0 itens (ativos 0, desativados 0)",
+            ]
         finally:
             await transaction.rollback()
 
