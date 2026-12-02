@@ -8,8 +8,9 @@ Dados fictícios.
 """
 
 import asyncio
+import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
@@ -59,10 +60,14 @@ async def _row(engine: AsyncEngine, kind: str, item_id: str) -> Any:
         return found.one_or_none()
 
 
-async def _total(engine: AsyncEngine, kind: str) -> int:
+async def _total(engine: AsyncEngine, kind: str, *, active: bool | None = None) -> int:
+    """Os itens do catálogo (só os ativos ou só os desativados com `active`)."""
     model = CATALOGS[kind][3]
+    stmt = select(model.id)
+    if active is not None:
+        stmt = stmt.where(model.is_active.is_(active))
     async with engine.connect() as conn:
-        return len((await conn.execute(select(model.id))).all())
+        return len((await conn.execute(stmt)).all())
 
 
 def _stored(kind: str, item_id: str) -> dict[str, Any]:
@@ -179,21 +184,33 @@ async def test_central_keeps_areas_and_skills(
     on = (await client.get(url, params={"active": True}, headers=an)).json()
     assert item_id not in {item["id"] for item in on} and len(on) == len(listed) - 1
 
-    # Limite do catálogo: conta ativos e desativados.
-    total = await _total(engine, kind)
+    # Limite do catálogo: conta só os ativos (o desativado não ocupa lugar); criar e reativar
+    # conferem.
+    active = await _total(engine, kind, active=True)
+    assert active == await _total(engine, kind) - 1  # item_id está desativado
     limits = technician_catalogs.MAX_ITEMS
     assert limits == {"tool": 200, "area": 100, "skill": 300}
+    full = (422, f"O catálogo aceita até {active + 1} {plural} ativas")
     with pytest.MonkeyPatch.context() as patch:
-        patch.setitem(limits, kind, total)
+        patch.setitem(limits, kind, active + 1)
         r = await client.post(url, json={"name": "Mais um exemplo"}, headers=an)
-        assert (r.status_code, r.json()["detail"]) == (
-            422,
-            f"O catálogo aceita até {total} {plural}",
-        )
-        patch.setitem(limits, kind, total + 1)
-        r = await client.post(url, json={"name": "Mais um exemplo"}, headers=an)
-        assert r.status_code == 201, r.text
-    assert await _total(engine, kind) == total + 1
+        assert r.status_code == 201, r.text  # o desativado não conta
+        extra = r.json()["id"]
+        r = await client.post(url, json={"name": "Outro exemplo"}, headers=an)
+        assert (r.status_code, r.json()["detail"]) == full
+        r = await client.patch(f"{url}/{item_id}", json={"is_active": True}, headers=an)
+        assert (r.status_code, r.json()["detail"]) == full
+        assert tuple(await _row(engine, kind, item_id))[2] is False
+        # Desativar libera o lugar (sem trava) e reativar outro passa; o ativo de novo, nada muda.
+        r = await client.patch(f"{url}/{extra}", json={"is_active": False}, headers=an)
+        assert r.status_code == 200, r.text
+        r = await client.patch(f"{url}/{item_id}", json={"is_active": True}, headers=an)
+        assert (r.status_code, r.json()["is_active"]) == (200, True)
+        r = await client.patch(f"{url}/{item_id}", json={"is_active": True}, headers=an)
+        assert r.status_code == 200, r.text
+        r = await client.patch(f"{url}/{extra}", json={"name": "Mais um exemplo 2"}, headers=an)
+        assert r.status_code == 200, r.text  # renomear o desativado não confere o limite
+    assert await _total(engine, kind, active=True) == active + 1
 
 
 async def test_name_key_ignores_accents_case_and_spaces(
@@ -327,10 +344,11 @@ async def test_catalog_name_holds_when_two_arrive_together(
     assert len(await same("Energia solar")) == 1
 
     total = await _total(engine, kind)
+    full = f"O catálogo aceita até {total + 1} {plural} ativas"
     with pytest.MonkeyPatch.context() as patch:
         patch.setitem(technician_catalogs.MAX_ITEMS, kind, total + 1)
         both = await asyncio.gather(post("Câmeras analógicas"), post("Interfones"))
-        assert sorted(both) == [(201, None), (422, f"O catálogo aceita até {total + 1} {plural}")]
+        assert sorted(both) == [(201, None), (422, full)]
     assert await _total(engine, kind) == total + 1
 
     first = (await client.post(url, json={"name": "Exemplo Um"}, headers=sup)).json()["id"]
@@ -385,7 +403,11 @@ async def test_public_catalog_lists_active_areas_and_skills(
     assert skills == {world.skill_ids[name]: name for name in technician_catalogs.DEFAULT_SKILLS}
     # O app e a ficha de antes: os nomes das aptidões ativas, na mesma ordem.
     assert catalog["skill_suggestions"] == [item["label"] for item in catalog["skills"]]
-    assert catalog["privacy_version"] == PRIVACY_VERSION == "2026-11-26.2"
+    # A versão do aviso: a data do dia da publicação ("AAAA-MM-DD", com ".N" na 2ª do mesmo dia),
+    # igual à do servidor (o texto exato troca no dia da publicação, nos três lugares).
+    assert catalog["privacy_version"] == PRIVACY_VERSION
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}(\.[1-9]\d*)?", PRIVACY_VERSION), PRIVACY_VERSION
+    assert date.fromisoformat(PRIVACY_VERSION[:10]) >= date(2026, 11, 26)
     assert [item["key"] for item in catalog["skill_levels"]] == [
         "basico",
         "intermediario",

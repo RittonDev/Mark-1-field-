@@ -175,6 +175,10 @@ describe("catálogos e tempo real", () => {
       assert.deepEqual(limits, { tool: tools, area: areas, skill: skills });
       assert.equal(pythonInt(text, "NAME_MAX"), C.CATALOG_LIMITS.name);
       assert.equal(pythonInt(text, "MAX_AREAS"), C.TECH_PROFILE_LIMITS.areas);
+      // P1 + T1: o limite das aptidões (SKILLS_LIMIT) também mora lá.
+      assert.equal(pythonInt(text, "MAX_SKILLS"), C.TECH_PROFILE_LIMITS.skills);
+      assert.ok(text.includes('SKILLS_LIMIT = f"Até {MAX_SKILLS} aptidões"'));
+      assert.ok(text.includes('AREAS_LIMIT = f"Até {MAX_AREAS} áreas de atuação"'));
     },
   );
 });

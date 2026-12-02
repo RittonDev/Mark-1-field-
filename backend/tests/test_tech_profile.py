@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core.config import settings
 from app.core.enums import ApplicationStatus
-from app.models import TechnicianApplication, TechnicianTool, User
+from app.models import Skill, TechnicianApplication, TechnicianTool, User
 from app.schemas.my_profile import (
     PROFESSIONAL_FIELDS,
     SLOT_MAX,
@@ -1516,6 +1516,52 @@ async def test_skill_since_is_kept_by_id(
             }
         ],
     ]
+
+
+@requires_db
+async def test_reactivated_skill_above_30_does_not_lock_the_profile(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
+    """30 aptidões ativas e 1 desativada guardada; a central reativa: o app mostra 31 e a lista
+    inteira de volta (mudando um nível) grava, no app e na central; acrescentar a 32ª, não
+    (SKILLS_LIMIT). Antes, o corpo parava em 30 e nada gravava mais."""
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as db:
+        db.add_all(Skill(name=f"Aptidão Exemplo {n:02d}") for n in range(20))
+        await db.commit()
+        ids = [str(row) for row in await db.scalars(text("SELECT id FROM skill_catalog"))]
+        user = await db.get(User, world.tech.user.id)
+        assert user is not None and len(ids) == 36
+        user.skills = [{"skill_id": i, "level": "basico", "since": "2025-01-01"} for i in ids[:31]]
+        await db.commit()
+    toggle = text("UPDATE skill_catalog SET is_active = :on WHERE id = :id")
+    off = uuid.UUID(ids[30])
+    async with engine.begin() as conn:
+        await conn.execute(toggle, {"on": False, "id": off})
+    assert len((await _me(client, world))["skills"]) == 30
+    async with engine.begin() as conn:
+        await conn.execute(toggle, {"on": True, "id": off})
+    shown = (await _me(client, world))["skills"]
+    assert len(shown) == 31
+    full = [
+        {"skill_id": s["skill_id"], "level": "avancado" if n == 0 else s["level"]}
+        for n, s in enumerate(shown)
+    ]
+    r = await _patch(client, world, skills=full)
+    assert r.status_code == 200, r.text
+    assert len(r.json()["skills"]) == 31
+    central = [{**item, "level": "intermediario"} for item in full]
+    r = await client.patch(
+        f"{API}/technicians/{world.tech.user.id}",
+        json={"skills": central},
+        headers=world.supervisor.headers,
+    )
+    assert r.status_code == 200, r.text
+    more = [*full, {"skill_id": ids[31], "level": "basico"}]
+    r = await _patch(client, world, skills=more)
+    assert r.status_code == 422, r.text
+    assert r.json() == {"detail": "Até 30 aptidões", "code": "SKILLS_LIMIT"}
+    assert len((await _stored(engine, world)).skills) == 31
 
 
 @requires_db
