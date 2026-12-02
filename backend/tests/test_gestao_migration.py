@@ -747,9 +747,7 @@ async def test_rejected_fichas_do_not_create_public_items(
             skill_rows = await conn.execute(
                 text("SELECT name, is_active, used_at IS NOT NULL AS used FROM skill_catalog")
             )
-            skills = {
-                row["name"]: (row["is_active"], row["used"]) for row in skill_rows.mappings()
-            }
+            skills = {row["name"]: (row["is_active"], row["used"]) for row in skill_rows.mappings()}
             assert skills["Conserto de Geladeira Exemplo"] == (False, False)
             assert skills["Antena Exemplo"] == (False, False)
             assert skills["solda exemplo"] == (True, True)  # também na pendente
@@ -758,9 +756,7 @@ async def test_rejected_fichas_do_not_create_public_items(
             area_rows = await conn.execute(
                 text("SELECT code, is_active, used_at IS NOT NULL AS used FROM area_catalog")
             )
-            areas = {
-                row["code"]: (row["is_active"], row["used"]) for row in area_rows.mappings()
-            }
+            areas = {row["code"]: (row["is_active"], row["used"]) for row in area_rows.mappings()}
             assert areas["codigo-expirado"] == (False, False)
             assert areas["codigo-so-reprovada"] == (True, True)  # a pendente também cita
             assert areas["energia"] == (True, False)

@@ -3120,22 +3120,29 @@ Testes: `test_gestao_migration.py`, `test_technician_catalogs.py`, `test_technic
 - Passos de dados (laço simples; funções puras testadas em `tests/test_gestao_migration.py`, sem importar `app.*`):
   1. as 10 áreas fixas entram no catálogo, com o código;
   2. as aptidões: as 16 sugestões de antes e depois os nomes já gravados pelos técnicos e pelas fichas (por
-     `created_at`), sem repetir pelo `name_key`;
+     `created_at`), sem repetir pelo `name_key`; o nome que só aparece em ficha reprovada (também a expirada sem
+     análise, que a rotina reprova) entra **desativado** (não vira escolha pública);
   3. o `name_key` do ferramental: as repetidas por ele fundem na mais antiga (ativa se alguma estava) e `users.tool_ids`
      troca o id;
-  4. as áreas dos técnicos e das fichas viram ids (o código desconhecido vira uma área nova, ativa);
+  4. as áreas dos técnicos e das fichas viram ids (o código desconhecido vira uma área nova, ativa; a que só aparece em
+     ficha reprovada ou expirada, desativada);
   5. as aptidões dos técnicos viram `{skill_id, level, since}` (sem "desde": o dia local do cadastro) e as das fichas,
      `{skill_id, level}`; nível desconhecido vira "basico";
-  6. o 1º uso do que está nos técnicos e nas fichas e das ferramentas e aptidões citadas no histórico do cadastro;
+  6. o 1º uso do que está nos técnicos e nas fichas não reprovadas e das ferramentas e aptidões citadas no histórico do
+     cadastro (a ficha reprovada ou expirada não conta como uso: quando ela sai pela retenção, o item pode ser excluído);
   7. o carimbo `areas` (via "ficha", na data da ficha aprovada ou do cadastro) de quem tem áreas.
 
-  Rodar de novo não muda nada.
+  Rodar de novo não muda nada. No fim, o log do alembic (`INFO [alembic.runtime.migration]`) diz quantos itens a
+  migração criou em cada catálogo, com os ativos e os desativados ("c8f2a4e6b0d3: Aptidões: 19 itens criados (ativos
+  17, desativados 2)"; o Ferramental, quantos ficaram), e avisa quando os ativos passam do limite ("…; acima do limite de
+  300 ativos: desative em Configurações › Técnicos para poder incluir outros").
 - Downgrade (`alembic downgrade b7e2d4f6a8c1`, com o código novo): apaga os eventos de OS `rating_set` e
   `rating_removed`, tira do histórico do cadastro os itens `internal_attachments` (a linha que fica vazia sai), volta as
   aptidões a `{name, level[, since]}` e as áreas a códigos, tira o carimbo `areas`, troca o `central` dos carimbos por
   `app` e apaga as tabelas novas e as colunas `name_key` e `used_at` do ferramental. Perdas: os documentos e as
   avaliações (os arquivos ficam em `MEDIA_ROOT/documents/`: limpeza manual), as áreas sem código, as aptidões que saíram
-  do catálogo, as ferramentas fundidas e o 1º uso.
+  do catálogo, a grafia que cada técnico e cada ficha deu à aptidão (volta a do catálogo: "linux" volta "Linux"; a
+  renomeada na central volta com o nome novo), as ferramentas fundidas e o 1º uso.
 
 **Rotas** (prefixo `/api/v1`; a classificação está em `tests/test_access_routes.py`; V = Visualizar, E = Editar).
 
@@ -3172,7 +3179,8 @@ Testes: `test_gestao_migration.py`, `test_technician_catalogs.py`, `test_technic
 | 409 | `CATALOG_NAME_TAKEN` | "Já existe uma área com este nome" (ou aptidão, ferramenta) |
 | 409 | `CATALOG_IN_USE` | "Esta área já foi usada: desative para tirar das escolhas" (ou aptidão, ferramenta) |
 | 422 | `AREA_NOT_FOUND` | "Área não encontrada. Atualize a lista" |
-| 422 | `AREAS_LIMIT` | "Até 20 áreas de atuação" |
+| 422 | `AREAS_LIMIT` | "Até 20 áreas de atuação" (as ativas; a regra dos limites no perfil profissional) |
+| 422 | `SKILLS_LIMIT` | "Até 30 aptidões" (as ativas; a mesma regra) |
 | 422 | `AREA_REQUIRED` | "Escolha pelo menos uma área de atuação" (ficha pública) |
 | 422 | `SKILL_NOT_FOUND` | "Aptidão não encontrada. Atualize a lista" |
 | 422 | `SKILL_UNKNOWN_NAME` | "Atualize o app: as aptidões agora são escolhidas numa lista" (o nome fora do catálogo, do app ou da ficha de antes) |
@@ -3201,15 +3209,21 @@ Aptidões com uma regra só.
   acima de 80, a lista do pydantic com "No máximo 80 caracteres". Repetido pelo `name_key` (sem acento e sem maiúsculas,
   também entre os desativados): 409 `CATALOG_NAME_TAKEN`, conferido sob a trava da tabela (`pg_advisory_xact_lock`):
   "Multímetro" e "multimetro" juntos dão 201 e 409; o índice único fica de reserva.
-- Limite, ativos e desativados (= `CATALOG_LIMITS`): 100 áreas, 300 aptidões e 200 ferramentas (422 "O catálogo aceita
-  até 100 áreas", "… 300 aptidões", "… 200 ferramentas").
+- Limite, só dos **ativos** (= `CATALOG_LIMITS`; o desativado não ocupa lugar, e a migração pode ter criado mais): 100
+  áreas, 300 aptidões e 200 ferramentas ativas (422 "O catálogo aceita até 100 áreas ativas", "… 300 aptidões ativas",
+  "… 200 ferramentas ativas"). Criar e reativar conferem, sob a trava da tabela; com o catálogo cheio, desative um item
+  para incluir ou reativar outro.
 - `PATCH` muda só o que vem (null é ignorado; 404 "Área não encontrada", "Aptidão não encontrada" ou "Ferramenta não
   encontrada"). Renomear mantém o id e vale para todos. Desativar tira das escolhas (o app, a ficha pública e os filtros
-  da web) e o item fica guardado com quem tinha; reativado, volta.
+  da web) e o item fica guardado com quem tinha; reativado, volta (o item que já está ativo não confere o limite).
 - `DELETE` só do que nunca foi usado: `in_use` = `used_at` gravado, ou algum técnico ou ficha com o item agora (a
-  ferramenta não tem ficha). Com uso, 409 `CATALOG_IN_USE` ("desative"). A linha fica travada durante a exclusão; um id
-  que ainda assim sumir do catálogo (gravado no mesmo instante da exclusão) é ignorado nas leituras e aparece no
-  histórico como "Ferramenta removida", "Aptidão removida" ou "Área removida".
+  ferramenta não tem ficha). Com uso, 409 `CATALOG_IN_USE` ("desative"). A linha fica travada (`FOR UPDATE`) durante a
+  exclusão, e quem grava o perfil (app, central e ficha) lê os itens escolhidos com `FOR KEY SHARE` até o commit
+  (`technician_catalogs.hold`): excluir enquanto um técnico grava o item espera e responde 409 (o 1º uso já gravado); a
+  exclusão que veio antes faz a gravação responder 422 "Área não encontrada. Atualize a lista" (aptidão: a mesma de
+  `SKILL_NOT_FOUND`; ferramenta: "Ferramenta não encontrada. Atualize a lista."). Renomear e desativar não esperam. Um
+  id que ainda assim sumir do catálogo (apagado direto no banco) é ignorado nas leituras e aparece no histórico como
+  "Ferramenta removida", "Aptidão removida" ou "Área removida".
 - `TechCatalogItem {id, name, is_active, technicians, applications, in_use}`, em ordem alfabética (sem acento e sem
   maiúsculas): `technicians`, os do papel técnico, com ou sem acesso, que têm o item (a regra dos filtros da lista);
   `applications`, as fichas de qualquer situação que o citam (Ferramental: 0, a ficha tem o ferramental em texto livre).
@@ -3231,11 +3245,17 @@ Aptidões com uma regra só.
   `transport`, `skills`, `education` e `area_ids`) vale em `MyProfileUpdate` (via "app") e em `TechnicianUpdate` (via
   "central", Técnicos E), com os mesmos validadores e mensagens. Só o que vem no corpo muda; cada parte vem inteira.
   `PARTS` ganha `areas` (grava `users.service_areas` e o carimbo `areas`).
-- Áreas (`area_ids`, ids de `GET /technician-areas`; até 100 no corpo): desativada enviada é ignorada; as desativadas
-  guardadas ficam (voltam se a central reativar); desconhecida, 422 `AREA_NOT_FOUND`; mais de 20 no fim (contando as
-  guardadas desativadas), 422 `AREAS_LIMIT`; muda quando o conjunto é outro.
-- Aptidões (`skills`, até 30): `TechnicianSkillIn` = `{skill_id, level}` ou, só para o app de antes, `{name, level}`
-  (casado com a ativa de mesmo `name_key`); um e só um dos dois ("Escolha a aptidão"; `since` no corpo: "Campo não
+- **Os limites** (a regra única de áreas e aptidões): 20 áreas e 30 aptidões **ativas** (as desativadas guardadas não
+  contam). A gravação passa quando a lista ativa enviada não passa do limite **ou** não cresce em relação à ativa
+  guardada: quem ficou com 31 aptidões ou 21 áreas ativas porque a central reativou itens grava a lista inteira (muda o
+  nível, troca um item, tira), só não acrescenta. Fora disso, 422 `AREAS_LIMIT` "Até 20 áreas de atuação" ou
+  `SKILLS_LIMIT` "Até 30 aptidões". O corpo aceita até o dobro (40 áreas, 60 aptidões; acima, "No máximo N itens"), só
+  como proteção. A ficha pública não tem lista guardada: até 20 e 30, também no corpo.
+- Áreas (`area_ids`, ids de `GET /technician-areas`; até 40 no corpo): desativada enviada é ignorada; as desativadas
+  guardadas ficam (voltam se a central reativar); desconhecida, 422 `AREA_NOT_FOUND`; o limite, a regra acima; muda
+  quando o conjunto é outro.
+- Aptidões (`skills`, até 60 no corpo; o limite, a regra acima): `TechnicianSkillIn` = `{skill_id, level}` ou, só
+  para o app de antes, `{name, level}` (casado com a ativa de mesmo `name_key`); um e só um dos dois ("Escolha a aptidão"; `since` no corpo: "Campo não
   aceito"). `skill_id` desconhecido, 422 `SKILL_NOT_FOUND`; nome fora do catálogo, 422 `SKILL_UNKNOWN_NAME`; a mesma duas
   vezes (pelo id ou pelo nome), 422 `SKILL_REPEATED` com o nome do catálogo (saiu do schema e foi para o serviço);
   desativada enviada é ignorada e as guardadas desativadas ficam; o `since` da guardada de mesmo id fica e a nova ganha
@@ -3271,7 +3291,12 @@ Aptidões com uma regra só.
   **Editar** (`PATCH`, `TechDocumentUpdate {title?, expires_on?}`, `extra="forbid"`): sem arquivo; `expires_on` null ou
   "" tira a validade; `title` null fica. O tipo nunca muda.
 - Arquivo pelo conteúdo (`storage.sniff_document`): só PDF, JPG, PNG ou WebP (GIF, HEIC, XML e HTML ficam fora, também
-  com a extensão trocada); até 10 MB (`storage.save_upload_in`); o nome limpo como na nota fiscal. Pastas
+  com a extensão trocada; o que começa com `<`, depois do BOM e dos espaços, é recusado mesmo com um "%PDF-" no meio);
+  até 10 MB (`storage.save_upload_in`); o nome limpo como na nota fiscal, com a **extensão do tipo detectado**: a certa
+  fica como veio ("nr10.pdf", "FOTO.JPEG"), a de outro tipo aceito troca ("foto.png" que é JPEG vira "foto.jpg") e
+  qualquer outra ganha a certa no fim ("curriculo.html" que é PDF vira "curriculo.html.pdf"; sem extensão, "rg.png"),
+  até 255 caracteres. No disco, `{uuid}_{nome}` com o fim do nome até 120 bytes UTF-8 (o nome longo com acentos grava; o
+  arquivo pela metade de um envio que falhou sai, e uma falha do disco nisso não troca o erro de verdade). Pastas
   `documents/{user_id}/` e `documents/fichas/{application_id}/` (a aprovação não move).
 - Título limpo de 2 a 80 (o currículo é sempre "Currículo"); validade só na certificação, de 2000-01-01 a hoje + 20 anos
   (fuso da operação).
@@ -3304,8 +3329,9 @@ Aptidões com uma regra só.
   relido do banco, com as versões e os links; excluir, 204.
 - **Download** (`GET /technician-documents/{file_id}/download?token=`, `file_id` = o documento ou uma versão): o token é
   `create_token("document:{id}", "download", 30 min, {"uid": quem pediu})`; foto `inline`, PDF `attachment`;
-  `X-Content-Type-Options: nosniff` e `Content-Security-Policy: default-src 'none'; img-src 'self' data:; sandbox`. Como
-  na nota fiscal, o download não confere de novo o acesso de quem pediu o link.
+  `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; img-src 'self' data:; sandbox` e
+  `Cache-Control: private, no-store` (documento pessoal não fica em cache do navegador, de proxy nem de CDN). Como na
+  nota fiscal, o download não confere de novo o acesso de quem pediu o link.
 - Mensagens sem código (422): "Escolha o arquivo" · "O arquivo está vazio" · "Envie PDF ou foto (JPG, PNG ou WebP)" ·
   "Arquivo maior que 10 MB" · "Escolha o tipo do documento" (também o `internal` vindo do app ou da ficha) · "Informe o
   título" · "O título tem no máximo 80 caracteres" · "Só a certificação tem validade" · "Confira a validade".
@@ -3336,8 +3362,10 @@ Aptidões com uma regra só.
   e 409 como no envio; já removido: 404 `DOCUMENT_NOT_FOUND`).
 - `ApplicationSummary` + `areas: Ref[]` (todas as gravadas, também as desativadas, pelo nome atual; `service_areas`
   passa a ser ids). `ApplicationDetail.skills: [{skill_id, name, level}]` (também as desativadas, em ordem alfabética) e
-  `documents: TechDocument[]` (os arquivos que vieram da ficha, também depois da aprovação, com as versões e os links de
-  30 min de quem abriu).
+  `documents: TechDocument[]` (os arquivos que vieram da ficha, com as versões e os links de 30 min de quem abriu). Na
+  ficha **aprovada** os arquivos já são do técnico (o app pode ter trocado o arquivo): só saem para quem tem Técnicos em
+  Visualizar; com só a Homologação, `documents` vem `[]` (nem os links). A pendente e a reprovada mostram os da ficha a
+  quem tem a Homologação.
 - Aprovar (`attach_to_user`): os documentos da ficha (e as versões) passam ao técnico (`user_id`), sem mover arquivo e
   mantendo o `application_id`; a linha "Aprovado na homologação (HOM-…)" ganha um item `documents` por arquivo ("incluiu
   Certificação NR10 (vence 10/12/2027)").
@@ -3364,9 +3392,13 @@ Aptidões com uma regra só.
   `QUEUE_FORBIDDEN`): é do núcleo da OS, sem tela própria. O técnico recebe 403.
 - `GET /technicians/{user_id}/ratings?limit=&offset=` (Técnicos V) → `TechnicianRatings {average, count, items}`: a média
   com uma casa (ROUND_HALF_UP: [4, 5, 4, 4] → 4.3; null sem avaliação) e a contagem de todas, e a página, a mais nova
-  primeiro.
-- `TechnicianRating {id, ticket: {id, code, title, location, resolved_at}, technician: Ref, score, comment, rater_name,
-  source, created_at, created_by, updated_at, updated_by}` (`updated_by` null: nunca corrigida).
+  primeiro. Vale a fila de quem pede, como no Elo (`technician_levels.hidden_tickets`): com "Somente a própria fila", a
+  avaliação de OS de outra fila vem com `ticket` = `{id: null, code: null, title: "OS de outra fila", location: null,
+  resolved_at, hidden: true}` e `comment` e `rater_name` null (ficam a nota, as datas e quem registrou); a web mostra
+  "OS de outra fila" sem link. A média e a contagem continuam com todas.
+- `TechnicianRating {id, ticket: {id, code, title, location, resolved_at, hidden}, technician: Ref, score, comment,
+  rater_name, source, created_at, created_by, updated_at, updated_by}` (`updated_by` null: nunca corrigida; `ticket.id` e
+  `ticket.code` só são null com `hidden` true, na ficha do técnico; na OS, `hidden` é sempre false).
 - Rastro: na OS, os eventos `rating_set` (`from_value` "4 de 5" ou null, `to_value` "5 de 5", `note` = o comentário,
   `data {technician_id, technician_name}`) e `rating_removed` (`from_value`), só da gestão (`managers_only` e nos tipos
   internos de `GET /tickets/{id}/events`), e o `ticket.updated` com `fields: ["ratings"]` só para a gestão, sem push; no
@@ -3376,9 +3408,10 @@ Aptidões com uma regra só.
 **Favoritos** (`services/technician_favorites.py`). Nenhuma rota nova: `PUT`/`DELETE /technicians/favorites/{technician_id}`
 gravam no histórico do cadastro do técnico a linha `favorites` (via central, com a nota do pedido em `note`), com `to`
 ({c} = "Cidade-UF" na grafia das lojas): "fixado em {c}" · "tirado da lista de {c}" · "voltou para a regra em {c}" (a
-decisão apagada) · "nota alterada em {c}". Nada mudou: nenhuma linha (o upsert de quem decidiu e quando continua). Depois
-do commit, o `profile.changed` só para a gestão (favorito não chega ao técnico). Inativo e Bloqueado seguem fora dos
-automáticos.
+decisão apagada) · "nota alterada em {c}". Nada mudou: nenhuma linha (o upsert de quem decidiu e quando continua). O
+`DELETE` trava a cidade como o `PUT` (espera a decisão em curso) e só grava a linha quando apagou a decisão de verdade:
+dois "Voltar para a regra" juntos dão 200 e 200 e uma linha só. Depois do commit, o `profile.changed` só para a gestão
+(favorito não chega ao técnico). Inativo e Bloqueado seguem fora dos automáticos.
 
 **Sugestão de técnicos** (`services/suggestions.py`). As áreas do técnico (ids do catálogo) se comparam com a OS pelo
 código das 10 áreas de antes (`area_catalog.code`): a área nova, sem código, ou desativada não entra. O motivo "Atende …"

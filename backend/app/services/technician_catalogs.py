@@ -502,9 +502,7 @@ async def _check_room(db: AsyncSession, kind: Kind, spec: _Spec) -> None:
     """Cabe mais um ativo? O limite conta só os ativos (com a trava: criar e reativar)."""
     model = spec.model
     active = (
-        await db.scalar(
-            select(func.count()).select_from(model).where(model.is_active.is_(True))
-        )
+        await db.scalar(select(func.count()).select_from(model).where(model.is_active.is_(True)))
         or 0
     )
     if active >= MAX_ITEMS[kind]:
