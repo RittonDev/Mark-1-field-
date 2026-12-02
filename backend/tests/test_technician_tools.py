@@ -92,10 +92,13 @@ async def test_central_keeps_the_tool_catalog(
         r = await client.post(TOOLS, json={"name": name}, headers=an)
         assert (r.status_code, r.json()) == (409, {"detail": TAKEN, "code": "CATALOG_NAME_TAKEN"})
 
-    # Limite do catálogo (ativas e inativas).
+    # Limite do catálogo (só as ativas contam; aqui as três estão ativas).
     monkeypatch.setitem(technician_catalogs.MAX_ITEMS, "tool", 3)
     r = await client.post(TOOLS, json={"name": "Trena"}, headers=an)
-    assert (r.status_code, r.json()["detail"]) == (422, "O catálogo aceita até 3 ferramentas")
+    assert (r.status_code, r.json()["detail"]) == (
+        422,
+        "O catálogo aceita até 3 ferramentas ativas",
+    )
     monkeypatch.undo()
     assert technician_catalogs.MAX_ITEMS["tool"] == 200
     r = await client.post(TOOLS, json={"name": "Trena"}, headers=an)
@@ -216,7 +219,7 @@ async def test_tool_catalog_holds_when_two_arrive_together(
     dois liam o catálogo antes de gravar e os dois gravavam)."""
     await restrict_analyst(client, world, **{"setup.settings": "edit"})
     an = world.analyst.headers
-    full = "O catálogo aceita até 3 ferramentas"
+    full = "O catálogo aceita até 3 ferramentas ativas"
 
     async def post(name: str) -> tuple[int, str | None]:
         r = await client.post(TOOLS, json={"name": name}, headers=an)

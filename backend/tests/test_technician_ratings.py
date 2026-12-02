@@ -11,12 +11,12 @@ import uuid
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core.config import settings
 from app.core.enums import UserRole
-from app.models import TechnicianRating, User
+from app.models import TechnicianRating, Ticket, User
 from app.services import realtime
 from app.services import technician_ratings as ratings
 from tests.conftest import Actor, World, requires_db
@@ -129,6 +129,7 @@ async def test_central_rates_a_concluded_os(
         "code": code,
         "title": "Troca de PDV",
         "location": "Matriz",
+        "hidden": False,
     }
     assert saved["ticket"]["resolved_at"] is not None
 
@@ -392,14 +393,76 @@ async def test_rating_follows_the_queue_and_the_screens(
     # Nada mudou: a avaliação continua a do supervisor.
     sup_view = (await client.get(url(t), headers=sup)).json()
     assert sup_view["technicians"][0]["rating"]["score"] == 5
-    # A ficha pede Técnicos em Visualizar (a fila não conta: a avaliação é do técnico).
+    # A ficha pede Técnicos em Visualizar; a OS de outra fila vem mascarada (a média e a contagem
+    # continuam com todas).
     ficha = f"{API}/technicians/{world.tech.user.id}/ratings"
-    assert (await client.get(ficha, headers=an)).json()["count"] == 1
+    page = (await client.get(ficha, headers=an)).json()
+    assert (page["count"], page["average"], page["items"][0]["ticket"]["hidden"]) == (1, 5.0, True)
     await restrict_analyst(client, world, **{"base.technicians": "none"})
     r = await client.get(ficha, headers=an)
     assert (r.status_code, r.json()["code"]) == (403, "MODULE_FORBIDDEN")
     r = await client.get(f"{API}/technicians/{world.admin.user.id}/ratings", headers=sup)
     assert r.status_code == 404
+
+
+@requires_db
+async def test_ficha_masks_the_ratings_of_another_queue(
+    client: AsyncClient, world: World, engine: AsyncEngine
+) -> None:
+    """Na ficha do técnico vale a fila de quem pede, como no Elo: a avaliação de OS de outra fila
+    vem com `ticket` {id: null, code: null, title: "OS de outra fila", location: null, hidden:
+    true} e sem o comentário e quem avaliou (fica a nota); a da própria fila vem inteira; a média e
+    a contagem continuam com todas. Quem vê todas as filas vê tudo."""
+    sup = world.supervisor.headers
+    other = await resolved(client, world, title="Troca de DVR (outra fila)")
+    mine = await resolved(client, world, title="Troca de PDV (minha fila)")
+    hidden_body = {"score": 2, "comment": "Cliente reclamou do atraso", "rater_name": "Gerente"}
+    shown_body = {"score": 5, "comment": "Rápido", "rater_name": "Gerente da Loja Exemplo"}
+    assert (await client.put(url(other, world.tech), json=hidden_body, headers=sup)).status_code == 200
+    assert (await client.put(url(mine, world.tech), json=shown_body, headers=sup)).status_code == 200
+    # O analista só com a própria fila, dono só da segunda OS.
+    async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+        await db.execute(
+            update(Ticket)
+            .where(Ticket.id.in_([uuid.UUID(other["id"]), uuid.UUID(mine["id"])]))
+            .values(owner_id=world.supervisor.user.id)
+        )
+        await db.execute(
+            update(Ticket)
+            .where(Ticket.id == uuid.UUID(mine["id"]))
+            .values(owner_id=world.analyst.user.id)
+        )
+        await db.commit()
+    await set_access(client, world.admin.headers, world.analyst.user.id, scope="own", unowned=False)
+    an = world.analyst.headers
+    assert (await client.get(f"{API}/tickets/{other['id']}", headers=an)).status_code == 403
+
+    ficha = f"{API}/technicians/{world.tech.user.id}/ratings"
+    r = await client.get(ficha, headers=an)
+    assert r.status_code == 200, r.text
+    page = r.json()
+    assert (page["average"], page["count"]) == (3.5, 2)
+    by_score = {item["score"]: item for item in page["items"]}
+    masked, full = by_score[2], by_score[5]
+    assert {k: v for k, v in masked["ticket"].items() if k != "resolved_at"} == {
+        "id": None,
+        "code": None,
+        "title": "OS de outra fila",
+        "location": None,
+        "hidden": True,
+    }
+    assert (masked["comment"], masked["rater_name"]) == (None, None)
+    assert "Troca de DVR" not in r.text and "Cliente reclamou" not in r.text
+    assert (full["ticket"]["id"], full["ticket"]["code"], full["ticket"]["hidden"]) == (
+        mine["id"],
+        mine["code"],
+        False,
+    )
+    assert (full["comment"], full["rater_name"]) == ("Rápido", "Gerente da Loja Exemplo")
+    # Quem vê todas as filas vê as duas inteiras.
+    every = (await client.get(ficha, headers=sup)).json()
+    assert [item["ticket"]["hidden"] for item in every["items"]] == [False, False]
+    assert {item["comment"] for item in every["items"]} == {"Rápido", "Cliente reclamou do atraso"}
 
 
 @requires_db

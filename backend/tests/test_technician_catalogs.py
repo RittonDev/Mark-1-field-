@@ -8,6 +8,7 @@ Dados fictícios.
 """
 
 import asyncio
+import json
 import re
 import uuid
 from datetime import UTC, date, datetime
@@ -21,9 +22,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from app.core.config import settings
 from app.core.enums import UserRole
 from app.core.text import fold
+from app.db.base import utcnow
 from app.models import ServiceArea, Skill, TechnicianApplication, TechnicianTool, User
+from app.schemas.my_profile import MyProfileUpdate
 from app.schemas.onboarding import PRIVACY_VERSION
-from app.services import technician_catalogs
+from app.services import tech_profile, technician_catalogs
+from app.services.errors import CodedError, WorkflowError
 from tests.conftest import World, requires_db
 from tests.test_access import restrict_analyst
 
@@ -484,6 +488,81 @@ async def test_deactivated_items_stay_with_the_technician_and_come_back(
             ("Montagem de rack", "2026-11-01"),
             ("Linux", "2026-10-01"),
         ]
+
+
+# ----------------------------------------------------- excluir e gravar o perfil ao mesmo tempo
+
+
+def _profile_body(kind: str, item_id: str) -> dict[str, Any]:
+    """O PATCH do perfil com o item escolhido (o formato de cada catálogo)."""
+    if kind == "tool":
+        return {"tool_ids": [item_id]}
+    if kind == "area":
+        return {"area_ids": [item_id]}
+    return {"skills": [{"skill_id": item_id, "level": "basico"}]}
+
+
+@pytest.mark.parametrize("kind", ["area", "skill", "tool"])
+async def test_delete_and_profile_save_together_leave_no_orphan(
+    client: AsyncClient, engine: AsyncEngine, world: World, kind: str
+) -> None:
+    """Quem grava o perfil lê o item escolhido com FOR KEY SHARE até o commit: a exclusão ao mesmo
+    tempo espera e responde 409 CATALOG_IN_USE (o 1º uso já gravado); a exclusão que veio antes
+    faz a gravação responder "não encontrada". Nunca um id órfão no técnico."""
+    url, _, _, _, missing = CATALOGS[kind]
+    sup = world.supervisor.headers
+    maker = _maker(engine)
+
+    # O técnico grava primeiro: a exclusão espera o commit e vê o uso.
+    kept = (await client.post(url, json={"name": "Item Exemplo Novo"}, headers=sup)).json()["id"]
+    data = MyProfileUpdate.model_validate(_profile_body(kind, kept))
+    async with maker() as tech_db, maker() as manager_db:
+        user = await tech_db.get(User, world.tech.user.id)
+        assert user is not None
+        new = await tech_profile.wanted(tech_db, user, data)
+        deleting = asyncio.create_task(
+            technician_catalogs.delete(manager_db, kind, uuid.UUID(kept))
+        )
+        await asyncio.sleep(0.5)
+        assert not deleting.done(), "a exclusão não esperou quem grava"
+        tech_profile.apply(user, new, via=tech_profile.VIA_APP, at=utcnow())
+        await tech_profile.mark_used(tech_db, new)
+        await tech_db.commit()
+        with pytest.raises(CodedError) as caught:
+            await deleting
+        assert caught.value.code == "CATALOG_IN_USE"
+        await manager_db.rollback()
+    assert await _row(engine, kind, kept) is not None
+
+    # A exclusão vem antes: quem grava espera e recebe "não encontrada".
+    gone = (await client.post(url, json={"name": "Item Exemplo Sai"}, headers=sup)).json()["id"]
+    data = MyProfileUpdate.model_validate(_profile_body(kind, gone))
+    async with maker() as tech_db, maker() as manager_db:
+        await technician_catalogs.delete(manager_db, kind, uuid.UUID(gone))
+        user = await tech_db.get(User, world.tech.user.id)
+        assert user is not None
+        saving = asyncio.create_task(tech_profile.wanted(tech_db, user, data))
+        await asyncio.sleep(0.5)
+        assert not saving.done(), "quem grava não esperou a exclusão"
+        await manager_db.commit()
+        with pytest.raises((CodedError, WorkflowError)) as raised:
+            await saving
+        assert str(raised.value).startswith(missing)
+        await tech_db.rollback()
+    assert await _row(engine, kind, gone) is None
+    stored = await _row_of_tech(engine, world)
+    assert gone not in json.dumps(stored)
+
+
+async def _row_of_tech(engine: AsyncEngine, world: World) -> dict[str, Any]:
+    """As colunas do técnico com os ids dos catálogos, relidas do banco."""
+    async with engine.connect() as conn:
+        row = await conn.execute(
+            select(User.tool_ids, User.service_areas, User.skills).where(
+                User.id == world.tech.user.id
+            )
+        )
+        return dict(row.one()._mapping)
 
 
 # --------------------------------------------------------------------------- guardas
