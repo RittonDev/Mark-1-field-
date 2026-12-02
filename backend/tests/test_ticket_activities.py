@@ -244,6 +244,21 @@ async def test_create_with_and_without_technician(
     assert b["scheduled_set_at"] == b["opened_at"] > b["scheduled_start"]
     await invariant(engine, late["id"])
 
+    # Sem correção de horário, `times_corrected` é NULL de verdade (não o JSON `null`): a
+    # conferência da publicação e a Etapa 3 consultam com IS NULL.
+    async with engine.connect() as conn:
+        kinds = (
+            await conn.execute(
+                text(
+                    "SELECT count(*) FILTER (WHERE times_corrected IS NULL),"
+                    " count(*) FILTER (WHERE jsonb_typeof(times_corrected) = 'null')"
+                    " FROM ticket_activities WHERE ticket_id IN (:a, :b)"
+                ),
+                {"a": uuid.UUID(planned["id"]), "b": uuid.UUID(late["id"])},
+            )
+        ).one()
+    assert tuple(kinds) == (2, 0)
+
 
 @requires_db
 async def test_assign_swap_field_close(

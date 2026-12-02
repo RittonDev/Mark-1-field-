@@ -121,7 +121,8 @@ class TicketActivity(UUIDPrimaryKey, Timestamps, Base):
     )
     # "Corrigir horários": {"en_route" | "arrival" | "finished": [antigo, novo]} (ISO; numa 2ª
     # correção do mesmo campo, o antigo continua o original).
-    times_corrected: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # none_as_null: sem correção grava NULL de verdade (não o JSON `null`), para `IS NULL` valer.
+    times_corrected: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     times_corrected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     times_corrected_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
