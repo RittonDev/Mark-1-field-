@@ -632,6 +632,60 @@ async def test_areas_hide_inactive_and_keep_them(monkeypatch: pytest.MonkeyPatch
     assert tp.active_area_ids(user, areas) == [uuid.UUID(cftv)]
 
 
+async def test_limits_count_the_active_and_a_reactivation_does_not_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A regra única dos limites de aptidões (30) e áreas (20): contam só as ATIVAS, e passa a
+    lista ativa enviada que não passa do limite OU não cresce em relação à ativa guardada. Quem
+    ficou com 31 aptidões e 21 áreas ativas porque a central reativou itens grava a lista inteira
+    (muda o nível, troca, tira); só não acrescenta. O corpo aceita até o dobro."""
+    skills = {str(uuid.uuid4()): CatalogInfo(f"Aptidão {n:02d}", True) for n in range(33)}
+    areas = {str(uuid.uuid4()): CatalogInfo(f"Área {n:02d}", True) for n in range(23)}
+    _fake_catalogs(monkeypatch, skill=skills, area=areas)
+    s_ids, a_ids = list(skills), list(areas)
+
+    def sent(keys: list[str], level: str = "basico") -> list[dict[str, str]]:
+        return [{"skill_id": key, "level": level} for key in keys]
+
+    user = _tech()
+    user.skills = [{"skill_id": k, "level": "basico", "since": "2025-01-01"} for k in s_ids[:31]]
+    user.service_areas = sorted(a_ids[:21])
+    # A lista inteira de antes (31 aptidões e 21 áreas ativas), com outro nível: grava.
+    new = await _save(user, skills=sent(s_ids[:31], "avancado"), area_ids=a_ids[:21])
+    assert len(new["skills"]) == 31 and "areas" not in new
+    # Trocar um item (o mesmo tamanho) passa; tirar também.
+    swap_s, swap_a = [*s_ids[1:31], s_ids[31]], [*a_ids[1:21], a_ids[21]]
+    new = await _save(user, skills=sent(swap_s), area_ids=swap_a)
+    assert {item["skill_id"] for item in new["skills"]} == set(swap_s)
+    assert set(new["areas"]) == set(swap_a)
+    new = await _save(user, skills=sent(swap_s[:29]), area_ids=swap_a[:19])
+    assert (len(new["skills"]), len(new["areas"])) == (29, 19)
+    # Acrescentar acima do limite e acima das guardadas não passa.
+    for body, code, message in (
+        ({"skills": sent(s_ids[:31])}, "SKILLS_LIMIT", "Até 30 aptidões"),
+        ({"area_ids": a_ids[:21]}, "AREAS_LIMIT", "Até 20 áreas de atuação"),
+    ):
+        with pytest.raises(CodedError) as caught:
+            await _save(user, **body)
+        assert (caught.value.code, str(caught.value)) == (code, message)
+    # Até o limite sempre passa (de 29 para 30; de 19 para 20).
+    assert await _save(user, skills=sent(s_ids[:30]), area_ids=a_ids[:20])
+    # A desativada guardada não conta: com uma das 30 desativada, 30 ativas ainda cabem.
+    skills[s_ids[0]] = CatalogInfo("Aptidão 00", False)
+    new = await _save(user, skills=sent(s_ids[1:31]))
+    assert len(new["skills"]) == 31  # 30 ativas + a desativada guardada
+    # O teto do corpo é o dobro (só proteção).
+    MyProfileUpdate.model_validate({"skills": sent(s_ids[:30] * 2)})
+    MyProfileUpdate.model_validate({"area_ids": a_ids[:20] * 2})
+    too_many = (
+        {"skills": sent(s_ids[:30] * 2 + s_ids[:1])},
+        {"area_ids": a_ids[:20] * 2 + a_ids[:1]},
+    )
+    for body in too_many:
+        with pytest.raises(ValidationError):
+            MyProfileUpdate.model_validate(body)
+
+
 async def test_education_ids_and_order() -> None:
     user = _tech()
     course = {
