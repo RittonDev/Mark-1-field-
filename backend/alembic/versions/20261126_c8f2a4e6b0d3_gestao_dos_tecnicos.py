@@ -339,6 +339,24 @@ def stamp_areas(stamps: Any, at: datetime) -> dict[str, Any] | None:
     return {**stamps, "areas": {"at": _utc(at).isoformat(), "via": "ficha"}}
 
 
+def catalog_report(counts: Mapping[str, tuple[int, int]]) -> list[str]:
+    """As linhas do log no fim da subida, por catálogo ({kind: (itens, ativos)}): quantos itens a
+    migração criou (as áreas e as aptidões; o ferramental já existia e só fundiu as repetidas) e o
+    aviso quando os ativos passam do limite (MAX_ITEMS conta só os ativos)."""
+    lines: list[str] = []
+    for kind, label in CATALOG_LABELS.items():
+        total, active = counts.get(kind, (0, 0))
+        what = "itens" if kind == "tool" else "itens criados"
+        line = f"{label}: {total} {what} (ativos {active}, desativados {total - active})"
+        if active > MAX_ITEMS[kind]:
+            line += (
+                f"; acima do limite de {MAX_ITEMS[kind]} ativos: desative em Configurações ›"
+                " Técnicos para poder incluir outros"
+            )
+        lines.append(line)
+    return lines
+
+
 # Downgrade.
 
 
@@ -416,17 +434,23 @@ def strip_internal(changes: Any) -> Any:
 
 INSERT_AREA = sa.text(
     "INSERT INTO area_catalog (id, name, name_key, code, is_active)"
-    " VALUES (:id, :name, :name_key, :code, true) ON CONFLICT DO NOTHING RETURNING id::text"
+    " VALUES (:id, :name, :name_key, :code, :active) ON CONFLICT DO NOTHING RETURNING id::text"
 )
 FIND_AREA = sa.text("SELECT id::text FROM area_catalog WHERE name_key = :name_key")
 INSERT_SKILL = sa.text(
     "INSERT INTO skill_catalog (id, name, name_key, is_active)"
-    " VALUES (:id, :name, :name_key, true) ON CONFLICT (name_key) DO NOTHING"
+    " VALUES (:id, :name, :name_key, :active) ON CONFLICT (name_key) DO NOTHING"
 )
-# Os nomes gravados, na ordem do cadastro (o JSONB como texto: _loaded).
+# A ficha reprovada (também a expirada sem análise, que a rotina reprova): o que só ela cita entra
+# desativado e não conta como uso.
+REJECTED = "CAST(status AS text) = 'rejected'"
+# Os nomes gravados, na ordem do cadastro (o JSONB como texto: _loaded), com a ficha reprovada.
 RECORDED_SKILLS = (
-    sa.text("SELECT skills::text AS skills FROM users ORDER BY created_at, id"),
-    sa.text("SELECT skills::text AS skills FROM technician_applications ORDER BY created_at, id"),
+    sa.text("SELECT skills::text AS skills, false AS rejected FROM users ORDER BY created_at, id"),
+    sa.text(
+        f"SELECT skills::text AS skills, {REJECTED} AS rejected FROM technician_applications"
+        " ORDER BY created_at, id"
+    ),
 )
 TOOLS = sa.text(
     "SELECT id::text AS id, name, name_key, is_active, created_at FROM tool_catalog"
@@ -441,13 +465,17 @@ TOOL_USERS = sa.text("SELECT id, tool_ids::text AS tool_ids FROM users")
 SET_TOOL_IDS = sa.text("UPDATE users SET tool_ids = CAST(:ids AS jsonb) WHERE id = :id")
 AREAS = sa.text("SELECT id::text AS id, code, name_key FROM area_catalog")
 SKILLS = sa.text("SELECT id::text AS id, name, name_key FROM skill_catalog")
-# (consulta, gravação) das áreas e das aptidões de técnicos e fichas.
+# (consulta, gravação) das áreas e das aptidões de técnicos e fichas (as áreas com a ficha
+# reprovada: o código desconhecido só dela vira área desativada).
 USER_AREAS = (
-    sa.text("SELECT id, service_areas::text AS value FROM users"),
+    sa.text("SELECT id, service_areas::text AS value, false AS rejected FROM users"),
     sa.text("UPDATE users SET service_areas = CAST(:value AS jsonb) WHERE id = :id"),
 )
 FICHA_AREAS = (
-    sa.text("SELECT id, service_areas::text AS value FROM technician_applications"),
+    sa.text(
+        f"SELECT id, service_areas::text AS value, {REJECTED} AS rejected"
+        " FROM technician_applications"
+    ),
     sa.text(
         "UPDATE technician_applications SET service_areas = CAST(:value AS jsonb) WHERE id = :id"
     ),
@@ -464,9 +492,10 @@ USED_BY_USERS = sa.text(
     "SELECT tool_ids::text AS tools, service_areas::text AS areas, skills::text AS skills"
     " FROM users"
 )
+# A ficha reprovada ou expirada não conta como uso.
 USED_BY_FICHAS = sa.text(
     "SELECT NULL AS tools, service_areas::text AS areas, skills::text AS skills"
-    " FROM technician_applications"
+    f" FROM technician_applications WHERE NOT ({REJECTED})"
 )
 HISTORY_ROWS = sa.text(
     "SELECT changes::text AS changes FROM user_changes"
@@ -484,6 +513,12 @@ AREA_STAMPS = sa.text(
     """
 )
 SET_STAMPS = sa.text("UPDATE users SET tech_profile_stamps = CAST(:stamps AS jsonb) WHERE id = :id")
+CATALOG_COUNTS = sa.text(
+    "SELECT 'area' AS kind, count(*) AS total, count(*) FILTER (WHERE is_active) AS active"
+    " FROM area_catalog"
+    " UNION ALL SELECT 'skill', count(*), count(*) FILTER (WHERE is_active) FROM skill_catalog"
+    " UNION ALL SELECT 'tool', count(*), count(*) FILTER (WHERE is_active) FROM tool_catalog"
+)
 
 
 def _seed_areas() -> int:
@@ -491,23 +526,32 @@ def _seed_areas() -> int:
     conn = op.get_bind()
     count = 0
     for code, name in DEFAULT_AREAS:
-        params = {"id": uuid.uuid4(), "name": name, "name_key": key_of(name), "code": code}
+        params = {
+            "id": uuid.uuid4(),
+            "name": name,
+            "name_key": key_of(name),
+            "code": code,
+            "active": True,
+        }
         count += len(conn.execute(INSERT_AREA, params).all())
     return count
 
 
 def _seed_skills() -> int:
-    """2. As aptidões padrão e depois os nomes gravados (técnicos e fichas)."""
+    """2. As aptidões padrão e depois os nomes gravados (técnicos e fichas); o nome que só aparece
+    em ficha reprovada ou expirada entra desativado."""
     conn = op.get_bind()
     recorded: list[Any] = []
+    rejected: list[Any] = []
     for query in RECORDED_SKILLS:
         for row in conn.execute(query).mappings().all():
             items = _loaded(row["skills"])
             if isinstance(items, list):
-                recorded.extend(item.get("name") for item in items if isinstance(item, Mapping))
+                names = [item.get("name") for item in items if isinstance(item, Mapping)]
+                (rejected if row["rejected"] else recorded).extend(names)
     count = 0
-    for name in seed_skill_names(DEFAULT_SKILLS, recorded):
-        params = {"id": uuid.uuid4(), "name": name, "name_key": key_of(name)}
+    for name, active in seed_skills(DEFAULT_SKILLS, recorded, rejected):
+        params = {"id": uuid.uuid4(), "name": name, "name_key": key_of(name), "active": active}
         count += conn.execute(INSERT_SKILL, params).rowcount or 0
     return count
 
@@ -539,9 +583,12 @@ def _tool_keys() -> int:
     return count
 
 
-def _new_area(conn: Any, code: str, by_code: dict[str, str], by_key: dict[str, str]) -> str | None:
-    """A área de um código desconhecido: a de mesmo nome que já existe ou uma nova, ativa, com o
-    código (se ele couber e for de ninguém)."""
+def _new_area(
+    conn: Any, code: str, by_code: dict[str, str], by_key: dict[str, str], *, active: bool
+) -> str | None:
+    """A área de um código desconhecido: a de mesmo nome que já existe ou uma nova (ativa, ou
+    desativada quando só a ficha reprovada a cita), com o código (se ele couber e for de
+    ninguém)."""
     name = catalog_name(code)
     if name is None:
         return None
@@ -550,7 +597,7 @@ def _new_area(conn: Any, code: str, by_code: dict[str, str], by_key: dict[str, s
         return by_key[key]
     cut = code[:CODE_MAX]
     own_code = None if cut in by_code else cut
-    params = {"id": uuid.uuid4(), "name": name, "name_key": key, "code": own_code}
+    params = {"id": uuid.uuid4(), "name": name, "name_key": key, "code": own_code, "active": active}
     created = conn.execute(INSERT_AREA, params).scalar()
     area_id = created or conn.execute(FIND_AREA, {"name_key": key}).scalar()
     if area_id is None:
@@ -562,28 +609,33 @@ def _new_area(conn: Any, code: str, by_code: dict[str, str], by_key: dict[str, s
 
 
 def _convert_areas() -> int:
-    """4. As áreas de técnicos e fichas viram ids (o código desconhecido vira área antes)."""
+    """4. As áreas de técnicos e fichas viram ids (o código desconhecido vira área antes: ativa, ou
+    desativada quando só fichas reprovadas o citam)."""
     conn = op.get_bind()
     areas = conn.execute(AREAS).mappings().all()
     by_code = {row["code"]: row["id"] for row in areas if row["code"]}
     by_key = {row["name_key"]: row["id"] for row in areas}
     known = {row["id"] for row in areas}
     rows = [
-        (write, row["id"], _loaded(row["value"]))
+        (write, row["id"], _loaded(row["value"]), bool(row["rejected"]))
         for query, write in (USER_AREAS, FICHA_AREAS)
         for row in conn.execute(query).mappings().all()
     ]
-    for _, _, values in rows:
-        converted = area_ids(values, by_code, known)
-        for code in converted[1] if converted is not None else []:
-            if code in by_code:
+    # Primeiro os técnicos e as fichas que valem (área ativa); depois as reprovadas (desativada).
+    for rejected in (False, True):
+        for _, _, values, of_rejected in rows:
+            if of_rejected != rejected:
                 continue
-            area_id = _new_area(conn, code, by_code, by_key)
-            if area_id is not None:
-                by_code[code] = area_id
-                known.add(area_id)
+            converted = area_ids(values, by_code, known)
+            for code in converted[1] if converted is not None else []:
+                if code in by_code:
+                    continue
+                area_id = _new_area(conn, code, by_code, by_key, active=not rejected)
+                if area_id is not None:
+                    by_code[code] = area_id
+                    known.add(area_id)
     count = 0
-    for write, row_id, values in rows:
+    for write, row_id, values, _ in rows:
         converted = area_ids(values, by_code, known)
         if converted is None or converted[0] == values:
             continue
@@ -930,6 +982,15 @@ def upgrade() -> None:
 
     op.alter_column("tool_catalog", "name_key", existing_type=sa.String(length=160), nullable=False)
     op.create_unique_constraint(op.f("uq_tool_catalog_name_key"), "tool_catalog", ["name_key"])
+    _report()
+
+
+def _report() -> None:
+    """O resumo dos catálogos no log do alembic (catalog_report)."""
+    rows = op.get_bind().execute(CATALOG_COUNTS).mappings().all()
+    counts = {row["kind"]: (int(row["total"]), int(row["active"])) for row in rows}
+    for line in catalog_report(counts):
+        log.info("c8f2a4e6b0d3: %s", line)
 
 
 def downgrade() -> None:

@@ -4,7 +4,7 @@
 // contagem para a lista de Técnicos. Dados fictícios. Sem dependência nova: node:test com o type stripping do Node 22.
 // Na pasta frontend: node --experimental-strip-types --test "tests/*.test.mjs"
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { CATALOG_LIMITS } from "../src/lib/constants.ts";
 import {
@@ -206,10 +206,26 @@ describe("o limite conta só os ativos (M1 da revisão da Entrega 2)", () => {
     assert.equal(catalogFull(undefined, max), false);
   });
 
-  it("catalogFullText: o aviso com o limite dos ativos", () => {
-    assert.equal(catalogFullText(300), "O catálogo aceita até 300 itens ativos.");
-    assert.equal(catalogFullText(TECH_CATALOGS.areas.max), "O catálogo aceita até 100 itens ativos.");
+  it("catalogFullText: o aviso com o limite dos ativos, como o CATALOG_FULL do servidor", () => {
+    assert.equal(catalogFullText(TECH_CATALOGS.areas), "O catálogo aceita até 100 áreas ativas.");
+    assert.equal(catalogFullText(TECH_CATALOGS.skills), "O catálogo aceita até 300 aptidões ativas.");
+    assert.equal(catalogFullText(TECH_CATALOGS.tools), "O catálogo aceita até 200 ferramentas ativas.");
   });
+
+  const catalogs = new URL("../../backend/app/services/technician_catalogs.py", import.meta.url);
+  it(
+    "o mesmo texto e os mesmos plurais de services/technician_catalogs.py",
+    { skip: !existsSync(catalogs) && "backend/app/services/technician_catalogs.py ausente" },
+    () => {
+      const text = readFileSync(catalogs, "utf8");
+      const full = /^CATALOG_FULL = "([^"]*)"/m.exec(text)?.[1];
+      assert.equal(full, "O catálogo aceita até {limit} {plural} ativas");
+      const plurals = Object.fromEntries(
+        [...text.matchAll(/"(tool|area|skill)": _Spec\(\s*\w+,\s*"\w+",\s*"[^"]*",\s*"([^"]*)"/g)].map((m) => [m[1], m[2]]),
+      );
+      assert.deepEqual(plurals, { tool: TECH_CATALOGS.tools.plural, area: TECH_CATALOGS.areas.plural, skill: TECH_CATALOGS.skills.plural });
+    },
+  );
 
   it("reactivationBlocked: só reativar com o catálogo no limite; desativar, renomear e o item novo seguem", () => {
     const full = list(100, 100);

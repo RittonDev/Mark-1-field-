@@ -23,6 +23,8 @@ export interface TechCatalogConfig {
   duplicate: string;
   /** Nos avisos: "Área “Redes” cadastrada" (as três palavras são femininas). */
   noun: string;
+  /** No aviso do limite: "O catálogo aceita até 300 aptidões ativas." (o texto do servidor). */
+  plural: string;
   /** A rota da API. */
   path: string;
   /** A chave da consulta (useTechCatalog). */
@@ -44,6 +46,7 @@ export const TECH_CATALOGS: Record<TechCatalogKind, TechCatalogConfig> = {
     noMatch: "Nenhuma área com este nome.",
     duplicate: "Já existe uma área com este nome.",
     noun: "Área",
+    plural: "áreas",
     path: "/technician-areas",
     queryKey: "technician-areas",
     listParam: "area",
@@ -59,6 +62,7 @@ export const TECH_CATALOGS: Record<TechCatalogKind, TechCatalogConfig> = {
     noMatch: "Nenhuma aptidão com este nome.",
     duplicate: "Já existe uma aptidão com este nome.",
     noun: "Aptidão",
+    plural: "aptidões",
     path: "/technician-skills",
     queryKey: "technician-skills",
     listParam: "aptidao",
@@ -74,6 +78,7 @@ export const TECH_CATALOGS: Record<TechCatalogKind, TechCatalogConfig> = {
     noMatch: "Nenhuma ferramenta com este nome.",
     duplicate: "Já existe uma ferramenta com este nome.",
     noun: "Ferramenta",
+    plural: "ferramentas",
     path: "/technician-tools",
     queryKey: "technician-tools",
     listParam: "ferramenta",
@@ -165,9 +170,9 @@ export function catalogFull(list: readonly Pick<TechCatalogItem, "is_active">[] 
   return activeCatalogCount(list) >= max;
 }
 
-/** O aviso do limite: "O catálogo aceita até 300 itens ativos." */
-export function catalogFullText(max: number): string {
-  return `O catálogo aceita até ${max.toLocaleString("pt-BR")} itens ativos.`;
+/** O aviso do limite, como o servidor: "O catálogo aceita até 300 aptidões ativas." */
+export function catalogFullText(cfg: Pick<TechCatalogConfig, "max" | "plural">): string {
+  return `O catálogo aceita até ${cfg.max.toLocaleString("pt-BR")} ${cfg.plural} ativas.`;
 }
 
 /** Reativar um item com o catálogo no limite: o diálogo avisa e não salva (o servidor recusaria). */

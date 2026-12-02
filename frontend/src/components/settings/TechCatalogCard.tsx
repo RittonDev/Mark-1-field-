@@ -81,7 +81,7 @@ export function TechCatalogCard({ kind, readOnly = false }: { kind: TechCatalogK
         size="sm"
         onClick={() => setEditing("new")}
         disabled={full}
-        title={full ? catalogFullText(cfg.max) : undefined}
+        title={full ? catalogFullText(cfg) : undefined}
       >
         <Plus aria-hidden className="size-3.5" />
         {cfg.newLabel}
@@ -301,7 +301,7 @@ function CatalogDialog({
           {duplicate ? <FieldError id={nameErrorId}>{cfg.duplicate}</FieldError> : null}
         </Field>
         {item ? <Checkbox label="Ativa" checked={form.is_active} onChange={(v) => setForm((f) => ({ ...f, is_active: v }))} /> : null}
-        {blocked ? <FieldError>{`${catalogFullText(cfg.max)} Desative outro para reativar este.`}</FieldError> : null}
+        {blocked ? <FieldError>{`${catalogFullText(cfg)} Desative outra para reativar esta.`}</FieldError> : null}
         {usage || hints.length ? (
           <div className="flex flex-col gap-1 text-xs text-ink-muted">
             {usage ? <p>{usage}</p> : null}

@@ -346,11 +346,13 @@ def test_patch_limits_are_the_service_ones() -> None:
 
     assert max_length(MyProfileUpdate, "tool_ids") == tp.MAX_TOOLS == 200
     assert max_length(MyProfileUpdate, "availability") == tp.MAX_SLOTS == len(tp.ALL_SLOTS)
-    assert max_length(MyProfileUpdate, "skills") == tp.MAX_SKILLS == 30
     assert max_length(MyProfileUpdate, "education") == tp.MAX_EDUCATION == 20
-    # Áreas: a lista enviada até o catálogo inteiro; o limite de verdade (20, com as desativadas
-    # guardadas) é do serviço (AREAS_LIMIT), o mesmo de TECH_PROFILE_LIMITS.areas.
-    assert max_length(MyProfileUpdate, "area_ids") == technician_catalogs.MAX_ITEMS["area"] == 100
+    # Aptidões e áreas: o corpo até o dobro (só proteção); o limite de verdade (30 e 20 ATIVAS,
+    # passando a lista que não cresce) é do serviço (SKILLS_LIMIT e AREAS_LIMIT), o mesmo de
+    # TECH_PROFILE_LIMITS.
+    assert max_length(MyProfileUpdate, "skills") == 2 * tp.MAX_SKILLS == 60
+    assert max_length(MyProfileUpdate, "area_ids") == 2 * tp.MAX_AREAS == 40
+    assert tp.MAX_SKILLS == technician_catalogs.MAX_SKILLS == 30
     assert tp.MAX_AREAS == technician_catalogs.MAX_AREAS == 20
     assert max_length(TransportIn, "modes") == tp.MAX_MODES == len(tp.TRANSPORT_MODES)
     assert max_length(TechnicianSkillIn, "name") == tp.SKILL_NAME_MAX
@@ -450,14 +452,23 @@ async def _save(user: User, *, via: str = tp.VIA_APP, **body: Any) -> dict[str, 
 def _fake_catalogs(
     monkeypatch: pytest.MonkeyPatch, **kinds: dict[str, CatalogInfo]
 ) -> dict[str, dict[str, CatalogInfo]]:
-    """Os catálogos de mentira (technician_catalogs.catalog), por tipo: "skill", "area"."""
+    """Os catálogos de mentira (technician_catalogs.catalog), por tipo: "skill", "area"; o
+    `hold` (FOR KEY SHARE no banco) devolve os escolhidos que estão neles."""
     catalogs: dict[str, dict[str, CatalogInfo]] = {"tool": {}, "skill": {}, "area": {}, **kinds}
 
     async def fake_catalog(_: Any, kind: str) -> dict[str, CatalogInfo]:
         return catalogs[kind]
 
     monkeypatch.setattr(technician_catalogs, "catalog", fake_catalog)
+    _fake_hold(monkeypatch, catalogs)
     return catalogs
+
+
+def _fake_hold(monkeypatch: pytest.MonkeyPatch, catalogs: dict[str, dict[str, Any]]) -> None:
+    async def fake_hold(_: Any, kind: str, ids: Any) -> set[str]:
+        return {str(item) for item in ids if str(item) in catalogs[kind]}
+
+    monkeypatch.setattr(technician_catalogs, "hold", fake_hold)
 
 
 async def test_availability_and_transport_change_only_for_real() -> None:
@@ -576,8 +587,8 @@ async def test_skills_keep_since_by_id(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_areas_hide_inactive_and_keep_them(monkeypatch: pytest.MonkeyPatch) -> None:
     """Áreas de atuação (`area_ids`, a lista inteira): ids do catálogo; a desativada enviada é
-    ignorada e a guardada fica; mudou = o conjunto; id desconhecido: AREA_NOT_FOUND; mais de 20 no
-    fim (com as guardadas): AREAS_LIMIT. Só as ativas saem, na ordem do nome."""
+    ignorada e a guardada fica; mudou = o conjunto; id desconhecido: AREA_NOT_FOUND; mais de 20
+    ATIVAS (a desativada guardada não conta): AREAS_LIMIT. Só as ativas saem, na ordem do nome."""
     redes, wifi, cftv, gone = (str(uuid.uuid4()) for _ in range(4))
     areas = {
         redes: CatalogInfo("Redes e cabeamento estruturado", True, "redes"),
@@ -604,12 +615,14 @@ async def test_areas_hide_inactive_and_keep_them(monkeypatch: pytest.MonkeyPatch
         "AREA_NOT_FOUND",
         "Área não encontrada. Atualize a lista",
     )
-    # 19 ativas a mais + a desativada guardada = 21: passa do limite.
+    # O limite conta só as ativas: a desativada guardada não prende o técnico em 19.
     many = {str(uuid.uuid4()): CatalogInfo(f"Área {n:02d}", True) for n in range(19)}
     catalogs["area"] = {**areas, **many}
-    assert await _save(user, area_ids=list(many)[:18] + [redes])  # 18 + Redes + CFTV = 20
+    assert await _save(user, area_ids=list(many)[:18] + [redes])  # 18 + Redes (+ CFTV guardada)
+    new = await _save(user, area_ids=[*many, redes])  # 20 ativas + CFTV guardada: passa
+    assert len(new["areas"]) == 21 and cftv in new["areas"]
     with pytest.raises(CodedError) as caught:
-        await _save(user, area_ids=[*many, redes])
+        await _save(user, area_ids=[*many, redes, wifi])  # 21 ativas
     assert (caught.value.code, str(caught.value)) == ("AREAS_LIMIT", "Até 20 áreas de atuação")
     # Limpar tira as ativas; a desativada continua e volta quando reativam.
     assert await _save(user, via=tp.VIA_CENTRAL, area_ids=None) == {"areas": [cftv]}
@@ -661,6 +674,7 @@ async def test_tools_hide_inactive_and_keep_them(monkeypatch: pytest.MonkeyPatch
         return catalog
 
     monkeypatch.setattr(tp, "tool_catalog", fake_catalog)
+    _fake_hold(monkeypatch, {"tool": catalog})
     user = _tech()
     user.tool_ids = [escada]
     # A desativada enviada é ignorada; a guardada fica.
