@@ -2013,8 +2013,8 @@ id); o Ferramental passa a excluir o que nunca foi usado, o `GET` traz `applicat
 | `tool_ids` (ids de `GET /technician-tools`, até 200) | repetidos contam uma vez; id **desativado** é ignorado; os desativados já gravados ficam guardados (voltam se a central reativar) | o conjunto final (os enviados ativos mais os guardados desativados) é outro |
 | `availability` (até 28) | sem repetir, na ordem da grade | o conjunto é outro; `[]` sem a parte informada não muda nada |
 | `transport` (`{modes, driver_license}`, até 6 meios) | meios sem repetir, na ordem da lista | a parte nunca foi informada, ou (meios, CNH) mudou. `{modes: [], driver_license: false}` na 1ª vez é informação ("Nenhum · sem CNH"; no app, o "Nenhum" no fim dos meios) |
-| `skills` (desde 26/11/2026, `[{skill_id, level}]` ou, do app de antes, `[{name, level}]`, casado pelo nome sem acento e sem maiúsculas; até 30) | o servidor põe o `since`: o da aptidão gravada de mesmo id fica, e a nova ganha hoje (dia de Brasília); desativada enviada é ignorada e as desativadas guardadas ficam (até 25/11/2026: pelo nome limpo, e o `since` ficava pelo nome) | o conjunto de (`skill_id`, nível) é outro |
-| `area_ids` (desde 26/11/2026; ids de `GET /technician-areas`) | repetidos contam uma vez; desativada enviada é ignorada; as desativadas guardadas ficam; até 20 no fim | o conjunto é outro |
+| `skills` (desde 26/11/2026, `[{skill_id, level}]` ou, do app de antes, `[{name, level}]`, casado pelo nome sem acento e sem maiúsculas; até 30 ativas, com até 60 no corpo: a regra dos limites em [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)) | o servidor põe o `since`: o da aptidão gravada de mesmo id fica, e a nova ganha hoje (dia de Brasília); desativada enviada é ignorada e as desativadas guardadas ficam (até 25/11/2026: pelo nome limpo, e o `since` ficava pelo nome) | o conjunto de (`skill_id`, nível) é outro |
+| `area_ids` (desde 26/11/2026; ids de `GET /technician-areas`; até 40 no corpo) | repetidos contam uma vez; desativada enviada é ignorada; as desativadas guardadas ficam; até 20 ativas (a mesma regra dos limites) | o conjunto é outro |
 | `education` (`[{id?, course, level, institution, start, end?}]`, até 20) | textos limpos; `end` vazio = null; item com o `id` de um curso gravado mantém o id; sem `id` (ou com um desconhecido), reaproveita o id de um gravado igual (curso, nível, instituição, início e fim) que nenhum outro item citou, senão ganha um novo | o conjunto de (id, curso, nível, instituição, início, fim) é outro |
 
 Reordenar não é mudança. As comparações são as mesmas do histórico do cadastro (`tech_profile.wanted` e
@@ -2038,7 +2038,7 @@ quando o histórico tem mudança, e uma comparação diferente devolveria 200 se
 |---|---|---|
 | id que não existe no catálogo | `{"detail": "Ferramenta não encontrada. Atualize a lista."}` | — |
 | id que não é UUID | "Identificador inválido" | Ferramental |
-| mais de 200 ferramentas, 28 turnos, 6 meios, 30 aptidões ou 20 cursos | "No máximo N itens" | Ferramental, Disponibilidade, Meios de transporte, Aptidões, Formação |
+| mais de 200 ferramentas, 28 turnos, 6 meios, 60 aptidões (até 25/11/2026, 30; desde 26/11/2026 o limite de 30 ativas é do serviço, `SKILLS_LIMIT`) ou 20 cursos | "No máximo N itens" | Ferramental, Disponibilidade, Meios de transporte, Aptidões, Formação |
 | turno fora da grade | "Turno desconhecido: sat:lunch" (o primeiro da lista) | Disponibilidade |
 | turno com mais de 16 caracteres (recusado antes, sem o valor na resposta) | "No máximo 16 caracteres" | Disponibilidade |
 | `transport: null` | "Informe os meios de transporte" | Transporte |
@@ -2059,7 +2059,7 @@ quando o histórico tem mudança, e uma comparação diferente devolveria 200 se
 | chave a mais num item (`since`, `added_at`…) ou no `transport` | "Campo não aceito" | — |
 
 Desde 26/11/2026, as áreas e as aptidões do catálogo dão também os 422 com código `AREA_NOT_FOUND`, `AREAS_LIMIT`,
-`SKILL_NOT_FOUND` e `SKILL_UNKNOWN_NAME` (ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)).
+`SKILLS_LIMIT`, `SKILL_NOT_FOUND` e `SKILL_UNKNOWN_NAME` (ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)).
 
 **Ferramental: o catálogo** (`api/routes/catalog.py`, seção "ferramental dos técnicos"; desde 26/11/2026, a mesma regra
 das Áreas de atuação e das Aptidões, em `services/technician_catalogs.py`).
@@ -2067,7 +2067,7 @@ das Áreas de atuação e das Aptidões, em `services/technician_catalogs.py`).
 | Rota | Quem | Entrada | Resposta | Erros |
 |---|---|---|---|---|
 | `GET /technician-tools?active=` | a gestão e o técnico (`StaffUser`) | `active` (só a gestão: true as ativas, false as inativas; sem ele, todas) | 200 `TechnicianTool[] = [{id, name, is_active, technicians}]` (desde 26/11/2026, + `applications`, sempre 0, e `in_use`), em ordem alfabética (sem acento e sem maiúsculas) | 401; 403 (cliente) |
-| `POST /technician-tools` | Configurações em Editar (`setup.settings`) | `{name}` (limpo, 2 a 80) | 201 `TechnicianTool`, já ativa, com `technicians: 0` | 422 "Informe o nome da ferramenta" (desde 26/11/2026, `{"detail"}`) / "No máximo 80 caracteres" (`label` "Nome"); 409 "Já existe uma ferramenta com este nome" (desde 26/11/2026, com o `code` `CATALOG_NAME_TAKEN`); 422 "O catálogo aceita até 200 ferramentas" (ativas e inativas); 403 `MODULE_FORBIDDEN` |
+| `POST /technician-tools` | Configurações em Editar (`setup.settings`) | `{name}` (limpo, 2 a 80) | 201 `TechnicianTool`, já ativa, com `technicians: 0` | 422 "Informe o nome da ferramenta" (desde 26/11/2026, `{"detail"}`) / "No máximo 80 caracteres" (`label` "Nome"); 409 "Já existe uma ferramenta com este nome" (desde 26/11/2026, com o `code` `CATALOG_NAME_TAKEN`); 422 "O catálogo aceita até 200 ferramentas" (até 25/11/2026, ativas e inativas; desde 26/11/2026, "O catálogo aceita até 200 ferramentas ativas": só as ativas contam, e reativar também confere); 403 `MODULE_FORBIDDEN` |
 | `PATCH /technician-tools/{tool_id}` | Configurações em Editar | `{name?, is_active?}` (null é ignorado; chave a mais: "Campo não aceito") | 200 `TechnicianTool` | 404 "Ferramenta não encontrada"; 409 nome repetido (a própria não conta); 422 nome; 403 `MODULE_FORBIDDEN` |
 | `DELETE /technician-tools/{tool_id}` (desde 26/11/2026) | Configurações em Editar | — | 204 | 409 `CATALOG_IN_USE` "Esta ferramenta já foi usada: desative para tirar das escolhas"; 404 "Ferramenta não encontrada" |
 
@@ -2077,7 +2077,8 @@ das Áreas de atuação e das Aptidões, em `services/technician_catalogs.py`).
 - Cadastrar e renomear travam o catálogo até o fim da transação (`pg_advisory_xact_lock`; desde 26/11/2026, a trava
   por tabela de `technician_catalogs`) e só então conferem o nome repetido sem acento e sem maiúsculas ("Multimetro" =
   "Multímetro"; desde 26/11/2026, pelo `name_key`) e, no cadastro, o limite de 200: dois pedidos juntos com "Multímetro"
-  e "multimetro" dão 201 e 409, e o catálogo com 199 recebe só mais uma. Só ativar ou desativar não trava. Os índices
+  e "multimetro" dão 201 e 409, e o catálogo com 199 recebe só mais uma. Só ativar ou desativar não trava (desde
+  26/11/2026, só desativar: reativar trava e confere o limite, que passou a contar só as ativas). Os índices
   únicos (`uq_tool_catalog_name` e, desde 26/11/2026, `uq_tool_catalog_name_key`) ficam de reserva, com a mesma
   mensagem.
 - Sem ordem manual. Até 25/11/2026, sem excluir; desde 26/11/2026, exclui só a ferramenta nunca usada (`in_use` falso;
@@ -4280,7 +4281,7 @@ admin e supervisor). Por cima do papel:
 | Pagamentos (`/pagamentos`, valor do técnico na OS) | `commercial.payouts` | none, view, edit | edit | edit |
 | Clientes (`/clientes`) | `base.customers` | none, view, edit | edit | edit |
 | Locais (`/locais`) | `base.locations` | none, view, edit | edit | edit |
-| Técnicos (`/tecnicos`; editar inclui Liberar acesso) | `base.technicians` | none, view, edit | edit | edit |
+| Técnicos (`/tecnicos`; editar inclui Liberar acesso e, desde 26/11/2026, os anexos internos: a dica "Editar inclui Liberar acesso e os anexos internos") | `base.technicians` | none, view, edit | edit | edit |
 | Elo: confirmar ocorrências (`/pendencias-elo`, a fila das Etapas 3 e 4; o administrador sempre) | `base.level_confirm` | none, edit | edit | none |
 | Homologação (`/homologacao`) | `base.onboarding` | none, view, edit | edit | edit |
 | Dashboard (`/dashboard`) | `analysis.dashboard` | none, view | view | view |
