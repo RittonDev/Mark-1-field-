@@ -7,19 +7,21 @@ Inativo e Bloqueado ficam fora do automático (o fixado continua).
 Dados fictícios: Cidade Exemplo-SP, Loja Exemplo, técnicos Alfa a Delta.
 """
 
+import asyncio
 import uuid
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core.config import settings
 from app.core.enums import TicketStatus, UserRole
 from app.db.base import utcnow
 from app.models import Location, Ticket, User
+from app.models.technician_favorite import TechnicianFavorite
 from app.services import realtime
 from app.services import technician_favorites as favorites_svc
 from tests.conftest import World, requires_db
@@ -219,6 +221,66 @@ async def test_favorite_change_reaches_only_the_central(
     published.clear()
     r = await client.delete(f"{FAV}/{tech}", params=CITY, headers=world.analyst.headers)
     assert r.status_code == 200 and published == []
+
+
+async def test_two_back_to_rule_together_write_one_line(
+    client: AsyncClient, engine: AsyncEngine, world: World
+) -> None:
+    """Dois "Voltar para a regra" juntos (dois cliques, duas abas): uma linha só no histórico."""
+    await _seed(engine, world)
+    an = world.analyst.headers
+    tech = str(world.tech.user.id)
+    r = await client.put(f"{FAV}/{tech}", json=CITY, headers=an)
+    assert r.status_code == 200, r.text
+
+    async def back_to_rule() -> int:
+        return (await client.delete(f"{FAV}/{tech}", params=CITY, headers=an)).status_code
+
+    assert await asyncio.gather(back_to_rule(), back_to_rule()) == [200, 200]
+    assert await _lines(client, world, tech) == [
+        _line(f"voltou para a regra em {PLACE}"),
+        _line(f"fixado em {PLACE}"),
+    ]
+
+
+async def test_back_to_rule_waits_for_the_city_and_records_only_what_it_deleted(
+    client: AsyncClient, engine: AsyncEngine, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O DELETE trava a cidade como o PUT (espera a decisão em curso) e só grava a linha quando o
+    DELETE apagou de verdade (a decisão lida pode ter saído por outro pedido)."""
+    await _seed(engine, world)
+    an = world.analyst.headers
+    tech = str(world.tech.user.id)
+    assert (await client.put(f"{FAV}/{tech}", json=CITY, headers=an)).status_code == 200
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as db:
+        await favorites_svc._lock_city(db, "SP", "cidade exemplo")
+        clearing = asyncio.create_task(client.delete(f"{FAV}/{tech}", params=CITY, headers=an))
+        await asyncio.sleep(0.5)
+        assert not clearing.done(), "o DELETE não esperou a trava da cidade"
+        await db.commit()
+    assert (await clearing).status_code == 200
+    assert len(await _lines(client, world, tech)) == 2
+
+    # A decisão lida já tinha saído (outro pedido apagou entre a leitura e o DELETE): sem linha.
+    assert (await client.put(f"{FAV}/{tech}", json=CITY, headers=an)).status_code == 200
+    real_state = favorites_svc._city_state
+
+    async def stale(db: Any, *args: Any, **kwargs: Any) -> Any:
+        found = await real_state(db, *args, **kwargs)
+        await db.execute(
+            delete(TechnicianFavorite).where(TechnicianFavorite.user_id == world.tech.user.id)
+        )
+        return found
+
+    monkeypatch.setattr(favorites_svc, "_city_state", stale)
+    r = await client.delete(f"{FAV}/{tech}", params=CITY, headers=an)
+    assert r.status_code == 200, r.text
+    assert [line[3][0]["to"] for line in await _lines(client, world, tech)] == [
+        f"fixado em {PLACE}",
+        f"voltou para a regra em {PLACE}",
+        f"fixado em {PLACE}",
+    ]
 
 
 async def test_inactive_and_blocked_stay_out_of_the_automatic(
