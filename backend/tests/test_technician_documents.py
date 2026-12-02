@@ -7,11 +7,13 @@ Só dados fictícios (Tecnico Alfa, "NR10 Exemplo", @exemplo.com). Os arquivos v
 temporário de mídia do teste (como nas notas fiscais).
 """
 
+import io
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
+from fastapi import UploadFile
 from httpx import AsyncClient, Response
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
@@ -22,7 +24,7 @@ from app.core.security import create_access_token, create_token
 from app.models import TechnicianApplication, TechnicianDocument, User
 from app.schemas import personal
 from app.services import onboarding as onboarding_svc
-from app.services import realtime
+from app.services import realtime, storage
 from app.services import technician_documents as docs
 from tests.conftest import Actor, World, requires_db
 from tests.test_access import restrict_analyst
@@ -472,6 +474,130 @@ async def test_document_validation(
     assert detail(r) == "Limite de 30 documentos e certificações. Exclua um para enviar outro"
     r = await send_mine(client, tech, kind="resume", title="")
     assert r.status_code == 200, r.text
+
+
+def _stored_name(raw: str, content_type: str) -> str:
+    return docs._file_name(UploadFile(io.BytesIO(b""), filename=raw), content_type)
+
+
+def test_stored_name_takes_the_detected_extension() -> None:
+    """O nome guardado (o do download) leva a extensão do tipo detectado pelo conteúdo: a certa
+    fica como veio, a de outro tipo aceito troca, qualquer outra ganha a certa no fim."""
+    cases = [
+        ("nr10.pdf", "application/pdf", "nr10.pdf"),
+        ("FOTO.JPEG", "image/jpeg", "FOTO.JPEG"),
+        ("foto.png", "image/jpeg", "foto.jpg"),
+        ("scan.webp", "application/pdf", "scan.pdf"),
+        ("curriculo.html", "application/pdf", "curriculo.html.pdf"),
+        ("Relatório v1.2", "application/pdf", "Relatório v1.2.pdf"),
+        ("rg", "image/png", "rg.png"),
+        (".pdf", "application/pdf", "arquivo.pdf"),
+        ("", "image/webp", "arquivo.webp"),
+        ("C:\\fotos\\rg frente.png", "image/png", "rg frente.png"),
+    ]
+    for raw, content_type, expected in cases:
+        assert _stored_name(raw, content_type) == expected, raw
+    long_name = _stored_name("ç" * 300 + ".html", "application/pdf")
+    assert len(long_name) == docs.FILE_NAME_MAX and long_name.endswith("ç.pdf")
+
+
+def test_disk_name_is_cut_by_bytes() -> None:
+    """O nome no disco ({uuid}_{nome}) corta o fim do nome original em 120 bytes UTF-8 (o sistema
+    de arquivos conta bytes: 255 no nome inteiro), sem partir uma letra."""
+    name = storage._safe_name("certificação" * 20 + ".pdf")
+    assert len(name.encode()) <= storage.SAFE_NAME_BYTES and name.endswith("ção.pdf")
+    assert storage._safe_name("a" * 200 + ".pdf") == "a" * 116 + ".pdf"
+    assert storage._safe_name("ã" * 61 + "b") == "ã" * 59 + "b"  # 123 bytes: sobra meio "ã"
+    assert storage._safe_name("") == "arquivo"
+
+
+async def test_failed_upload_keeps_the_real_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O arquivo pela metade sai do disco; se tirar falhar, o erro de verdade continua (o 422 do
+    tamanho, não um OSError do disco que viraria 500)."""
+    monkeypatch.setattr(settings, "MEDIA_ROOT", str(tmp_path))
+
+    def broken_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise OSError(36, "File name too long")
+
+    monkeypatch.setattr(Path, "unlink", broken_unlink)
+    upload = UploadFile(io.BytesIO(PDF + b"0" * (2 * MB)), filename="grande.pdf")
+    with pytest.raises(storage.UploadTooLarge):
+        await storage.save_upload_in("documents/exemplo", upload, max_mb=1)
+
+
+@requires_db
+async def test_long_accented_name_html_and_the_stored_name(
+    client: AsyncClient, world: World, engine: AsyncEngine, media: Path
+) -> None:
+    """Nome longo com acentos grava (antes: 500 por nome grande demais no disco); HTML com
+    "%PDF-" no meio (também depois de BOM e espaços) não passa; o nome guardado e o do download
+    levam a extensão do tipo detectado."""
+    tech = world.tech
+    long_name = "Declaração " + "ã" * 130 + ".pdf"  # 120 letras de 2 bytes não cabem no disco
+    r = await send_mine(client, tech, name=long_name, title="Curso Exemplo")
+    assert r.status_code == 200, r.text
+    [row] = await rows_of(engine, user_id=world.tech.user.id)
+    assert row.file_name == long_name
+    assert len(PurePosixPath(row.storage_key).name.encode()) <= 255
+    assert (media / row.storage_key).read_bytes() == PDF
+
+    for data in (
+        b"<!DOCTYPE html><html><!-- %PDF-1.4 --><script>alert(1)</script></html>",
+        b"\xef\xbb\xbf  \n<html><body>%PDF-1.4</body></html>",
+        b"<svg xmlns='http://www.w3.org/2000/svg'><!-- %PDF-1.7 --></svg>",
+    ):
+        r = await send_mine(client, tech, data, name="curriculo.pdf", mime="application/pdf")
+        assert (r.status_code, detail(r)) == (422, BAD_TYPE), data[:20]
+
+    # Um PDF de verdade com o nome de página: guarda e baixa como .pdf.
+    r = await send_mine(client, tech, name="curriculo.html", mime="text/html", title="Outro")
+    assert r.status_code == 200, r.text
+    sent = next(d for d in r.json()["documents"] if d["title"] == "Outro")
+    assert sent["file_name"] == "curriculo.html.pdf"
+    link = (await client.get(f"{MINE}/{sent['id']}/link", headers=tech.headers)).json()
+    got = await client.get(link["url"])
+    assert got.status_code == 200 and got.content == PDF
+    assert "curriculo.html.pdf" in got.headers["content-disposition"]
+
+
+@requires_db
+async def test_approved_ficha_shows_files_only_with_technicians_view(
+    client: AsyncClient, world: World, engine: AsyncEngine, media: Path
+) -> None:
+    """Na ficha aprovada os arquivos já são do técnico (e ele pode trocar no app): a Homologação
+    só os mostra a quem tem Técnicos em Visualizar; sem isso, `documents` vem vazio (nem o link).
+    Antes da aprovação, a Homologação vê os da ficha."""
+    app_id, token = await _ficha(client, world, "tecnico.alfa@exemplo.com")
+    r = await send_ficha(client, token, kind="personal", title="RG")
+    assert r.status_code == 201, r.text
+    doc_id = r.json()["id"]
+    an = world.analyst.headers
+    await restrict_analyst(client, world, **{"base.onboarding": "edit", "base.technicians": "none"})
+    pending = (await client.get(f"{APPS}/{app_id}", headers=an)).json()
+    assert [d["id"] for d in pending["documents"]] == [doc_id]
+    r = await client.post(f"{APPS}/{app_id}/approve", headers=an)
+    assert r.status_code == 200, r.text
+    tech_id = r.json()["technician"]["id"]
+    # O técnico troca no app o arquivo que veio da ficha.
+    th = {"Authorization": f"Bearer {create_access_token(tech_id, UserRole.TECHNICIAN.value)}"}
+    r = await client.post(
+        f"{MINE}/{doc_id}/replace",
+        files={"file": ("rg-novo.pdf", PDF_NEW, "application/pdf")},
+        headers=th,
+    )
+    assert r.status_code == 200, r.text
+
+    r = await client.get(f"{APPS}/{app_id}", headers=an)
+    assert r.status_code == 200, r.text
+    assert r.json()["documents"] == []
+    assert "rg-novo" not in r.text and "/technician-documents/" not in r.text
+    # Com Técnicos em Visualizar, o atual e a versão aparecem.
+    await restrict_analyst(client, world, **{"base.onboarding": "view", "base.technicians": "view"})
+    [doc] = (await client.get(f"{APPS}/{app_id}", headers=an)).json()["documents"]
+    assert (doc["id"], doc["file"]["file_name"]) == (doc_id, "rg-novo.pdf")
+    assert [p["file_name"] for p in doc["previous"]] == ["nr10.pdf"]
 
 
 @requires_db
