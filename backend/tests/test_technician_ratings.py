@@ -418,8 +418,9 @@ async def test_ficha_masks_the_ratings_of_another_queue(
     mine = await resolved(client, world, title="Troca de PDV (minha fila)")
     hidden_body = {"score": 2, "comment": "Cliente reclamou do atraso", "rater_name": "Gerente"}
     shown_body = {"score": 5, "comment": "Rápido", "rater_name": "Gerente da Loja Exemplo"}
-    assert (await client.put(url(other, world.tech), json=hidden_body, headers=sup)).status_code == 200
-    assert (await client.put(url(mine, world.tech), json=shown_body, headers=sup)).status_code == 200
+    for ticket, body in ((other, hidden_body), (mine, shown_body)):
+        r = await client.put(url(ticket, world.tech), json=body, headers=sup)
+        assert r.status_code == 200, r.text
     # O analista só com a própria fila, dono só da segunda OS.
     async with async_sessionmaker(engine, expire_on_commit=False)() as db:
         await db.execute(

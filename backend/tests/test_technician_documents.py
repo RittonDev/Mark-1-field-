@@ -681,6 +681,11 @@ async def test_internal_attachments_need_edit(
 ) -> None:
     adm, an = world.admin.headers, world.analyst.headers
     tech_id = world.tech.user.id
+    # A dica do acesso Técnicos (a matriz de Usuários) diz que os anexos internos pedem Editar (o
+    # mesmo texto de lib/permissions.ts).
+    r = await client.get(f"{API}/access/catalog", headers=adm)
+    hints = {i["key"]: i["hint"] for m in r.json()["modules"] for i in m["items"]}
+    assert hints["base.technicians"] == "Editar inclui Liberar acesso e os anexos internos"
     internal = (await send_central(client, adm, tech_id, kind="internal", title="Contrato")).json()
     cert = (await send_central(client, adm, tech_id, title="NR10 Exemplo")).json()
     await restrict_analyst(client, world, **{"base.technicians": "view"})
@@ -746,10 +751,13 @@ async def test_download_link_is_signed_and_safe(
     assert r.headers["content-disposition"].startswith("inline")
     assert r.headers["x-content-type-options"] == "nosniff"
     assert "sandbox" in r.headers["content-security-policy"]
+    # Documento pessoal não fica em cache (navegador, proxy nem CDN).
+    assert r.headers["cache-control"] == "private, no-store"
     r = await client.get(cert["file"]["url"])
     assert r.status_code == 200 and r.content == PDF
     assert r.headers["content-disposition"].startswith("attachment")
     assert "sandbox" in r.headers["content-security-policy"]
+    assert r.headers["cache-control"] == "private, no-store"
 
     url = f"{API}/technician-documents/{cert['id']}/download"
     other = create_token(f"document:{photo['id']}", "download", timedelta(minutes=30))
