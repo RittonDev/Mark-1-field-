@@ -67,10 +67,9 @@ UFS = frozenset(
 # na operação, e-mails do cadastro e a reabertura da ficha reprovada. 2026-11-26: o dia da
 # publicação do cadastro V2 (a versão é a data do dia em que sai, igual na web e no app). Versões
 # "AAAA-MM-DD" ou "AAAA-MM-DD.N" (a segunda do mesmo dia), comparadas como texto.
-# 2026-11-26.2 (a Entrega 2; publicada noutro dia, vira a data do dia, nos três lugares):
-# documentos, certificações e currículo; avaliações e anexos internos; perfil técnico também pela
-# central.
-PRIVACY_VERSION = "2026-11-26.2"
+# 2026-12-02 (a publicação da Entrega 2): documentos, certificações e currículo, também os enviados
+# pela central; avaliações e anexos internos; perfil técnico também pela central.
+PRIVACY_VERSION = "2026-12-02"
 
 
 class CatalogItem(BaseModel):

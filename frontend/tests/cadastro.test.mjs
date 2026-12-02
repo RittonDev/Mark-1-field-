@@ -680,7 +680,7 @@ describe("aviso de privacidade", () => {
     for (const word of ["documentos", "certificações", "currículo", "Avaliações e anexos internos", "pela central"]) {
       assert.ok(all.includes(word), word);
     }
-    assert.ok(body("Quais dados").includes("Os documentos que você enviar na ficha ou no app"));
+    assert.ok(body("Quais dados").includes("Os documentos enviados por você (na ficha ou no app) ou pela central"));
     assert.ok(body("Quais dados").includes("informado na ficha, no app ou pela central"));
     assert.ok(body("Para quê").includes("das suas certificações"));
     assert.ok(body("Por quanto tempo").includes("excluída com a foto e os arquivos enviados"));

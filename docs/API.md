@@ -1850,7 +1850,7 @@ não começa com "technician." (a web mandaria o evento para o mapa).
 - Desde 26/11/2026, quando a mudança não vem do app (via central, ficha ou link) e mexe em algo que o app mostra, sai
   também `me.profile_changed`, só para o técnico e sem dados: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
 
-**Aviso de privacidade.** `PRIVACY_VERSION` = "2026-11-26.2", a segunda versão do dia, da Entrega 2 (antes, "2026-11-26",
+**Aviso de privacidade.** `PRIVACY_VERSION` = "2026-12-02", o dia da publicação da Entrega 2 (antes, "2026-11-26",
 o dia da publicação do cadastro V2, e "2026-11-20"; o `GET /public/onboarding/catalog` devolve a versão nova e a ficha
 grava a do servidor no aceite). Na publicação, vale a data do dia, igual nos três lugares (publicada noutro dia que não
 26/11/2026, a Entrega 2 sai com a data desse dia).
@@ -1877,8 +1877,8 @@ grava a do servidor no aceite). Na publicação, vale a data do dia, igual nos t
   e a consulta de CEP, que leva só o CEP; a instituição financeira no pagamento), **E-mails** (só mensagens do
   cadastro, automáticas e sem resposta), Localização (GPS), Notas fiscais, Elo, Por quanto tempo (a ficha reprovada
   fica 180 dias contados da última análise e pode ser reaberta nesse prazo; o registro dos e-mails, 180 dias) e Seus
-  direitos (o CPF, depois de informado, só a central corrige); e, desde a "2026-11-26.2", os documentos enviados na
-  ficha ou no app (documentos pessoais, certificações com a validade e o currículo), o perfil técnico também pela
+  direitos (o CPF, depois de informado, só a central corrige); e, desde a "2026-12-02", os documentos enviados na
+  ficha ou no app, ou pela central (documentos pessoais, certificações com a validade e o currículo), o perfil técnico também pela
   central, a seção **Avaliações e anexos internos** (só da equipe, fora do app e do Elo) e a retenção dos arquivos e das
   versões: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26). O texto final pede a revisão do dono ou do
   jurídico antes de publicar.
@@ -3060,7 +3060,7 @@ Os links dos e-mails usam o `WEB_URL` de sempre. Configure SPF e DKIM do domíni
    a API nova: lê `pix` (a preferencial PIX); gravar `pix` recebe "Atualize o app…"; trocar o e-mail fica pendente até
    o link; `address_line` grava o logradouro e limpa número e complemento.
 6. `PRIVACY_VERSION` = a data do dia da publicação, igual em `backend/app/schemas/onboarding.py` e nas duas cópias de
-   `constants.ts` (o cadastro V2 saiu com "2026-11-26"; a Gestão, com "2026-11-26.2").
+   `constants.ts` (o cadastro V2 saiu com "2026-11-26"; a Gestão, com "2026-12-02").
 7. Sem SMTP tudo funciona: `mail_enabled` falso, os e-mails ficam "Não enviado", o "Esqueci minha senha" manda falar com
    a central, e a central segue com o WhatsApp e a senha provisória. O provedor, o remetente, SPF e DKIM são do dono.
 8. **Fichas de antes da publicação.** As enviadas pela ficha de antes têm o endereço numa linha só ("Rua Exemplo, 123 -
@@ -3534,7 +3534,7 @@ aptidão" escolhe várias de uma vez); o carimbo "Atualizado pela central em {dd
 profissional, quando a central mudou a parte por último; o `me.profile_changed` relê o cadastro. Com a API de antes
 (`hasCadastroE2` falso), Documentos, Currículo e Áreas de atuação dizem "Indisponível" e as Aptidões seguem pelo nome.
 
-**Aviso de privacidade.** `PRIVACY_VERSION` = "2026-11-26.2" em `backend/app/schemas/onboarding.py` e nas duas cópias de
+**Aviso de privacidade.** `PRIVACY_VERSION` = "2026-12-02" em `backend/app/schemas/onboarding.py` e nas duas cópias de
 `constants.ts` (publicada noutro dia, vira a data do dia, nos três lugares, no mesmo commit). O texto passa a citar os
 documentos enviados na ficha ou no app (documentos pessoais, certificações com a validade, se informada, e o currículo);
 o perfil técnico "informado na ficha, no app ou pela central"; a conferência das certificações em "Para quê"; a seção
@@ -3567,7 +3567,7 @@ publicar.
 **Privacidade (LGPD).** Documentos: só o próprio técnico (nunca os anexos internos) e a central com Técnicos (os anexos
 internos só com Editar); o arquivo sai por link assinado de 30 min, ficam as 3 versões anteriores e a ficha reprovada é
 apagada com os arquivos. Avaliações e anexos internos: só a central; nada no app nem em `/me/*`, fora do Elo. O
-`me.profile_changed` não leva dado nenhum. O aviso de privacidade "2026-11-26.2" cita tudo isso.
+`me.profile_changed` não leva dado nenhum. O aviso de privacidade "2026-12-02" cita tudo isso.
 
 ## Elo por pontos: regras e livro
 

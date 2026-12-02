@@ -1353,10 +1353,10 @@ export const OPENING_RECORD_STATUS: Record<OpeningRecordStatus, string> = {
  * "AAAA-MM-DD"; uma segunda versão no mesmo dia ganha ".2" (as versões se comparam como texto). 2026-11-26 (a
  * publicação da Entrega 1): RG, nascimento e CPF no cadastro, veículo, dados da empresa, formas de recebimento,
  * biografia, e-mail validado, indisponibilidade, situação na operação, e-mails do cadastro e a reabertura da ficha
- * reprovada. 2026-11-26.2 (a Entrega 2; publicada noutro dia, vira a data do dia, nos três lugares): documentos,
- * certificações e currículo; avaliações e anexos internos; perfil técnico também pela central.
+ * reprovada. 2026-12-02 (a publicação da Entrega 2): documentos, certificações e currículo, também os enviados pela
+ * central; avaliações e anexos internos; perfil técnico também pela central.
  */
-export const PRIVACY_VERSION = "2026-11-26.2";
+export const PRIVACY_VERSION = "2026-12-02";
 
 /** A data da versão para mostrar ("26/11/2026"): os 10 primeiros caracteres, sem um ".2". */
 export const PRIVACY_DATE = PRIVACY_VERSION.slice(0, 10).split("-").reverse().join("/");
@@ -1369,7 +1369,7 @@ export const PRIVACY_NOTICE: { title: string; body: string }[] = [
   },
   {
     title: "Quais dados",
-    body: "Os do seu cadastro: identificação (nome, CPF, RG com órgão emissor e UF, nascimento e foto), contato (celular, telefone secundário e e-mail, com a validação de que o e-mail é seu), endereço, região de atendimento, mini biografia (se escrever), experiência, veículo (modelo e placa, se informar), dados da sua empresa (CNPJ, razão social e nome fantasia, se tiver), as formas de recebimento que você cadastrar no app (chaves PIX e contas bancárias, com o nome e o CPF ou CNPJ do titular) e a senha do app (que ninguém da equipe consegue ver). Os documentos que você enviar na ficha ou no app: documentos pessoais, certificações (com a validade, se informar) e o currículo. O seu perfil técnico, informado na ficha, no app ou pela central: áreas de atuação, aptidões, formação (curso, nível, instituição e período), ferramental, meios de transporte e CNH, os dias e turnos em que você atende e os períodos em que avisar que está indisponível. E os registros das ofertas de OS no app: quando você vê a oferta, abre o escopo e aceita ou recusa.",
+    body: "Os do seu cadastro: identificação (nome, CPF, RG com órgão emissor e UF, nascimento e foto), contato (celular, telefone secundário e e-mail, com a validação de que o e-mail é seu), endereço, região de atendimento, mini biografia (se escrever), experiência, veículo (modelo e placa, se informar), dados da sua empresa (CNPJ, razão social e nome fantasia, se tiver), as formas de recebimento que você cadastrar no app (chaves PIX e contas bancárias, com o nome e o CPF ou CNPJ do titular) e a senha do app (que ninguém da equipe consegue ver). Os documentos enviados por você (na ficha ou no app) ou pela central: documentos pessoais, certificações (com a validade, se informar) e o currículo. O seu perfil técnico, informado na ficha, no app ou pela central: áreas de atuação, aptidões, formação (curso, nível, instituição e período), ferramental, meios de transporte e CNH, os dias e turnos em que você atende e os períodos em que avisar que está indisponível. E os registros das ofertas de OS no app: quando você vê a oferta, abre o escopo e aceita ou recusa.",
   },
   {
     title: "Para quê",
