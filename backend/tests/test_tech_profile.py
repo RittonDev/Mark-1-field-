@@ -1375,8 +1375,9 @@ async def test_validation_messages_and_no_password(
         ),
         ({"area_ids": ["redes"]}, [("Áreas de atuação", "Identificador inválido")]),
         (
-            {"skills": [{**skill, "name": f"Aptidão {n:02d}"} for n in range(31)]},
-            [("Aptidões", "No máximo 30 itens")],
+            # O teto do corpo é o dobro do limite (o limite de 30 ativas é do serviço).
+            {"skills": [{**skill, "name": f"Aptidão {n:02d}"} for n in range(61)]},
+            [("Aptidões", "No máximo 60 itens")],
         ),
         ({"skills": [{**skill, "since": "2026-01-01"}]}, [(None, "Campo não aceito")]),
         ({"education": [{**course, "course": "x"}]}, [("Curso", "Informe o curso")]),
