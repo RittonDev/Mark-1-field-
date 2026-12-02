@@ -3,7 +3,8 @@ contrato da Entrega 2, §6.5).
 
 Na OS: a gestão com a OS na fila dela (o núcleo da gestão, como os horários da OS; outra fila: 403
 QUEUE_FORBIDDEN) vê, registra, corrige e exclui. Na ficha do técnico: a média, a contagem e a lista,
-com Técnicos em Visualizar. O técnico nunca vê (403 aqui; nada no app nem em /me/*).
+com Técnicos em Visualizar; a avaliação de OS de outra fila vem mascarada, como no Elo. O técnico
+nunca vê (403 aqui; nada no app nem em /me/*).
 """
 
 import uuid
@@ -81,12 +82,15 @@ async def remove_rating(
 async def technician_ratings(
     user_id: uuid.UUID,
     db: DB,
-    _: TechniciansView,
+    viewer: TechniciansView,
     limit: Annotated[int, Query(ge=1, le=svc.PAGE_MAX)] = svc.PAGE_DEFAULT,
     # Até o maior BIGINT do Postgres (acima disso o banco recusa o OFFSET: seria um 500).
     offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
 ) -> TechnicianRatingsOut:
     """A média (1 casa, ROUND_HALF_UP) e a contagem de todas as avaliações do técnico e a página
-    pedida, a mais nova primeiro. 404 se não for técnico."""
+    pedida, a mais nova primeiro. Com "Somente a própria fila", a avaliação de OS de outra fila vem
+    com `ticket` = {id: null, code: null, title: "OS de outra fila", location: null, hidden: true}
+    e sem `comment` e `rater_name` (a média e a contagem continuam com todas). 404 se não for
+    técnico."""
     technician = await technicians.get_technician(db, user_id)
-    return await svc.for_technician(db, technician.id, limit, offset)
+    return await svc.for_technician(db, technician.id, limit, offset, viewer=viewer)

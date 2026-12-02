@@ -182,7 +182,9 @@ async def pending_count(db: DB, _: OnboardingView) -> dict[str, int]:
 
 async def _detail(db: DB, application: TechnicianApplication, viewer: User) -> ApplicationDetail:
     """A ficha inteira: as áreas e as aptidões pelo nome atual do catálogo (também as desativadas)
-    e os arquivos enviados depois da ficha, com os links de 30 min de quem pediu."""
+    e os arquivos enviados depois da ficha, com os links de 30 min de quem pediu. Na ficha
+    aprovada os arquivos já são do técnico: só saem para quem tem Técnicos em Visualizar (sem
+    isso, `documents` vem vazio; technician_documents.application_documents)."""
     out = ApplicationDetail.model_validate(application)
     out.invite_label = application.invite.label if application.invite else None
     out.has_password = application.password_hash is not None

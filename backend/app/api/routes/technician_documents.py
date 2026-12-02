@@ -62,6 +62,9 @@ TechnicianUser = Annotated[User, Depends(require_roles(UserRole.TECHNICIAN))]
 TechniciansView = access_user("base.technicians")
 TechniciansEdit = access_user("base.technicians", level="edit")
 
+# O download de documento pessoal não fica em cache (navegador, proxy nem CDN).
+DOWNLOAD_CACHE = "private, no-store"
+
 # Multipart (texto): os mesmos campos no app, na central e na ficha.
 UploadField = Annotated[UploadFile | None, File()]
 TextField = Annotated[str | None, Form()]
@@ -357,8 +360,9 @@ async def delete_technician_document(
 @router.get("/technician-documents/{file_id}/download", response_model=None)
 async def download_document(file_id: uuid.UUID, token: str, db: DB) -> FileResponse:
     """O arquivo (atual ou versão) pelo link assinado. Foto abre na tela; PDF baixa. Nada do que o
-    navegador abrir daqui roda código (nosniff + CSP sandbox). 401 "Link expirado" / "Link
-    inválido"; 404 DOCUMENT_NOT_FOUND ou FILE_MISSING."""
+    navegador abrir daqui roda código (nosniff + CSP sandbox) nem fica em cache (documento pessoal:
+    `Cache-Control: private, no-store`). 401 "Link expirado" / "Link inválido"; 404
+    DOCUMENT_NOT_FOUND ou FILE_MISSING."""
     svc.check_download_token(token, file_id)
     storage_key, content_type, file_name = await svc.file_for_download(db, file_id)
     try:
@@ -376,6 +380,7 @@ async def download_document(file_id: uuid.UUID, token: str, db: DB) -> FileRespo
         headers={
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; sandbox",
+            "Cache-Control": DOWNLOAD_CACHE,
         },
     )
 

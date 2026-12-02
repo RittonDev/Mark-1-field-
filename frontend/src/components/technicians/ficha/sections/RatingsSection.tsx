@@ -11,6 +11,8 @@ import { RATING_SOURCE } from "@/lib/constants";
 import { formatDate } from "@/lib/format";
 import {
   averageText,
+  HIDDEN_RATING_TICKET,
+  isHiddenRatingTicket,
   isLowScore,
   NO_RATINGS,
   raterText,
@@ -42,7 +44,8 @@ function joinPages(pages: readonly TechnicianRatings[]): TechnicianRating[] {
 
 /**
  * Avaliações do cliente (só a central; nada no app e fora do Elo): a média, quantas e a lista, da mais nova para a mais
- * antiga, com a OS (abre no painel por cima da ficha; Ctrl/⌘ e o botão do meio abrem a página da OS em outra aba). Sem
+ * antiga, com a OS (abre no painel por cima da ficha; Ctrl/⌘ e o botão do meio abrem a página da OS em outra aba; a de
+ * outra fila vem mascarada, sem link). Sem
  * ações aqui: a avaliação se registra e se corrige na OS concluída. A chave fica sob ["technicians"]: o tempo real e o
  * salvar da OS mandam buscar de novo.
  */
@@ -111,10 +114,16 @@ export function RatingsSection({ tech }: { tech: Technician; canEdit: boolean })
   );
 }
 
-/** Uma avaliação: a OS, a loja e a conclusão; as estrelas com a nota (até 2 em vermelho); o comentário; quem avaliou e o rastro. */
+/**
+ * Uma avaliação: a OS, a loja e a conclusão; as estrelas com a nota (até 2 em vermelho); o comentário; quem avaliou e o
+ * rastro. OS de outra fila (quem pede vê só a própria): "OS de outra fila", sem link, sem loja, sem comentário e sem quem
+ * avaliou (a média e a contagem contam com ela).
+ */
 function RatingRow({ rating }: { rating: TechnicianRating }) {
   const { ticket } = rating;
-  const raterLine = raterText(rating.rater_name);
+  const hidden = isHiddenRatingTicket(ticket);
+  const raterLine = hidden ? null : raterText(rating.rater_name);
+  const comment = hidden ? null : rating.comment;
   // O formulário do cliente (depois) não tem quem registrou na central.
   const trail =
     rating.source === "client" && !rating.created_by
@@ -124,14 +133,20 @@ function RatingRow({ rating }: { rating: TechnicianRating }) {
     <li className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
         <p className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-sm">
-          <TicketLink
-            ticketId={ticket.id}
-            title={ticket.title}
-            className="rounded font-semibold text-ink underline-offset-2 hover:text-brand-ink hover:underline focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
-          >
-            {ticket.code}
-          </TicketLink>
-          {ticket.location ? <span className="min-w-0 truncate text-ink-muted">· {ticket.location}</span> : null}
+          {hidden || !ticket.id ? (
+            <span className="font-semibold text-ink-muted">{HIDDEN_RATING_TICKET}</span>
+          ) : (
+            <>
+              <TicketLink
+                ticketId={ticket.id}
+                title={ticket.title}
+                className="rounded font-semibold text-ink underline-offset-2 hover:text-brand-ink hover:underline focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
+              >
+                {ticket.code}
+              </TicketLink>
+              {ticket.location ? <span className="min-w-0 truncate text-ink-muted">· {ticket.location}</span> : null}
+            </>
+          )}
         </p>
         {ticket.resolved_at ? (
           <span className="shrink-0 text-xs text-ink-muted tabular-nums" title={`OS concluída em ${formatDate(ticket.resolved_at)}`}>
@@ -151,7 +166,7 @@ function RatingRow({ rating }: { rating: TechnicianRating }) {
           {scoreText(rating.score)}
         </span>
       </p>
-      {rating.comment ? <p className="text-sm break-words whitespace-pre-line text-ink">“{rating.comment}”</p> : null}
+      {comment ? <p className="text-sm break-words whitespace-pre-line text-ink">“{comment}”</p> : null}
       {raterLine ? <p className="text-xs text-ink-muted">{raterLine}</p> : null}
       <p className="text-xs text-ink-muted">{trail}</p>
     </li>

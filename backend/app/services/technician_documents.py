@@ -10,9 +10,11 @@ Quem vê e mexe:
   a aprovação passa os mesmos registros ao técnico (`user_id`), sem copiar arquivo.
 
 O arquivo segue o pipeline da nota fiscal: o tipo pelo conteúdo (PDF, JPG, PNG ou WebP; GIF, HEIC,
-XML e HTML ficam fora, também com a extensão trocada), até 10 MB, o nome limpo e o link assinado de
-30 min (foto abre na tela, PDF baixa). Pastas: documents/{user_id}/ e
-documents/fichas/{application_id}/ (a aprovação não move).
+XML e HTML ficam fora, também com a extensão trocada e com um "%PDF-" no meio: o que começa com "<"
+não passa), até 10 MB, o nome limpo com a extensão do tipo detectado e o link assinado de 30 min
+(foto abre na tela, PDF baixa; nada fica em cache). Pastas: documents/{user_id}/ e
+documents/fichas/{application_id}/ (a aprovação não move). Na ficha aprovada, os arquivos já são do
+técnico: a Homologação só os mostra a quem tem Técnicos em Visualizar.
 
 Versões com id estável: substituir copia o arquivo de antes para uma linha de versão
 (`version_of_id`, `replaced_at` agora, `client_upload_id` null) e grava o novo no próprio
@@ -45,6 +47,7 @@ from fastapi import UploadFile
 from sqlalchemy import ColumnElement, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import permissions
 from app.core import text as text_utils
 from app.core.config import settings
 from app.core.enums import ApplicationStatus, OperationalStatus, TechDocumentKind, UserRole
@@ -110,6 +113,17 @@ RESUME_TITLE = "Currículo"
 
 # O tipo pelo conteúdo (storage.sniff_document): PDF ou foto. XML e GIF não são documento.
 ALLOWED_TYPES = frozenset({"application/pdf", "image/jpeg", "image/png", "image/webp"})
+# A extensão do nome guardado é a do tipo detectado (o download usa o nome): a primeira de cada tipo
+# é a que entra quando falta ou quando é de outro tipo.
+EXTENSIONS: dict[str, tuple[str, ...]] = {
+    "application/pdf": (".pdf",),
+    "image/jpeg": (".jpg", ".jpeg"),
+    "image/png": (".png",),
+    "image/webp": (".webp",),
+}
+_KNOWN_EXTENSIONS = frozenset(ext for exts in EXTENSIONS.values() for ext in exts)
+FILE_NAME_MAX = 255
+DEFAULT_FILE_NAME = "arquivo"
 
 # Campos do histórico do cadastro.
 DOCUMENTS_FIELD = "documents"
@@ -255,21 +269,39 @@ def read_upload_id(raw: str | None) -> uuid.UUID | None:
 
 
 async def _sniff(upload: UploadFile) -> str:
-    """O tipo real pelo começo do arquivo (não pelo nome nem pelo que o aparelho declarou)."""
+    """O tipo real pelo começo do arquivo (não pelo nome nem pelo que o aparelho declarou). O que
+    começa com "<" (depois do BOM e dos espaços: HTML, SVG, XML) não é documento, nem com um
+    "%PDF-" escondido no meio."""
     head = await upload.read(1024)
     await upload.seek(0)
     if not head:
         raise WorkflowError(EMPTY_FILE)
+    if head.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<"):
+        raise WorkflowError(BAD_TYPE)
     content_type = storage.sniff_document(head)
     if content_type not in ALLOWED_TYPES:
         raise WorkflowError(BAD_TYPE)
     return content_type
 
 
-def _file_name(upload: UploadFile) -> str:
-    """O nome como na nota fiscal (sem a pasta), sem controles nem formatação, até 255."""
+def _file_name(upload: UploadFile, content_type: str) -> str:
+    """O nome como na nota fiscal (sem a pasta), sem controles nem formatação, até 255, com a
+    extensão do tipo detectado: a certa fica como veio ("nr10.pdf", "FOTO.JPEG"); a de outro tipo
+    aceito troca ("foto.png" que é JPEG → "foto.jpg"); qualquer outra ganha a certa no fim
+    ("curriculo.html" → "curriculo.html.pdf", "Relatório v1.2" → "Relatório v1.2.pdf")."""
     name = PurePosixPath((upload.filename or "").replace("\\", "/")).name
-    return (text_utils.clean(name) or "arquivo")[:255]
+    cleaned = text_utils.clean(name) or DEFAULT_FILE_NAME
+    allowed = EXTENSIONS[content_type]
+    stem, dot, suffix = cleaned.rpartition(".")
+    ext = f".{suffix}".lower() if dot else ""
+    if dot and ext in allowed:
+        base, extension = stem, cleaned[len(stem) :]
+    elif dot and ext in _KNOWN_EXTENSIONS:
+        base, extension = stem, allowed[0]
+    else:
+        base, extension = cleaned, allowed[0]
+    base = base[: FILE_NAME_MAX - len(extension)].rstrip() or DEFAULT_FILE_NAME
+    return base + extension
 
 
 async def _save(upload: UploadFile, folder: str) -> tuple[str, int]:
@@ -487,7 +519,7 @@ async def add(
         kind=picked,
         title=clean_title,
         expires_on=expiry,
-        file_name=_file_name(upload),
+        file_name=_file_name(upload, content_type),
         content_type=content_type,
         size_bytes=size,
         storage_key=storage_key,
@@ -569,7 +601,7 @@ async def _replace(
         replaced_at=now,
         client_upload_id=None,
     )
-    doc.file_name = _file_name(upload)
+    doc.file_name = _file_name(upload, content_type)
     doc.content_type = content_type
     doc.size_bytes = size
     doc.storage_key = storage_key
@@ -868,9 +900,13 @@ async def one_document(db: AsyncSession, document_id: uuid.UUID, viewer: User) -
 async def application_documents(
     db: AsyncSession, application_id: uuid.UUID, viewer: User | None
 ) -> list[TechDocumentOut]:
-    """ApplicationDetail.documents: os arquivos que vieram da ficha (também depois da aprovação),
-    com as versões e os links de quem abriu."""
+    """ApplicationDetail.documents: os arquivos que vieram da ficha, com as versões e os links de
+    quem abriu. Depois da aprovação eles são do técnico (o app pode ter trocado o arquivo): só quem
+    tem Técnicos em Visualizar os vê; com só a Homologação, a ficha aprovada vem sem eles (lista
+    vazia). `viewer` None: sem conferência (uso interno)."""
     condition = TechnicianDocument.application_id == application_id
+    if viewer is not None and not permissions.of(viewer).can("base.technicians"):
+        condition = condition & TechnicianDocument.user_id.is_(None)
     return await _central_list(db, condition, TECHNICIAN_KINDS, viewer)
 
 

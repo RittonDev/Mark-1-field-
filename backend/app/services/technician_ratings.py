@@ -11,11 +11,16 @@ histórico da OS (eventos rating_set e rating_removed, só da gestão: `managers
 internos da rota de eventos) e no histórico do cadastro do técnico (campo `ratings`, via central),
 com o aviso `profile.changed` da gestão. A OS reaberta mantém as avaliações; mexer nelas pede a OS
 concluída de novo.
+
+Na ficha do técnico vale a fila de quem pede, como no Elo (technician_levels.hidden_tickets): a
+avaliação de OS de outra fila vem com a OS mascarada ("OS de outra fila", sem id, código e loja) e
+sem o comentário e quem avaliou; a média e a contagem continuam com todas.
 """
 
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -44,6 +49,8 @@ from app.services import user_history
 from app.services.errors import CodedError
 from app.services.payouts import CONCLUDED
 from app.services.realtime import queue_event
+from app.services.schedule import HIDDEN_TITLE
+from app.services.technician_levels import hidden_tickets
 
 # GET /technicians/{id}/ratings: a página (a ficha pede 20 por vez).
 PAGE_DEFAULT = 20
@@ -93,15 +100,28 @@ def ticket_out(ticket: Ticket) -> RatingTicketOut:
     )
 
 
+def hidden_ticket(resolved_at: datetime | None) -> RatingTicketOut:
+    """A OS de outra fila na ficha do técnico, como no Elo: sem id, código e loja, só a data."""
+    return RatingTicketOut(
+        id=None,
+        code=None,
+        title=HIDDEN_TITLE,
+        location=None,
+        resolved_at=resolved_at,
+        hidden=True,
+    )
+
+
 def rating_out(rating: TechnicianRating, ticket: RatingTicketOut) -> TechnicianRatingOut:
-    """A avaliação lida do banco (as relações carregadas: `get` ou as consultas daqui)."""
+    """A avaliação lida do banco (as relações carregadas: `get` ou as consultas daqui). Com a OS
+    mascarada (`ticket.hidden`), sem o comentário e sem quem avaliou."""
     return TechnicianRatingOut(
         id=rating.id,
         ticket=ticket,
         technician=Ref(id=rating.technician.id, name=rating.technician.name),
         score=rating.score,
-        comment=rating.comment,
-        rater_name=rating.rater_name,
+        comment=None if ticket.hidden else rating.comment,
+        rater_name=None if ticket.hidden else rating.rater_name,
         source=rating.source,
         created_at=rating.created_at,
         created_by=_ref(rating.created_by),
@@ -218,10 +238,17 @@ async def rating_of(db: AsyncSession, rating_id: uuid.UUID, ticket: Ticket) -> T
 
 
 async def for_technician(
-    db: AsyncSession, user_id: uuid.UUID, limit: int = PAGE_DEFAULT, offset: int = 0
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    limit: int = PAGE_DEFAULT,
+    offset: int = 0,
+    *,
+    viewer: User | None,
 ) -> TechnicianRatingsOut:
     """A média (1 casa) e a contagem de todas as avaliações do técnico e a página pedida, a mais
-    nova primeiro."""
+    nova primeiro. `viewer`: quem pede; com "Somente a própria fila", a avaliação de OS de outra
+    fila vem mascarada (hidden_ticket, sem comentário nem quem avaliou). None: sem fila (uso
+    interno)."""
     total, count = (
         await db.execute(
             select(func.coalesce(func.sum(TechnicianRating.score), 0), func.count()).where(
@@ -229,27 +256,32 @@ async def for_technician(
             )
         )
     ).one()
-    rows = await db.execute(
-        select(
-            TechnicianRating,
-            Ticket.id,
-            Ticket.number,
-            Ticket.title,
-            Ticket.resolved_at,
-            Location.name,
+    rows = (
+        await db.execute(
+            select(
+                TechnicianRating,
+                Ticket.id,
+                Ticket.number,
+                Ticket.title,
+                Ticket.resolved_at,
+                Location.name,
+            )
+            .join(Ticket, Ticket.id == TechnicianRating.ticket_id)
+            .outerjoin(Location, Location.id == Ticket.location_id)
+            .where(TechnicianRating.technician_id == user_id)
+            .order_by(TechnicianRating.created_at.desc(), TechnicianRating.id.desc())
+            .offset(offset)
+            .limit(limit)
+            .execution_options(populate_existing=True)
         )
-        .join(Ticket, Ticket.id == TechnicianRating.ticket_id)
-        .outerjoin(Location, Location.id == Ticket.location_id)
-        .where(TechnicianRating.technician_id == user_id)
-        .order_by(TechnicianRating.created_at.desc(), TechnicianRating.id.desc())
-        .offset(offset)
-        .limit(limit)
-        .execution_options(populate_existing=True)
-    )
+    ).all()
+    hidden = await hidden_tickets(db, viewer, (row[1] for row in rows))
     items = [
         rating_out(
             rating,
-            RatingTicketOut(
+            hidden_ticket(resolved_at)
+            if ticket_id in hidden
+            else RatingTicketOut(
                 id=ticket_id,
                 code=format_ticket_code(number),
                 title=title,

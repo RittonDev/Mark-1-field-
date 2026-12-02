@@ -72,14 +72,17 @@ class RatingIn(BaseModel):
 
 
 class RatingTicketOut(BaseModel):
-    """A OS da avaliação (a ficha liga para ela)."""
+    """A OS da avaliação (a ficha liga para ela). `hidden`: OS de outra fila (quem pede vê só a
+    própria fila), mascarada como no Elo: sem id, código e loja, com o título "OS de outra fila"
+    (a ficha mostra sem link); a data da conclusão fica."""
 
-    id: uuid.UUID
-    code: str
+    id: uuid.UUID | None
+    code: str | None
     title: str
     # A loja (o nome do local).
     location: str | None
     resolved_at: datetime | None
+    hidden: bool = False
 
 
 class TechnicianRatingOut(BaseModel):
@@ -100,8 +103,9 @@ class TechnicianRatingOut(BaseModel):
 
 
 class TechnicianRatingsOut(BaseModel):
-    """GET /technicians/{id}/ratings: a média com 1 casa (None sem avaliação) e a contagem de todas,
-    e a página pedida (a mais nova primeiro)."""
+    """GET /technicians/{id}/ratings: a média com 1 casa (None sem avaliação) e a contagem de todas
+    (também as de OS de outra fila), e a página pedida (a mais nova primeiro). Na OS de outra fila,
+    `ticket.hidden` e o item sem `comment` e sem `rater_name` (fica a nota)."""
 
     average: float | None
     count: int

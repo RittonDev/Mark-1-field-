@@ -1,7 +1,8 @@
 // Áreas de atuação (Configurações › Perfil profissional): o técnico marca as áreas em que atende, do catálogo que a
 // central mantém (Configurações › Técnicos, na central). É o que leva às sugestões de técnico para cada OS. Salva ao
 // tocar, sem botão, como o Ferramental: os toques de perto vão juntos num envio só (sem rede, avisa e não muda); até
-// 20 áreas. Área desativada na central com a tela aberta: o servidor ignora a marcação e a lista é relida (ela some);
+// 20 áreas ativas (no limite só marcar trava; acima dele, com áreas reativadas na central, desmarcar grava). Área
+// desativada na central com a tela aberta: o servidor ignora a marcação e a lista é relida (ela some);
 // área marcada pela central que a lista ainda não tem: a lista é relida. Com muitas áreas, aparece a busca. Pede o
 // servidor com a gestão (hasCadastroE2): sem ele, "Indisponível".
 
@@ -21,9 +22,9 @@ import { EmptyState, InfoBox, Input } from "../../components/ui";
 import { ApiError } from "../../lib/api";
 import { createAutoSave, useAutoSave } from "../../lib/autoSave";
 import { TECH_PROFILE_LIMITS } from "../../lib/constants";
-import { hasCadastroE2 } from "../../lib/profile";
+import { hasCadastroE2, loadProfile } from "../../lib/profile";
 import { reloadAreaCatalog, useAreaCatalog, useTechProfileScreen, type CatalogError } from "../../lib/technicalProfile";
-import { sameSet, searchCatalog, toggleId, TOOL_SEARCH_AFTER } from "../../lib/techProfileForm";
+import { areasLimitText, isListLimit, sameSet, searchCatalog, toggleId, TOOL_SEARCH_AFTER } from "../../lib/techProfileForm";
 import type { UUID } from "../../lib/types";
 import { useStyles, useTheme, type Palette } from "../../theme/theme";
 
@@ -39,13 +40,14 @@ const areasSaver = createAutoSave<UUID[]>({
   onSaved: (sent, saved) => {
     if (sent.some((id) => !saved.includes(id))) void reloadAreaCatalog();
   },
-  // "Área não encontrada. Atualize a lista" (e o limite): a lista é relida.
+  // "Área não encontrada. Atualize a lista": a lista é relida. O limite (AREAS_LIMIT): as áreas gravadas são outras (a
+  // central mexeu), então o cadastro é relido.
   onFailed: (error) => {
-    if (error instanceof ApiError && error.status === 422) void reloadAreaCatalog();
+    if (!(error instanceof ApiError) || error.status !== 422) return;
+    if (isListLimit(error.code)) void loadProfile().catch(() => undefined);
+    else void reloadAreaCatalog();
   },
 });
-
-const LIMIT_TEXT = `Limite de ${TECH_PROFILE_LIMITS.areas} áreas de atuação. Desmarque uma para marcar outra.`;
 
 export default function AreasScreen() {
   const c = useTheme();
@@ -92,8 +94,10 @@ export default function AreasScreen() {
   const searchable = Boolean(areas && areas.length > TOOL_SEARCH_AFTER);
   const search = searchable ? query.trim() : "";
   const shown = areas ? searchCatalog(areas, search) : [];
-  // No limite, só dá para desmarcar (o servidor recusa a 21ª).
+  // No limite (20 ativas), só dá para desmarcar: o servidor recusa a 21ª. Acima dele (áreas reativadas na central), a
+  // lista grava enquanto não cresce.
   const full = value.length >= TECH_PROFILE_LIMITS.areas;
+  const limitText = areasLimitText(value.length);
 
   let list: ReactNode;
   if (!areas) {
@@ -130,7 +134,7 @@ export default function AreasScreen() {
             }
           />
         ) : null}
-        {full ? <InfoBox message={LIMIT_TEXT} /> : null}
+        {limitText ? <InfoBox message={limitText} /> : null}
         {shown.length ? (
           <View style={styles.list}>
             {shown.map((area) => {

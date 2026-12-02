@@ -3,10 +3,13 @@
 // mudança"). Dados fictícios. Sem dependência nova: node:test com o type stripping do Node 22.
 // Na pasta frontend: node --experimental-strip-types --test "tests/*.test.mjs"
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { RATING_LIMITS, ratingText } from "../src/lib/constants.ts";
 import {
   averageText,
+  HIDDEN_RATING_TICKET,
+  isHiddenRatingTicket,
   isLowScore,
   LOW_SCORE,
   NO_RATINGS,
@@ -79,6 +82,35 @@ describe("textos", () => {
       "Registrada por Analista Exemplo em 20/11/2026 · corrigida por Supervisora Exemplo em 25/11/2026",
     );
     assert.equal(ratingTrail({ ...base, created_by: null }, day), "Registrada em 20/11/2026");
+  });
+});
+
+describe("a OS de outra fila na ficha (A1 da revisão da Entrega 2)", () => {
+  const TICKET = "5b7d4c9a-8e6f-4a2b-9c3d-4e5f6a7b8c9d";
+  /** Como a API manda para quem vê só a própria fila (o mesmo do Elo). */
+  const masked = { id: null, code: null, title: "OS de outra fila", location: null, resolved_at: "2026-11-20T13:00:00Z", hidden: true };
+
+  it('"OS de outra fila" é o título que a API manda', () => {
+    assert.equal(HIDDEN_RATING_TICKET, "OS de outra fila");
+    assert.equal(masked.title, HIDDEN_RATING_TICKET);
+  });
+
+  it("isHiddenRatingTicket: `hidden` ou sem id; a OS da fila (com ou sem `hidden` false) não", () => {
+    assert.equal(isHiddenRatingTicket(masked), true);
+    assert.equal(isHiddenRatingTicket({ id: null }), true);
+    assert.equal(isHiddenRatingTicket({ id: TICKET, hidden: true }), true);
+    assert.equal(isHiddenRatingTicket({ id: TICKET, hidden: false }), false);
+    // A API de antes não manda `hidden`.
+    assert.equal(isHiddenRatingTicket({ id: TICKET }), false);
+  });
+
+  it("a linha da ficha: sem link, sem loja, sem comentário e sem quem avaliou (pela fonte)", () => {
+    const source = readFileSync(new URL("../src/components/technicians/ficha/sections/RatingsSection.tsx", import.meta.url), "utf8");
+    assert.ok(source.includes("const hidden = isHiddenRatingTicket(ticket);"));
+    assert.ok(source.includes("const raterLine = hidden ? null : raterText(rating.rater_name);"));
+    assert.ok(source.includes("const comment = hidden ? null : rating.comment;"));
+    assert.match(source, /\{hidden \|\| !ticket\.id \? \(\s*<span[^>]*>\{HIDDEN_RATING_TICKET\}<\/span>\s*\) : \(/);
+    assert.ok(!source.includes("rating.comment ?"));
   });
 });
 

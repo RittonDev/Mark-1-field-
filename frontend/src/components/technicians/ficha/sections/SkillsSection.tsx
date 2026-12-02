@@ -6,7 +6,7 @@ import { type ComboItem, Combobox, searchText } from "@/components/new-ticket/Co
 import { Button, ErrorBox, Skeleton } from "@/components/ui";
 import { SKILL_LEVEL, SKILL_LEVEL_ORDER, sinceText } from "@/lib/constants";
 import { useTechCatalog } from "@/lib/queries";
-import { isPreGestao, PROFILE_EDIT_LIMITS, skillsBody } from "@/lib/techProfileEdit";
+import { isPreGestao, skillsBody, skillsLimitText } from "@/lib/techProfileEdit";
 import type { SkillLevel, TechCatalogItem, Technician, UUID } from "@/lib/types";
 import { partStamp, ProfileUnavailable, profileInfo, SkillsPart } from "../../TechProfileView";
 import { EmptyCatalog } from "../CatalogChips";
@@ -36,9 +36,9 @@ const body = (v: SkillsForm) => ({ skills: skillsBody(v.items) });
 const levelId = (skillId: UUID, level: SkillLevel) => `aptidao-${skillId}-${level}`;
 
 /**
- * Aptidões: as do catálogo (Configurações › Técnicos), cada uma com o nível e o "desde", até 30. Com Técnicos Editar e
- * a API da Gestão, a central inclui (pela busca), muda o nível e tira (grava no Salvar, carimbo "pela central"); só com
- * Visualizar, ou com a API de antes, como era.
+ * Aptidões: as do catálogo (Configurações › Técnicos), cada uma com o nível e o "desde", até 30 ativas. Com Técnicos
+ * Editar e a API da Gestão, a central inclui (pela busca), muda o nível e tira (grava no Salvar, carimbo "pela central");
+ * só com Visualizar, ou com a API de antes, como era.
  */
 export function SkillsSection({ tech, canEdit }: { tech: Technician; canEdit: boolean }) {
   const info = profileInfo(tech);
@@ -67,7 +67,8 @@ function SkillsEditor({ tech }: { tech: Technician }) {
   const form = useSectionForm({ tech, label, read, body, savedTitle: "Aptidões salvas" });
   const { value, set } = form;
   const comboLabel = useId();
-  const full = value.items.length >= PROFILE_EDIT_LIMITS.skills;
+  // No limite (30 ativas) só o incluir trava: a lista acima dele (reativadas na central) salva enquanto não cresce.
+  const limitText = skillsLimitText(value.items.length);
 
   // As ativas que ele ainda não tem, na ordem do catálogo (alfabética).
   const options = useMemo<ComboItem<TechCatalogItem>[]>(() => {
@@ -134,8 +135,8 @@ function SkillsEditor({ tech }: { tech: Technician }) {
             <ErrorBox message={apiErrorText(catalog.error)} onRetry={() => void catalog.refetch()} />
           ) : catalogEmpty ? (
             <EmptyCatalog text="Nenhuma aptidão cadastrada." />
-          ) : full ? (
-            <p className="text-sm text-ink-muted">Limite de {PROFILE_EDIT_LIMITS.skills} aptidões.</p>
+          ) : limitText ? (
+            <p className="text-sm text-ink-muted">{limitText}</p>
           ) : (
             <>
               <span id={comboLabel} className="text-xs font-semibold text-ink/80">

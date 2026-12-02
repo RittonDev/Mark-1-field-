@@ -23,11 +23,10 @@ import { SkillSheet } from "../../components/settings/SkillSheet";
 import { Text } from "../../components/Text";
 import { Button, EmptyState, InfoBox } from "../../components/ui";
 import { ApiError, errorMessage } from "../../lib/api";
-import { TECH_PROFILE_LIMITS } from "../../lib/constants";
 import { confirmAction } from "../../lib/dialogs";
 import { haptic } from "../../lib/haptics";
 import { noNetwork, offlineFailure } from "../../lib/net";
-import { hasCadastroE2, saveProfileWith } from "../../lib/profile";
+import { hasCadastroE2, loadProfile, saveProfileWith } from "../../lib/profile";
 import {
   OFFLINE_SAVE,
   reloadSkillCatalog,
@@ -39,10 +38,12 @@ import {
 } from "../../lib/technicalProfile";
 import {
   availableSkills,
+  isListLimit,
   SKILL_MSG,
   skillKey,
   skillLine,
   skillsAdd,
+  skillsLimitText,
   skillSpoken,
   skillsWith,
   skillsWithout,
@@ -64,8 +65,15 @@ interface SheetState {
 const NO_INTERNET = "Sem internet";
 const OFFLINE_DELETE = "Conecte o aparelho para excluir.";
 
-/** A recusa que pede a lista de novo: aptidão que a central excluiu ou desativou ("Atualize a lista"), nome fora dela. */
-const catalogRefused = (error: unknown) => error instanceof ApiError && error.status === 422;
+/**
+ * A recusa que pede releitura: o limite (SKILLS_LIMIT "Até 30 aptidões": as aptidões gravadas são outras, a central
+ * mexeu) relê o cadastro; aptidão que a central excluiu ou desativou ("Atualize a lista") ou nome fora dela, a lista.
+ */
+function reloadAfter(error: unknown) {
+  if (!(error instanceof ApiError) || error.status !== 422) return;
+  if (isListLimit(error.code)) void loadProfile().catch(() => undefined);
+  else void reloadSkillCatalog();
+}
 
 export default function SkillsScreen() {
   const c = useTheme();
@@ -89,7 +97,8 @@ export default function SkillsScreen() {
 
   const profile = gate.profile;
   const skills = profile.skills;
-  const full = skills.length >= TECH_PROFILE_LIMITS.skills;
+  // No limite (30 ativas) só o incluir trava; acima dele (reativadas na central), mudar o nível e excluir gravam.
+  const limitText = skillsLimitText(skills.length);
 
   function pull() {
     refresh();
@@ -125,7 +134,7 @@ export default function SkillsScreen() {
       }
       return null;
     } catch (error) {
-      if (catalogRefused(error)) void reloadSkillCatalog();
+      reloadAfter(error);
       return (await offlineFailure(error)) ? OFFLINE_SAVE : errorMessage(error);
     }
   }
@@ -146,7 +155,7 @@ export default function SkillsScreen() {
       closeSheet();
       return null;
     } catch (error) {
-      if (catalogRefused(error)) void reloadSkillCatalog();
+      reloadAfter(error);
       return (await offlineFailure(error)) ? OFFLINE_SAVE : errorMessage(error);
     }
   }
@@ -234,8 +243,8 @@ export default function SkillsScreen() {
       </ScrollView>
 
       <FixedFooter>
-        {full ? <InfoBox message={`Limite de ${TECH_PROFILE_LIMITS.skills} aptidões. Exclua uma para incluir outra.`} /> : null}
-        <Button title="Adicionar aptidão" icon="plus" variant="primary" onPress={() => openSheet({ kind: "add" })} disabled={full || writing} />
+        {limitText ? <InfoBox message={limitText} /> : null}
+        <Button title="Adicionar aptidão" icon="plus" variant="primary" onPress={() => openSheet({ kind: "add" })} disabled={Boolean(limitText) || writing} />
       </FixedFooter>
 
       {sheet && target?.kind === "add" ? (

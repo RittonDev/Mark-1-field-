@@ -16,10 +16,13 @@ import {
   activeHint,
   CATALOG_NAME,
   canDeleteCatalogItem,
+  catalogFull,
+  catalogFullText,
   catalogListHref,
   catalogNameLength,
   catalogUsageText,
   cleanCatalogName,
+  reactivationBlocked,
   renameHint,
   sameCatalogName,
   TECH_CATALOGS,
@@ -55,8 +58,8 @@ function TechniciansCell({ kind, item, canOpen }: { kind: TechCatalogKind; item:
 
 /**
  * Um catálogo dos técnicos (Configurações › Técnicos): a lista com quantos técnicos têm cada item e a situação, a busca
- * (a partir de 13), incluir e editar (com Configurações em Editar). A API de antes da Entrega 2 não tem áreas nem
- * aptidões: o cartão avisa e oferece tentar de novo.
+ * (a partir de 13), incluir e editar (com Configurações em Editar). O limite do catálogo conta só os ativos (incluir e
+ * reativar travam nele). A API de antes da Entrega 2 não tem áreas nem aptidões: o cartão avisa e oferece tentar de novo.
  */
 export function TechCatalogCard({ kind, readOnly = false }: { kind: TechCatalogKind; readOnly?: boolean }) {
   const cfg = TECH_CATALOGS[kind];
@@ -69,7 +72,8 @@ export function TechCatalogCard({ kind, readOnly = false }: { kind: TechCatalogK
   const searchable = (list?.length ?? 0) >= SEARCH_FROM;
   const term = searchable ? fold(cleanCatalogName(search)) : "";
   const shown = (list ?? []).filter((item) => !term || fold(item.name).includes(term));
-  const full = (list?.length ?? 0) >= cfg.max;
+  // O limite conta só os ativos: com os desativados guardados, o catálogo continua aceitando novos.
+  const full = catalogFull(list, cfg.max);
   // Incluir só com a lista carregada: é ela que avisa do nome repetido antes de salvar.
   const newButton =
     readOnly || !list ? null : (
@@ -77,7 +81,7 @@ export function TechCatalogCard({ kind, readOnly = false }: { kind: TechCatalogK
         size="sm"
         onClick={() => setEditing("new")}
         disabled={full}
-        title={full ? `O catálogo aceita até ${cfg.max} itens.` : undefined}
+        title={full ? catalogFullText(cfg.max) : undefined}
       >
         <Plus aria-hidden className="size-3.5" />
         {cfg.newLabel}
@@ -187,7 +191,9 @@ function CatalogDialog({
   const duplicate = length > 0 && list.some((other) => other.id !== item?.id && sameCatalogName(other.name, name));
   const renamed = item !== null && name !== item.name;
   const changed = item === null || renamed || form.is_active !== item.is_active;
-  const ready = length >= CATALOG_NAME.min && length <= CATALOG_NAME.max && !duplicate && changed;
+  // Reativar com o catálogo no limite (só os ativos contam): avisa aqui em vez da recusa da API.
+  const blocked = reactivationBlocked(item, form.is_active, list, cfg.max);
+  const ready = length >= CATALOG_NAME.min && length <= CATALOG_NAME.max && !duplicate && changed && !blocked;
   const usage = item ? catalogUsageText(item) : null;
   const deletable = item !== null && canDeleteCatalogItem(item);
   // Só as dicas com dado: o novo nome e a desativação (ou a volta) alcançam quantos técnicos.
@@ -295,6 +301,7 @@ function CatalogDialog({
           {duplicate ? <FieldError id={nameErrorId}>{cfg.duplicate}</FieldError> : null}
         </Field>
         {item ? <Checkbox label="Ativa" checked={form.is_active} onChange={(v) => setForm((f) => ({ ...f, is_active: v }))} /> : null}
+        {blocked ? <FieldError>{`${catalogFullText(cfg.max)} Desative outro para reativar este.`}</FieldError> : null}
         {usage || hints.length ? (
           <div className="flex flex-col gap-1 text-xs text-ink-muted">
             {usage ? <p>{usage}</p> : null}

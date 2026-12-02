@@ -1,20 +1,25 @@
 // Os catálogos de Configurações › Técnicos (lib/techCatalog.ts): os textos e as rotas de cada um, os limites iguais a
 // CATALOG_LIMITS de lib/constants.ts, o nome como o servidor grava e compara (core/text.clean e fold), quando dá para
-// excluir (só o que nunca foi usado), a linha de uso e as dicas do diálogo, e o link da contagem para a lista de
-// Técnicos. Dados fictícios. Sem dependência nova: node:test com o type stripping do Node 22.
+// excluir (só o que nunca foi usado), a linha de uso e as dicas do diálogo, o limite que conta só os ativos e o link da
+// contagem para a lista de Técnicos. Dados fictícios. Sem dependência nova: node:test com o type stripping do Node 22.
 // Na pasta frontend: node --experimental-strip-types --test "tests/*.test.mjs"
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { CATALOG_LIMITS } from "../src/lib/constants.ts";
 import {
+  activeCatalogCount,
   activeHint,
   CATALOG_NAME,
   canDeleteCatalogItem,
+  catalogFull,
+  catalogFullText,
   catalogListHref,
   catalogNameKey,
   catalogNameLength,
   catalogUsageText,
   cleanCatalogName,
+  reactivationBlocked,
   renameHint,
   sameCatalogName,
   TECH_CATALOG_ORDER,
@@ -178,5 +183,51 @@ describe("a contagem de técnicos vira o link da lista filtrada", () => {
     assert.equal(catalogListHref("areas", item({ technicians: 0 })), null);
     assert.equal(catalogListHref("areas", item({ technicians: 3, is_active: false })), null);
     assert.equal(catalogListHref("areas", item({ technicians: null })), null);
+  });
+});
+
+describe("o limite conta só os ativos (M1 da revisão da Entrega 2)", () => {
+  /** `n` itens com `active` ativos (o resto desativado). */
+  const list = (n, active) => Array.from({ length: n }, (_, i) => item({ id: `id-${i}`, is_active: i < active }));
+
+  it("activeCatalogCount: só os ativos; lista ausente, 0", () => {
+    assert.equal(activeCatalogCount(list(5, 3)), 3);
+    assert.equal(activeCatalogCount([]), 0);
+    assert.equal(activeCatalogCount(undefined), 0);
+    assert.equal(activeCatalogCount(null), 0);
+  });
+
+  it("catalogFull: a aptidão com 320 itens e 299 ativos ainda aceita; com 300 ativos, não", () => {
+    const max = TECH_CATALOGS.skills.max;
+    assert.equal(max, 300);
+    assert.equal(catalogFull(list(320, 299), max), false);
+    assert.equal(catalogFull(list(320, 300), max), true);
+    assert.equal(catalogFull(list(301, 301), max), true);
+    assert.equal(catalogFull(undefined, max), false);
+  });
+
+  it("catalogFullText: o aviso com o limite dos ativos", () => {
+    assert.equal(catalogFullText(300), "O catálogo aceita até 300 itens ativos.");
+    assert.equal(catalogFullText(TECH_CATALOGS.areas.max), "O catálogo aceita até 100 itens ativos.");
+  });
+
+  it("reactivationBlocked: só reativar com o catálogo no limite; desativar, renomear e o item novo seguem", () => {
+    const full = list(100, 100);
+    const room = list(100, 99);
+    const off = item({ is_active: false });
+    const on = item({ is_active: true });
+    assert.equal(reactivationBlocked(off, true, full, 100), true);
+    assert.equal(reactivationBlocked(off, true, room, 100), false);
+    assert.equal(reactivationBlocked(off, false, full, 100), false);
+    assert.equal(reactivationBlocked(on, true, full, 100), false);
+    assert.equal(reactivationBlocked(on, false, full, 100), false);
+    assert.equal(reactivationBlocked(null, true, full, 100), false);
+  });
+
+  it("o cartão usa a contagem dos ativos e trava o reativar (pela fonte)", () => {
+    const source = readFileSync(new URL("../src/components/settings/TechCatalogCard.tsx", import.meta.url), "utf8");
+    assert.ok(source.includes("const full = catalogFull(list, cfg.max);"));
+    assert.ok(source.includes("const blocked = reactivationBlocked(item, form.is_active, list, cfg.max);"));
+    assert.ok(!/list\?\.length \?\? 0\) >= cfg\.max/.test(source));
   });
 });

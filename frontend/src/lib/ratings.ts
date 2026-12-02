@@ -2,7 +2,7 @@
 // cliente" da OS. Só `import type` (testável no Node, como lib/constants.ts): tests/ratings.test.mjs. A média com uma
 // casa e os limites dos campos também estão em lib/constants.ts (ratingText e RATING_LIMITS): a sonda confere que batem.
 
-import type { ISODate, Ref, TechnicianRating, TechnicianRatingIn } from "./types";
+import type { ISODate, RatingTicket, Ref, TechnicianRating, TechnicianRatingIn } from "./types";
 
 /** A nota vai de 1 a 5. */
 export const RATING_MAX = 5;
@@ -39,6 +39,14 @@ export function ratingsSummaryLabel(average: number | null | undefined, count: n
 /** A nota baixa (até LOW_SCORE) aparece como problema. */
 export function isLowScore(score: number): boolean {
   return score <= LOW_SCORE;
+}
+
+/** A OS da avaliação quando é de outra fila (quem pede vê só a própria): sem link, sem loja e sem comentário. */
+export const HIDDEN_RATING_TICKET = "OS de outra fila";
+
+/** A OS de outra fila: `hidden` ou sem id (como o Elo). */
+export function isHiddenRatingTicket(ticket: Pick<RatingTicket, "id" | "hidden">): boolean {
+  return ticket.hidden === true || !ticket.id;
 }
 
 /** "Avaliado por {quem avaliou}" (no cliente); sem o nome, null. */

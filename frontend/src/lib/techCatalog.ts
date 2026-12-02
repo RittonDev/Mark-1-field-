@@ -29,7 +29,7 @@ export interface TechCatalogConfig {
   queryKey: string;
   /** O filtro da lista de Técnicos (/tecnicos?{listParam}={id}). */
   listParam: string;
-  /** Quantos o catálogo aceita (ativos e desativados). */
+  /** Quantos itens ativos o catálogo aceita (os desativados não contam; criar e reativar conferem). */
   max: number;
 }
 
@@ -151,6 +151,33 @@ export function activeHint(wasActive: boolean, nowActive: boolean, technicians: 
   if (wasActive === nowActive || n <= 0) return null;
   const who = plural(n, "técnico", "técnicos");
   return nowActive ? `Volta para ${who}.` : `Sai das escolhas e fica guardada em ${who}.`;
+}
+
+// --------------------------------------------------------------------------- limite (só os ativos)
+
+/** Quantos itens ativos a lista tem (o limite do catálogo conta só esses). */
+export function activeCatalogCount(list: readonly Pick<TechCatalogItem, "is_active">[] | null | undefined): number {
+  return (list ?? []).filter((item) => item.is_active).length;
+}
+
+/** O catálogo no limite: "Nova …" e reativar travam (o servidor recusa); desativar e renomear continuam. */
+export function catalogFull(list: readonly Pick<TechCatalogItem, "is_active">[] | null | undefined, max: number): boolean {
+  return activeCatalogCount(list) >= max;
+}
+
+/** O aviso do limite: "O catálogo aceita até 300 itens ativos." */
+export function catalogFullText(max: number): string {
+  return `O catálogo aceita até ${max.toLocaleString("pt-BR")} itens ativos.`;
+}
+
+/** Reativar um item com o catálogo no limite: o diálogo avisa e não salva (o servidor recusaria). */
+export function reactivationBlocked(
+  item: Pick<TechCatalogItem, "is_active"> | null,
+  nowActive: boolean,
+  list: readonly Pick<TechCatalogItem, "is_active">[],
+  max: number,
+): boolean {
+  return item !== null && !item.is_active && nowActive && catalogFull(list, max);
 }
 
 /** A contagem de técnicos da tabela vira o link da lista filtrada: só do item ativo, com alguém (a lista só filtra pelos ativos). */

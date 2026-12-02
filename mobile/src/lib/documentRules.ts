@@ -19,6 +19,39 @@ import type { MyDocument, TechDocumentUpdate } from "./types";
 /** Os dois blocos da tela Documentos (o currículo tem tela própria). */
 export type DocumentGroup = "certification" | "personal";
 
+// --------------------------------------------------------------------------- câmera do formulário
+
+/**
+ * O alvo da câmera do formulário de documento (photoCapture, alvo "document" com `slot` "document"): o grupo e o
+ * documento editado (null no incluir). Guardado antes de abrir a câmera, para a foto recuperada voltar só para ele.
+ */
+export interface DocumentCaptureTarget {
+  kind: "document";
+  slot: "document";
+  group: DocumentGroup;
+  documentId: string | null;
+}
+
+export function documentCaptureTarget(group: DocumentGroup, documentId: string | null): DocumentCaptureTarget {
+  return { kind: "document", slot: "document", group, documentId };
+}
+
+/**
+ * A foto tirada antes de o Android fechar o app volta só para o mesmo formulário: o mesmo grupo e o mesmo documento (ou
+ * o mesmo incluir). Outro formulário, o currículo e o alvo de antes (sem o grupo) ficam com ela guardada.
+ */
+export function sameDocumentCapture(
+  stored: { kind: string; slot?: unknown; group?: unknown; documentId?: unknown },
+  target: DocumentCaptureTarget,
+): boolean {
+  return (
+    stored.kind === target.kind &&
+    stored.slot === target.slot &&
+    stored.group === target.group &&
+    stored.documentId === target.documentId
+  );
+}
+
 /** O que o currículo está fazendo agora (lib/resumeFlow.ts): enviando, excluindo ou nada. */
 export type ResumeTask = "upload" | "remove" | null;
 

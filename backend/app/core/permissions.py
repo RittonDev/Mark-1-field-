@@ -97,7 +97,13 @@ ITEMS: tuple[Item, ...] = (
     ),
     Item("base.customers", "Clientes", "/clientes", FULL),
     Item("base.locations", "Locais", "/locais", FULL),
-    Item("base.technicians", "Técnicos", "/tecnicos", FULL, "Editar inclui Liberar acesso"),
+    Item(
+        "base.technicians",
+        "Técnicos",
+        "/tecnicos",
+        FULL,
+        "Editar inclui Liberar acesso e os anexos internos",
+    ),
     # Elo por pontos: quem confirma abandono e retorno (as rotas e a fila /pendencias-elo vêm nas
     # Etapas 3 e 4; Configurações › Elo mostra quem tem o item em Editar).
     Item(

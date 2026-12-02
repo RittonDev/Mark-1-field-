@@ -178,3 +178,33 @@ describe("catálogos e tempo real", () => {
     },
   );
 });
+
+describe("acesso Técnicos: a dica (A4 da revisão da Entrega 2)", () => {
+  const HINT = "Editar inclui Liberar acesso e os anexos internos";
+  /** A dica (5º argumento) do item `key`: catalogItem(...) no TypeScript ou Item(...) no Python, em uma ou várias linhas. */
+  function hintOf(text, call, key) {
+    const re = new RegExp(`${call}\\(\\s*"${key.replace(".", "\\.")}"\\s*,\\s*"[^"]*"\\s*,\\s*"[^"]*"\\s*,\\s*\\w+\\s*,\\s*"([^"]*)"`);
+    return re.exec(text)?.[1];
+  }
+
+  it("hintOf lê as duas formas", () => {
+    assert.equal(hintOf('catalogItem("base.x", "X", "/x", FULL, "Dica"),', "catalogItem", "base.x"), "Dica");
+    assert.equal(hintOf('    Item(\n        "base.x",\n        "X",\n        "/x",\n        FULL,\n        "Dica",\n    ),', "Item", "base.x"), "Dica");
+    assert.equal(hintOf('Item("base.x", "X", "/x", FULL),', "Item", "base.x"), undefined);
+  });
+
+  it("lib/permissions.ts: Editar inclui Liberar acesso e os anexos internos", () => {
+    const source = readFileSync(new URL("../src/lib/permissions.ts", import.meta.url), "utf8");
+    assert.equal(hintOf(source, "catalogItem", "base.technicians"), HINT);
+  });
+
+  const permissions = new URL("../../backend/app/core/permissions.py", import.meta.url);
+  it(
+    "igual a backend/app/core/permissions.py",
+    { skip: !existsSync(permissions) && "backend/app/core/permissions.py ausente" },
+    () => {
+      const text = readFileSync(permissions, "utf8");
+      assert.equal(hintOf(text, "Item", "base.technicians"), HINT);
+    },
+  );
+});

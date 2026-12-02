@@ -10,6 +10,7 @@ import * as ImagePicker from "expo-image-picker";
 import { Platform } from "react-native";
 import { getKv, setKv } from "../../lib/db";
 import { askOpenSettings, notify } from "../../lib/dialogs";
+import type { DocumentCaptureTarget } from "../../lib/documentRules";
 import { isSupportedPhoto } from "../../lib/photoFormat";
 
 /**
@@ -33,10 +34,12 @@ export type CaptureTarget =
   /** Foto da nota fiscal (não é de OS): sem `ticketId`, a recuperação da tela da OS nunca fica com ela. */
   | { kind: "invoice"; ticketId?: undefined }
   /**
-   * Foto de um documento ou certificação (formulário de Configurações › Documentos, `slot` "document") ou do currículo
-   * (`slot` "resume"). Não é de OS: sem `ticketId`, como a da nota fiscal.
+   * Foto de um documento ou certificação (formulário de Configurações › Documentos, `slot` "document", com o grupo e o
+   * documento editado, null no incluir: a foto recuperada só volta para o mesmo formulário) ou do currículo (`slot`
+   * "resume"). Não é de OS: sem `ticketId`, como a da nota fiscal.
    */
-  | { kind: "document"; slot: "document" | "resume"; ticketId?: undefined };
+  | (DocumentCaptureTarget & { ticketId?: undefined })
+  | { kind: "document"; slot: "resume"; ticketId?: undefined };
 
 type StoredTarget = CaptureTarget & { at: string };
 

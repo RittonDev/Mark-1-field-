@@ -95,8 +95,10 @@ EDUCATION_LEVELS = {
 # Níveis da aptidão: schemas.onboarding.SKILL_LEVELS (basico/intermediario/avancado →
 # Básico/Intermediário/Avançado).
 PARTS = ("tools", "availability", "transport", "skills", "education", "areas")
-MAX_TOOLS, MAX_SLOTS, MAX_MODES, MAX_SKILLS, MAX_EDUCATION = 200, 28, 6, 30, 20
-# Áreas por técnico (a lista final, com as desativadas guardadas): technician_catalogs.MAX_AREAS.
+MAX_TOOLS, MAX_SLOTS, MAX_MODES, MAX_EDUCATION = 200, 28, 6, 20
+# Aptidões e áreas ATIVAS por técnico (as desativadas guardadas não contam; a regra única em
+# technician_catalogs.over_limit: passa sem passar do limite ou sem crescer).
+MAX_SKILLS = technician_catalogs.MAX_SKILLS
 MAX_AREAS = technician_catalogs.MAX_AREAS
 TOOL_NAME_MAX = SKILL_NAME_MAX = 80
 COURSE_MAX = INSTITUTION_MAX = 120
@@ -524,7 +526,8 @@ async def _wanted_tools(
     db: AsyncSession, user: User, sent: Iterable[Any] | None
 ) -> list[str] | None:
     """Os ids a gravar (texto, em ordem), ou None sem mudança. A desativada enviada é ignorada e as
-    guardadas que não estão ativas ficam (voltam se a central reativar)."""
+    guardadas que não estão ativas ficam (voltam se a central reativar). As escolhidas ficam seguras
+    até o commit (technician_catalogs.hold; excluída agora: TOOL_NOT_FOUND)."""
     catalog = await tool_catalog(db)
     chosen: set[str] = set()
     for raw in sent or []:
@@ -534,6 +537,8 @@ async def _wanted_tools(
             raise WorkflowError(TOOL_NOT_FOUND)
         if info.is_active:
             chosen.add(key)
+    if chosen - await technician_catalogs.hold(db, "tool", chosen):
+        raise WorkflowError(TOOL_NOT_FOUND)
     stored = tool_set(user)
     kept = {key for key in stored if not (key in catalog and catalog[key].is_active)}
     final = chosen | kept
@@ -580,7 +585,9 @@ async def wanted(db: AsyncSession, user: User, data: "ProfessionalProfileIn") ->
     §6.2). `data` é o corpo do PATCH do app (MyProfileUpdate) ou da central (TechnicianUpdate): os
     dois herdam schemas.my_profile.ProfessionalProfileIn. Levanta WorkflowError na ferramenta que
     não existe e CodedError (422) na área ou aptidão fora do catálogo, repetida ou além do limite
-    (technician_catalogs.resolve_areas / resolve_skills).
+    (technician_catalogs.resolve_areas / resolve_skills: AREAS_LIMIT e SKILLS_LIMIT contam as
+    ativas e deixam passar a lista que não cresce). Os itens escolhidos ficam seguros (FOR KEY
+    SHARE) até o commit.
 
     Só conta o que veio no corpo (`model_fields_set`), e a parte vem inteira. A resposta tem só as
     partes mudadas, prontas para `apply`: "tools" (ids em texto, ordenados), "availability" (turnos

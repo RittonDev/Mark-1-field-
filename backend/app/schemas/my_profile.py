@@ -62,9 +62,11 @@ SLOT_UNKNOWN = "Turno desconhecido: {}"
 SLOT_MAX = 16  # caracteres por turno ("thu:afternoon", o maior, tem 13)
 TRANSPORT_REQUIRED = "Informe os meios de transporte"
 EDUCATION_REPEATED = "Formação repetida: {}"
-# Áreas de atuação enviadas: no máximo o catálogo inteiro (o limite de verdade, 20 com as
-# desativadas guardadas, é do serviço: AREAS_LIMIT).
-AREA_IDS_SENT_MAX = technician_catalogs.MAX_ITEMS["area"]
+# Aptidões e áreas enviadas: o teto do corpo é o dobro do limite (só proteção). O limite de verdade
+# (30 aptidões e 20 áreas ATIVAS, passando também a lista que não cresce) é do serviço:
+# SKILLS_LIMIT e AREAS_LIMIT (technician_catalogs.over_limit).
+SKILLS_SENT_MAX = 2 * technician_catalogs.MAX_SKILLS
+AREA_IDS_SENT_MAX = 2 * technician_catalogs.MAX_AREAS
 
 
 def _spaces(value: str | None) -> str:
@@ -113,8 +115,8 @@ class ProfessionalProfileIn(BaseModel):
     Só o que vier no corpo muda (`model_fields_set`); cada parte vem inteira, a lista substitui a
     gravada e [] ou null limpa (services/tech_profile.py normaliza, põe o "desde" das aptidões e o
     id dos cursos e grava o carimbo da parte). O que depende do catálogo (ferramenta, aptidão ou
-    área desconhecida, desativada ou repetida, e o limite de áreas) é do serviço; a
-    indisponibilidade, de services/unavailability.wanted."""
+    área desconhecida, desativada ou repetida, e os limites de aptidões e áreas, que contam as
+    ativas) é do serviço; a indisponibilidade, de services/unavailability.wanted."""
 
     # Veículo (Transporte): fora da parte `transport` (o app de antes grava `transport` sem ele).
     vehicle_model: str | None = Field(default=None, max_length=personal.VEHICLE_MODEL_MAX)
@@ -134,11 +136,13 @@ class ProfessionalProfileIn(BaseModel):
     # Meios e CNH juntos; null não vale (TRANSPORT_REQUIRED).
     transport: TransportIn | None = None
     # {skill_id, level} (ou {name, level}, o app sem o catálogo); sem "desde": o servidor mantém o
-    # de quem já estava, pelo id. Repetida: 422 do serviço, com o nome do catálogo.
-    skills: list[TechnicianSkillIn] | None = Field(default=None, max_length=tech_profile.MAX_SKILLS)
+    # de quem já estava, pelo id. Repetida: 422 do serviço, com o nome do catálogo; mais de 30
+    # ativas e mais que as ativas guardadas: 422 SKILLS_LIMIT, do serviço.
+    skills: list[TechnicianSkillIn] | None = Field(default=None, max_length=SKILLS_SENT_MAX)
     education: list[EducationIn] | None = Field(default=None, max_length=tech_profile.MAX_EDUCATION)
     # Áreas de atuação: ids de GET /technician-areas, a lista inteira (desativada é ignorada; id
-    # que não existe: 422 AREA_NOT_FOUND; mais de 20 no fim: 422 AREAS_LIMIT, do serviço).
+    # que não existe: 422 AREA_NOT_FOUND; mais de 20 ativas e mais que as ativas guardadas: 422
+    # AREAS_LIMIT, do serviço).
     area_ids: list[uuid.UUID] | None = Field(default=None, max_length=AREA_IDS_SENT_MAX)
 
     @field_validator("vehicle_model")

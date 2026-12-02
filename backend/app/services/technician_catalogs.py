@@ -4,10 +4,11 @@
 - Gestão (as rotas de api/routes/catalog.py, que fazem o commit): `list_items`, `create`, `update`
   e `delete`. Nome limpo (core.text.clean) de 2 a 80; repetido sem acento e sem maiúsculas
   (`name_key`, também entre os desativados) → 409 CATALOG_NAME_TAKEN, conferido sob a trava da
-  tabela (o índice único fica de reserva); o limite conta ativos e desativados; o PATCH muda só o
-  que vem (null ignorado); renomear mantém o id (vale para todos); desativar tira das escolhas
-  (app, ficha, filtros) e o item fica guardado com quem tinha; reativar devolve; excluir só o que
-  nunca foi usado (`in_use` falso), senão 409 CATALOG_IN_USE ("desative").
+  tabela (o índice único fica de reserva); o limite (MAX_ITEMS) conta só os ativos, conferido ao
+  criar e ao reativar (o desativado não ocupa lugar: a migração pode ter criado mais); o PATCH
+  muda só o que vem (null ignorado); renomear mantém o id (vale para todos); desativar tira das
+  escolhas (app, ficha, filtros) e o item fica guardado com quem tinha; reativar devolve; excluir
+  só o que nunca foi usado (`in_use` falso), senão 409 CATALOG_IN_USE ("desative").
 - `in_use` = `used_at` gravado (o 1º uso: o item entrou no perfil de alguém pelo app, pela central
   ou pela ficha; `mark_used`) ou algum técnico (papel técnico, com ou sem acesso) ou ficha com ele
   agora (`usage`; o Ferramental não tem ficha: a ficha tem o ferramental em texto livre).
@@ -17,7 +18,11 @@
   `active_ids`, `refs`, `skills_out`, `area_codes`, `public_lists`.
 - Gravação do perfil (app, central e ficha): `resolve_areas` e `resolve_skills` devolvem a lista
   final, com as regras e as mensagens do contrato §6.2; quem compara com o gravado (o que mudou) é
-  tech_profile.wanted; depois de gravar, `mark_used`.
+  tech_profile.wanted; depois de gravar, `mark_used`. Os limites (MAX_AREAS, MAX_SKILLS) valem para
+  os itens ATIVOS, numa regra só: passa a lista ativa enviada que não passa do limite OU que não
+  cresce em relação à ativa guardada (quem passou do limite por uma reativação não trava). Os
+  escolhidos são lidos com FOR KEY SHARE (`hold`) até o commit: excluir o item ao mesmo tempo
+  espera e responde 409 (em uso).
 
 Os ids ficam em texto nas colunas JSONB do técnico e da ficha (users.tool_ids, users.service_areas,
 users.skills[].skill_id, technician_applications.service_areas e .skills[].skill_id).
@@ -97,20 +102,23 @@ DEFAULT_SKILLS: tuple[str, ...] = (
     "Montagem de rack",
 )
 
-# Itens por catálogo (ativos e desativados), o nome (= CATALOG_LIMITS em lib/constants.ts) e as
-# áreas por técnico ou ficha (= TECH_PROFILE_LIMITS.areas).
+# Itens ATIVOS por catálogo (os desativados não contam), o nome (= CATALOG_LIMITS em
+# lib/constants.ts) e as áreas e aptidões ativas por técnico ou ficha (= TECH_PROFILE_LIMITS.areas
+# e .skills; a regra em resolve_areas/resolve_skills).
 MAX_ITEMS: dict[str, int] = {"tool": 200, "area": 100, "skill": 300}
 NAME_MIN, NAME_MAX = 2, 80
 MAX_AREAS = 20
+MAX_SKILLS = 30
 
 # Mensagens (contrato §6.1 e §6.2). {noun}: "ferramenta", "área" ou "aptidão".
 NAME_REQUIRED = "Informe o nome da {noun}"
 NAME_TOO_LONG = f"No máximo {NAME_MAX} caracteres"
 NAME_TAKEN = "Já existe uma {noun} com este nome"
-CATALOG_FULL = "O catálogo aceita até {limit} {plural}"
+CATALOG_FULL = "O catálogo aceita até {limit} {plural} ativas"
 IN_USE = "Esta {noun} já foi usada: desative para tirar das escolhas"
 AREA_NOT_FOUND = "Área não encontrada. Atualize a lista"
 AREAS_LIMIT = f"Até {MAX_AREAS} áreas de atuação"
+SKILLS_LIMIT = f"Até {MAX_SKILLS} aptidões"
 AREA_REQUIRED = "Escolha pelo menos uma área de atuação"
 SKILL_NOT_FOUND = "Aptidão não encontrada. Atualize a lista"
 SKILL_UNKNOWN_NAME = "Atualize o app: as aptidões agora são escolhidas numa lista"
@@ -276,6 +284,22 @@ async def usage(db: AsyncSession, kind: Kind) -> dict[str, tuple[int, int]]:
             if item:
                 out.setdefault(str(item), [0, 0])[1] = int(total)
     return {key: (counts[0], counts[1]) for key, counts in out.items()}
+
+
+async def hold(db: AsyncSession, kind: Kind, ids: Iterable[Any]) -> set[str]:
+    """Os itens escolhidos que ainda existem (str(id)), lidos com FOR KEY SHARE até o fim da
+    transação: quem grava o perfil (app, central, ficha) segura os itens que vai guardar. A
+    exclusão do item ao mesmo tempo (FOR UPDATE) espera o commit e vê o 1º uso: 409
+    CATALOG_IN_USE; se ela veio antes, o item some daqui e quem grava responde "não encontrada"
+    (nada de id órfão no técnico). Renomear e desativar não esperam. Nenhuma consulta sem id."""
+    keys = _uuids(ids)
+    if not keys:
+        return set()
+    model = _spec(kind).model
+    rows = await db.scalars(
+        select(model.id).where(model.id.in_(keys)).with_for_update(read=True, key_share=True)
+    )
+    return {str(item_id) for item_id in rows}
 
 
 async def area_codes(db: AsyncSession) -> dict[str, str]:
@@ -474,6 +498,19 @@ async def _check_name(db: AsyncSession, spec: _Spec, name: str, self_id: uuid.UU
         raise CodedError(NAME_TAKEN.format(noun=spec.noun), "CATALOG_NAME_TAKEN", 409)
 
 
+async def _check_room(db: AsyncSession, kind: Kind, spec: _Spec) -> None:
+    """Cabe mais um ativo? O limite conta só os ativos (com a trava: criar e reativar)."""
+    model = spec.model
+    active = (
+        await db.scalar(
+            select(func.count()).select_from(model).where(model.is_active.is_(True))
+        )
+        or 0
+    )
+    if active >= MAX_ITEMS[kind]:
+        raise WorkflowError(CATALOG_FULL.format(limit=MAX_ITEMS[kind], plural=spec.plural))
+
+
 async def list_items(
     db: AsyncSession, kind: Kind, viewer: User, active: bool | None = None
 ) -> list[TechCatalogItemOut]:
@@ -495,15 +532,13 @@ async def list_items(
 
 
 async def create(db: AsyncSession, kind: Kind, name: str) -> TechCatalogItemOut:
-    """Item novo, já ativo (sem uso). 422 sem nome ou com o catálogo cheio (ativos e desativados);
-    409 CATALOG_NAME_TAKEN com o nome repetido."""
+    """Item novo, já ativo (sem uso). 422 sem nome ou com o catálogo cheio (os ativos: o
+    desativado não conta); 409 CATALOG_NAME_TAKEN com o nome repetido."""
     spec = _spec(kind)
     name = _checked_name(spec, name)
     await _lock(db, spec)
     await _check_name(db, spec, name, None)
-    total = await db.scalar(select(func.count()).select_from(spec.model)) or 0
-    if total >= MAX_ITEMS[kind]:
-        raise WorkflowError(CATALOG_FULL.format(limit=MAX_ITEMS[kind], plural=spec.plural))
+    await _check_room(db, kind, spec)
     item = spec.model(name=name, is_active=True)
     db.add(item)
     await db.flush()
@@ -524,16 +559,24 @@ async def update(
     db: AsyncSession, kind: Kind, item_id: uuid.UUID, data: TechCatalogItemUpdate
 ) -> TechCatalogItemOut:
     """Só o que vier muda (null é ignorado). Renomear muda para todos (o técnico e a ficha guardam
-    o id); desativar não mexe em quem tem: o item some das escolhas e volta quando reativado."""
+    o id); desativar não mexe em quem tem: o item some das escolhas e volta quando reativado.
+    Reativar confere o limite dos ativos (422 com o catálogo cheio)."""
     spec = _spec(kind)
     item = await _get(db, spec, item_id)
     fields = data.model_dump(exclude_none=True)
+    name: str | None = None
     if "name" in fields:
-        name = _checked_name(spec, fields["name"])
-        if name != item.name:  # só desativar ou reativar não precisa da trava
-            await _lock(db, spec)
-            await _check_name(db, spec, name, item.id)
-            item.name = name
+        checked = _checked_name(spec, fields["name"])
+        if checked != item.name:
+            name = checked
+    reactivate = fields.get("is_active") is True and not item.is_active
+    if name is not None or reactivate:  # só desativar não precisa da trava
+        await _lock(db, spec)
+    if name is not None:
+        await _check_name(db, spec, name, item.id)
+        item.name = name
+    if reactivate:
+        await _check_room(db, kind, spec)
     if "is_active" in fields:
         item.is_active = bool(fields["is_active"])
     await db.flush()
@@ -571,9 +614,12 @@ async def resolve_areas(
     """As áreas a gravar (ids em texto, ordenados): as enviadas que estão ativas e as guardadas que
     não estão (ficam guardadas e voltam se a central reativar). Cada valor é o id do catálogo ou o
     código antigo. Desconhecida → 422 AREA_NOT_FOUND; desativada enviada: ignorada (na ficha,
-    AREA_NOT_FOUND: a lista dela está velha); mais de MAX_AREAS → 422 AREAS_LIMIT; na ficha, com
-    alguma área ativa no catálogo e nenhuma escolhida → 422 AREA_REQUIRED. Quem compara com o
-    gravado (o que mudou: o conjunto) é tech_profile.wanted."""
+    AREA_NOT_FOUND: a lista dela está velha); as ativas enviadas acima de MAX_AREAS e acima das
+    ativas guardadas → 422 AREAS_LIMIT (as desativadas guardadas não contam; quem passou de 20 por
+    uma reativação grava sem crescer); na ficha, com alguma área ativa no catálogo e nenhuma
+    escolhida → 422 AREA_REQUIRED. As escolhidas ficam seguras até o commit (`hold`; excluída
+    agora: AREA_NOT_FOUND). Quem compara com o gravado (o que mudou: o conjunto) é
+    tech_profile.wanted."""
     info = await catalog(db, "area")
     by_code = {fold(found.code): key for key, found in info.items() if found.code}
     chosen: set[str] = set()
@@ -586,6 +632,7 @@ async def resolve_areas(
         elif ficha:
             raise CodedError(AREA_NOT_FOUND, "AREA_NOT_FOUND")
     kept: set[str] = set()
+    stored_active: set[str] = set()
     for raw in stored or []:
         key = _area_key(raw, info, by_code)
         if key is None:
@@ -593,14 +640,25 @@ async def resolve_areas(
             value = _canonical(raw) or (str(raw) if isinstance(raw, str) and raw else None)
             if value is not None:
                 kept.add(value)
-        elif not info[key].is_active:
+        elif info[key].is_active:
+            stored_active.add(key)
+        else:
             kept.add(key)
-    final = chosen | kept
-    if len(final) > MAX_AREAS:
+    if over_limit(len(chosen), len(stored_active), MAX_AREAS):
         raise CodedError(AREAS_LIMIT, "AREAS_LIMIT")
+    if chosen - await hold(db, "area", chosen):
+        raise CodedError(AREA_NOT_FOUND, "AREA_NOT_FOUND")
+    final = chosen | kept
     if ficha and not final and any(found.is_active for found in info.values()):
         raise CodedError(AREA_REQUIRED, "AREA_REQUIRED")
     return sorted(final)
+
+
+def over_limit(sent_active: int, stored_active: int, limit: int) -> bool:
+    """A regra única dos limites de áreas e aptidões (os itens ATIVOS): passa quando a lista ativa
+    enviada não passa do limite OU não cresce em relação à ativa guardada (quem passou do limite
+    porque a central reativou um item não trava: grava, troca e tira, só não acrescenta)."""
+    return sent_active > limit and sent_active > stored_active
 
 
 async def resolve_skills(
@@ -616,15 +674,18 @@ async def resolve_skills(
     Enviada por `skill_id`: desconhecida → 422 SKILL_NOT_FOUND. Por `name` (o app e a ficha de antes
     da Entrega 2): casa com o catálogo pelo nome sem acento e sem maiúsculas; fora dele → 422
     SKILL_UNKNOWN_NAME. Desativada enviada: ignorada. A mesma aptidão duas vezes (pelo id ou pelo
-    nome) → 422 SKILL_REPEATED com o nome do catálogo. As guardadas desativadas ficam (voltam se a
-    central reativar). O "desde" da guardada de mesmo id fica; a nova ganha `today`. Quem compara
-    com o gravado (o conjunto de (skill_id, level)) é tech_profile.wanted."""
+    nome) → 422 SKILL_REPEATED com o nome do catálogo. As ativas enviadas acima de MAX_SKILLS e
+    acima das ativas guardadas → 422 SKILLS_LIMIT (`over_limit`). As guardadas desativadas ficam
+    (voltam se a central reativar). O "desde" da guardada de mesmo id fica; a nova ganha `today`.
+    As escolhidas ficam seguras até o commit (`hold`; excluída agora: SKILL_NOT_FOUND). Quem
+    compara com o gravado (o conjunto de (skill_id, level)) é tech_profile.wanted."""
     info = await catalog(db, "skill")
     by_key = {fold(found.name): key for key, found in info.items()}
     names = {key: found.name for key, found in info.items()}
     since_of: dict[str, str] = {}
     kept: list[dict[str, Any]] = []
     kept_ids: set[str] = set()
+    stored_active: set[str] = set()
     for item in stored or []:
         if not isinstance(item, Mapping):
             continue
@@ -637,7 +698,9 @@ async def resolve_skills(
         if isinstance(since, str) and since:
             since_of.setdefault(key, since)
         found = info.get(key)
-        if (found is None or not found.is_active) and key not in kept_ids:
+        if found is not None and found.is_active:
+            stored_active.add(key)
+        elif key not in kept_ids:
             kept_ids.add(key)
             kept.append({"skill_id": key, "level": item.get("level"), "since": since})
     chosen: dict[str, str] = {}
@@ -657,6 +720,10 @@ async def resolve_skills(
         if key in chosen:
             raise CodedError(SKILL_REPEATED.format(name=info[key].name), "SKILL_REPEATED")
         chosen[key] = str(level)
+    if over_limit(len(chosen), len(stored_active), MAX_SKILLS):
+        raise CodedError(SKILLS_LIMIT, "SKILLS_LIMIT")
+    if set(chosen) - await hold(db, "skill", chosen):
+        raise CodedError(SKILL_NOT_FOUND, "SKILL_NOT_FOUND")
     out: list[dict[str, Any]] = []
     for key, level in chosen.items():
         item = {"skill_id": key, "level": level}

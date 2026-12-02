@@ -77,7 +77,7 @@ export const ACCESS_ITEMS: AccessItemDef[] = [
   catalogItem("commercial.payouts", "Pagamentos", "/pagamentos", FULL, "Inclui o valor do técnico na OS"),
   catalogItem("base.customers", "Clientes", "/clientes", FULL),
   catalogItem("base.locations", "Locais", "/locais", FULL),
-  catalogItem("base.technicians", "Técnicos", "/tecnicos", FULL, "Editar inclui Liberar acesso"),
+  catalogItem("base.technicians", "Técnicos", "/tecnicos", FULL, "Editar inclui Liberar acesso e os anexos internos"),
   // A fila das Etapas 3 e 4 (o href já fica reservado); até lá, nenhuma rota usa o item.
   catalogItem("base.level_confirm", "Elo: confirmar ocorrências", "/pendencias-elo", CONFIRM, "Confirmar ou dispensar abandono e retorno"),
   catalogItem("base.onboarding", "Homologação", "/homologacao", FULL),

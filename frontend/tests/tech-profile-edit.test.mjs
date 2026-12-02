@@ -10,6 +10,7 @@ import { ALL_SLOTS, TECH_PROFILE_LIMITS, TRANSPORT_MODE_ORDER, UNAVAILABILITY_LI
 import {
   addDaysIso,
   allSlots,
+  areasCountText,
   cleanText,
   EDUCATION_MSG,
   educationBody,
@@ -18,11 +19,14 @@ import {
   isPreGestao,
   MONTH_MSG,
   monthProblem,
+  overLimit,
   PERIOD_MSG,
   periodBounds,
+  periodDraftPending,
   periodProblem,
   PROFILE_EDIT_LIMITS,
   skillsBody,
+  skillsLimitText,
   sortedIds,
   thisMonth,
   toggleSlot,
@@ -269,5 +273,86 @@ describe("áreas, aptidões e ferramental", () => {
       ],
     );
     assert.deepEqual(skillsBody([]), []);
+  });
+});
+
+// P1 + T1 da revisão da Entrega 2: o limite vale para as ativas e trava só o incluir; a lista acima dele (itens
+// reativados na central) salva enquanto não cresce, e o aviso diz quantos tirar.
+describe("limite das áreas e das aptidões", () => {
+  it("overLimit: 0 abaixo; 1 no limite; acima, quantos tirar para incluir outro", () => {
+    assert.equal(overLimit(19, 20), 0);
+    assert.equal(overLimit(20, 20), 1);
+    assert.equal(overLimit(22, 20), 3);
+    assert.equal(overLimit(32, 30), 3);
+  });
+
+  it("areasCountText: as marcadas abaixo de 20; no limite e acima, quantas desmarcar", () => {
+    assert.equal(areasCountText(0), "0 marcadas");
+    assert.equal(areasCountText(1), "1 marcada");
+    assert.equal(areasCountText(19), "19 marcadas");
+    assert.equal(areasCountText(20), "Limite de 20 áreas de atuação. Desmarque uma para marcar outra.");
+    assert.equal(areasCountText(22), "Limite de 20 áreas de atuação. Desmarque 3 para marcar outra.");
+  });
+
+  it("skillsLimitText: null abaixo de 30; no limite e acima, quantas tirar", () => {
+    assert.equal(skillsLimitText(0), null);
+    assert.equal(skillsLimitText(29), null);
+    assert.equal(skillsLimitText(30), "Limite de 30 aptidões. Tire uma para incluir outra.");
+    assert.equal(skillsLimitText(31), "Limite de 30 aptidões. Tire 2 para incluir outra.");
+  });
+
+  it("acima do limite, tirar e mudar o nível mandam a lista sem crescer (skillsBody não corta)", () => {
+    const ids = Array.from({ length: 32 }, (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`);
+    const list = ids.map((skill_id) => ({ skill_id, name: "Aptidão", level: "basico", since: null }));
+    assert.equal(skillsBody(list).length, 32);
+    assert.equal(skillsBody(list.slice(1)).length, 31);
+    assert.equal(sortedIds(ids.slice(0, 22)).length, 22);
+  });
+
+  it(
+    "o texto das áreas é o do app (mobile/src/lib/techProfileForm.ts)",
+    { skip: !existsSync(APP_PROFILE_FORM) && "pasta mobile ausente" },
+    () => {
+      const app = readFileSync(APP_PROFILE_FORM, "utf8");
+      assert.ok(app.includes("áreas de atuação. Desmarque ${howMany(over)} para marcar outra.`"));
+      assert.ok(app.includes("return Math.max(0, count - max + 1);"));
+    },
+  );
+
+  it("as telas: o limite trava só o incluir, sem barrar o Salvar (pelas fontes)", () => {
+    const read = (file) => readFileSync(new URL(`../src/components/technicians/ficha/sections/${file}`, import.meta.url), "utf8");
+    const areas = read("AreasSection.tsx");
+    assert.ok(areas.includes("{areasCountText(value.ids.length)}"));
+    assert.ok(areas.includes("max={TECH_PROFILE_LIMITS.areas}"));
+    const skills = read("SkillsSection.tsx");
+    assert.ok(skills.includes("const limitText = skillsLimitText(value.items.length);"));
+    for (const source of [areas, skills]) assert.ok(!source.includes("validate:"));
+  });
+});
+
+// T2 da revisão da Entrega 2: o período digitado e não incluído não se perde calado.
+describe("o período digitado e não incluído (Dias e horários)", () => {
+  it('PERIOD_MSG.pending: "Inclua o período ou limpe as datas."', () => {
+    assert.equal(PERIOD_MSG.pending, "Inclua o período ou limpe as datas.");
+  });
+
+  it("periodDraftPending: alguma data preenchida, com espaço na lista", () => {
+    assert.equal(periodDraftPending({ start: "", end: "" }, 0), false);
+    assert.equal(periodDraftPending({ start: "2026-12-01", end: "" }, 0), true);
+    assert.equal(periodDraftPending({ start: "", end: "2026-12-05" }, 3), true);
+    assert.equal(periodDraftPending({ start: "2026-12-01", end: "2026-12-05" }, 9), true);
+    // Com a lista cheia os campos somem: o rascunho não conta.
+    assert.equal(periodDraftPending({ start: "2026-12-01", end: "2026-12-05" }, PROFILE_EDIT_LIMITS.periods), false);
+  });
+
+  it("a seção: o rascunho segura a saída (pending) e o Salvar avisa (validate); incluir limpa (pelas fontes)", () => {
+    const section = readFileSync(new URL("../src/components/technicians/ficha/sections/ScheduleSection.tsx", import.meta.url), "utf8");
+    assert.ok(section.includes("pending: (v) => periodDraftPending(v.draft, v.periods.length),"));
+    assert.ok(section.includes("validate: (v) => (periodDraftPending(v.draft, v.periods.length) ? { draft: PERIOD_MSG.pending } : {}),"));
+    assert.ok(section.includes("form.patch({ periods: next, draft: NO_DRAFT });"));
+    assert.ok(!/body: \(v\) => \(\{[^}]*draft/.test(section));
+    const hook = readFileSync(new URL("../src/components/technicians/ficha/useSectionForm.ts", import.meta.url), "utf8");
+    assert.ok(hook.includes("const dirty = !same(o.body(state.value), o.body(state.base)) || Boolean(o.pending?.(state.value));"));
+    assert.ok(hook.includes("useLeaveGuard(dirty && canEdit,"));
   });
 });

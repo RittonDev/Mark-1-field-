@@ -16,6 +16,7 @@ import {
   DOCUMENT_PICKER_TYPES,
   DOCUMENT_SEND_TEXT,
   DOCUMENT_WEB_ACCEPT,
+  documentCaptureTarget,
   documentChanged,
   documentDraftOf,
   documentFields,
@@ -42,6 +43,7 @@ import {
   replaceFields,
   resumeFields,
   resumeRowSummary,
+  sameDocumentCapture,
   splitDocuments,
 } from "../src/lib/documentRules.ts";
 
@@ -137,6 +139,45 @@ describe("o arquivo", () => {
     assert.equal(FILE_PROBLEM_TEXT.type, "Use PDF ou foto (JPG, PNG ou WebP).");
     assert.equal(FILE_PROBLEM_TEXT.size, "Arquivo maior que 10 MB.");
     assert.ok(FILE_PROBLEM_TEXT.read.endsWith("."));
+  });
+});
+
+describe("a foto recuperada da câmera (Android fechou o app): só no mesmo formulário", () => {
+  const ID_A = "00000000-0000-4000-8000-0000000000a1";
+  const ID_B = "00000000-0000-4000-8000-0000000000b2";
+  /** O alvo como o photoCapture guarda (JSON com a hora) e devolve depois. */
+  const stored = (target) => JSON.parse(JSON.stringify({ ...target, at: "2026-11-26T12:00:00.000Z" }));
+
+  it("documentCaptureTarget: o grupo e o documento editado (null no incluir)", () => {
+    assert.deepEqual(documentCaptureTarget("certification", null), {
+      kind: "document",
+      slot: "document",
+      group: "certification",
+      documentId: null,
+    });
+    assert.deepEqual(documentCaptureTarget("personal", ID_A), { kind: "document", slot: "document", group: "personal", documentId: ID_A });
+  });
+
+  it("o mesmo formulário recupera; outro grupo, outro documento, o incluir x o editar e o currículo, não", () => {
+    const include = documentCaptureTarget("certification", null);
+    const edit = documentCaptureTarget("certification", ID_A);
+    assert.equal(sameDocumentCapture(stored(include), include), true);
+    assert.equal(sameDocumentCapture(stored(edit), edit), true);
+    assert.equal(sameDocumentCapture(stored(include), documentCaptureTarget("personal", null)), false);
+    assert.equal(sameDocumentCapture(stored(edit), documentCaptureTarget("certification", ID_B)), false);
+    assert.equal(sameDocumentCapture(stored(edit), include), false);
+    assert.equal(sameDocumentCapture(stored(include), edit), false);
+    assert.equal(sameDocumentCapture(stored({ kind: "document", slot: "resume" }), include), false);
+    assert.equal(sameDocumentCapture(stored({ kind: "invoice" }), include), false);
+    assert.equal(sameDocumentCapture(stored({ kind: "loose", ticketId: ID_A }), include), false);
+  });
+
+  it("o alvo de antes desta versão (sem grupo nem documento) não vai para nenhum formulário", () => {
+    const old = stored({ kind: "document", slot: "document" });
+    for (const group of DOCUMENT_GROUPS) {
+      assert.equal(sameDocumentCapture(old, documentCaptureTarget(group, null)), false, group);
+      assert.equal(sameDocumentCapture(old, documentCaptureTarget(group, ID_A)), false, group);
+    }
   });
 });
 
@@ -378,11 +419,23 @@ describe("as fontes do app", () => {
 
   it("a câmera ganha o alvo \"document\" (documento ou currículo), sem OS, e os alvos de antes continuam", () => {
     const source = read("../src/components/ticket/photoCapture.ts");
-    assert.ok(source.includes('| { kind: "document"; slot: "document" | "resume"; ticketId?: undefined };'));
+    assert.ok(source.includes("| (DocumentCaptureTarget & { ticketId?: undefined })"));
+    assert.ok(source.includes('| { kind: "document"; slot: "resume"; ticketId?: undefined };'));
+    assert.ok(source.includes('import type { DocumentCaptureTarget } from "../../lib/documentRules";'));
     for (const kind of ['{ kind: "loose"; ticketId: string }', '{ kind: "avatar" }', '{ kind: "invoice"; ticketId?: undefined }']) {
       assert.ok(source.includes(kind), kind);
     }
     assert.ok(source.includes('"fotografar o currículo"') && source.includes('"fotografar o documento"'));
+  });
+
+  it("o formulário guarda o alvo com o grupo e o documento e só recupera a foto dele (T5)", () => {
+    const source = read("../src/app/configuracoes/documento.tsx");
+    assert.ok(source.includes("useState(() => documentCaptureTarget(group, doc?.id ?? null))"));
+    assert.ok(source.includes("capturePhotos(source, captureTarget)"));
+    assert.ok(source.includes("recoverCapture((target) => sameDocumentCapture(target, captureTarget))"));
+    assert.ok(!source.includes('slot: "document" }'));
+    // O currículo continua com o alvo dele.
+    assert.ok(read("../src/lib/resumeFlow.ts").includes('target.kind === "document" && target.slot === "resume"'));
   });
 
   it("pickedFile.ts e pickedFile.web.ts têm as mesmas funções", () => {

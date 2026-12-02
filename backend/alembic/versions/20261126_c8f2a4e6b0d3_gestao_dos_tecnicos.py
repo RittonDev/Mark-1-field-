@@ -13,17 +13,22 @@
 Dados (laço simples; funções puras testadas em tests/test_gestao_migration.py; nada de app.*):
 1. as 10 áreas fixas entram no catálogo (código, nome);
 2. as aptidões: as 16 sugestões de antes e depois os nomes gravados pelos técnicos e pelas fichas
-   (por created_at), sem repetir pelo nome sem acento e sem maiúsculas;
+   (por created_at), sem repetir pelo nome sem acento e sem maiúsculas; o nome que só aparece em
+   ficha reprovada (ou expirada sem análise, que fica reprovada) entra desativado: não vira escolha
+   pública nem fica preso no catálogo;
 3. o name_key do ferramental (as repetidas por ele fundem na mais antiga, que fica ativa se alguma
    estava; users.tool_ids troca o id);
 4. as áreas dos técnicos e das fichas passam de códigos a ids (o código desconhecido vira uma área
-   nova, ativa);
+   nova, ativa; a que só aparece em ficha reprovada ou expirada, desativada);
 5. as aptidões dos técnicos passam a {skill_id, level, since} (sem "desde": o dia local do
    cadastro) e as das fichas a {skill_id, level}; nível desconhecido vira "basico";
-6. o 1º uso (used_at) do que está nos técnicos e nas fichas, e das ferramentas e aptidões citadas
-   no histórico do cadastro;
+6. o 1º uso (used_at) do que está nos técnicos e nas fichas não reprovadas (a reprovada ou
+   expirada não conta como uso: quando ela sai pela retenção, o item pode ser excluído), e das
+   ferramentas e aptidões citadas no histórico do cadastro;
 7. o carimbo "areas" (via "ficha", na data da ficha aprovada ou do cadastro) de quem tem áreas.
-Rodar de novo não muda nada. Só então name_key do ferramental vira NOT NULL e único.
+Rodar de novo não muda nada. Só então name_key do ferramental vira NOT NULL e único. No fim, o log
+do alembic diz quantos itens a migração criou em cada catálogo (ativos e desativados) e avisa
+quando os ativos passam do limite (só os ativos contam: incluir fica bloqueado até desativar).
 
 O downgrade apaga os eventos de OS rating_set e rating_removed (o enum de antes não lê esses
 valores e quebraria a OS); tira do histórico do cadastro os itens internal_attachments (o código de
@@ -32,8 +37,9 @@ antes os mostraria a quem só tem Visualizar; a linha que fica vazia sai); volta
 por "app" (o código de antes só conhece app e ficha); e apaga as tabelas novas e as colunas
 name_key e used_at do ferramental. Perdas: documentos e avaliações (os arquivos ficam em
 MEDIA_ROOT/documents/: limpeza manual), as áreas sem código (criadas depois da migração: saem dos
-técnicos e das fichas), as aptidões que não estão mais no catálogo, as ferramentas fundidas (a mais
-nova não volta) e o 1º uso.
+técnicos e das fichas), as aptidões que não estão mais no catálogo, a grafia que cada técnico e
+cada ficha deu à aptidão (volta a do catálogo: "linux" e "LINUX" voltam "Linux"; a renomeada na
+central volta com o nome novo), as ferramentas fundidas (a mais nova não volta) e o 1º uso.
 
 Revision ID: c8f2a4e6b0d3
 Revises: b7e2d4f6a8c1
@@ -41,6 +47,7 @@ Create Date: 2026-11-26
 """
 
 import json
+import logging
 import re
 import unicodedata
 import uuid
@@ -97,6 +104,8 @@ DEFAULT_SKILLS: tuple[str, ...] = (
 )
 SKILL_LEVELS: tuple[str, ...] = ("basico", "intermediario", "avancado")
 DEFAULT_LEVEL = "basico"
+# Os itens ATIVOS por catálogo (services/technician_catalogs.MAX_ITEMS): o aviso do fim da subida.
+MAX_ITEMS: dict[str, int] = {"tool": 200, "area": 100, "skill": 300}
 NAME_MAX = 80  # o nome nos catálogos
 KEY_MAX = 160  # a coluna name_key
 CODE_MAX = 32  # a coluna area_catalog.code
@@ -109,6 +118,9 @@ _LEVEL_SUFFIX = re.compile(r"\s+\((?:Básico|Intermediário|Avançado)\)$")
 # Downgrade: o que o código de antes não lê.
 INTERNAL_FIELD = "internal_attachments"
 RATING_EVENTS = ("rating_set", "rating_removed")
+# O log do alembic (o mesmo do "Running upgrade"): o resumo dos catálogos no fim da subida.
+log = logging.getLogger("alembic.runtime.migration")
+CATALOG_LABELS = {"area": "Áreas de atuação", "skill": "Aptidões", "tool": "Ferramental"}
 
 
 # ------------------------------------------------------------------ texto (core/text.py)
@@ -185,6 +197,23 @@ def seed_skill_names(defaults: Sequence[str], recorded: Iterable[Any]) -> list[s
             continue
         seen.add(key_of(name))
         out.append(name)
+    return out
+
+
+def seed_skills(
+    defaults: Sequence[str], recorded: Iterable[Any], rejected: Iterable[Any]
+) -> list[tuple[str, bool]]:
+    """(nome, ativa) das aptidões iniciais: as de seed_skill_names(defaults, recorded) ativas (os
+    técnicos e as fichas pendentes ou aprovadas) e depois, desativados, os nomes que só aparecem
+    nas fichas reprovadas ou expiradas (`rejected`), sem repetir pelo nome sem acento e sem
+    maiúsculas."""
+    active = seed_skill_names(defaults, recorded)
+    seen = {key_of(name) for name in active}
+    out = [(name, True) for name in active]
+    for name in seed_skill_names((), rejected):
+        if key_of(name) not in seen:
+            seen.add(key_of(name))
+            out.append((name, False))
     return out
 
 

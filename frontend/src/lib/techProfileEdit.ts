@@ -86,6 +86,8 @@ export const PERIOD_MSG = {
   horizon: `Até ${PROFILE_EDIT_LIMITS.horizonDays} dias a partir de hoje.`,
   overlap: "Já há um período nessas datas.",
   limit: `Limite de ${PROFILE_EDIT_LIMITS.periods} períodos. Exclua um para incluir outro.`,
+  /** Salvar com datas digitadas e o período não incluído (só a central: o app inclui pela folha). */
+  pending: "Inclua o período ou limpe as datas.",
 } as const;
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -130,6 +132,14 @@ export function periodProblem(
   else if (end > max) errors.end = PERIOD_MSG.horizon;
   else if (start && others.some((other) => other.start <= end && start <= other.end)) errors.end = PERIOD_MSG.overlap;
   return errors;
+}
+
+/**
+ * O período digitado e ainda não incluído (alguma data preenchida, com espaço na lista): sair pergunta e salvar avisa
+ * (PERIOD_MSG.pending). Com a lista cheia os campos somem e o rascunho não conta.
+ */
+export function periodDraftPending(draft: { start: string; end: string }, periods: number): boolean {
+  return Boolean(draft.start || draft.end) && periods < PROFILE_EDIT_LIMITS.periods;
 }
 
 /** O corpo da indisponibilidade: a lista inteira pelo início (e o fim); o gravado vai com o `id`, o novo sem. */
@@ -243,6 +253,30 @@ export function educationEditProblem(draft: EducationDraft, today: string): Part
 /** Ids sem repetir e em ordem (o corpo de `area_ids` e `tool_ids`: a mesma lista em outra ordem não é mudança). */
 export function sortedIds(ids: readonly UUID[]): UUID[] {
   return [...new Set(ids)].sort();
+}
+
+/**
+ * Quantos tirar para incluir outro, com a lista no limite ou acima dele (a central reativou itens guardados); 0 abaixo.
+ * O limite vale para os ativos e trava só o incluir: a lista acima dele salva enquanto não cresce (o servidor aceita).
+ */
+export function overLimit(count: number, max: number): number {
+  return Math.max(0, count - max + 1);
+}
+
+/** "uma" ou o número (os textos do limite). */
+const howMany = (n: number) => (n === 1 ? "uma" : String(n));
+
+/** A linha das áreas: "3 marcadas"; no limite ou acima, quantas desmarcar para marcar outra (o texto do app). */
+export function areasCountText(count: number): string {
+  const over = overLimit(count, PROFILE_EDIT_LIMITS.areas);
+  if (over) return `Limite de ${PROFILE_EDIT_LIMITS.areas} áreas de atuação. Desmarque ${howMany(over)} para marcar outra.`;
+  return count === 1 ? "1 marcada" : `${count} marcadas`;
+}
+
+/** O limite das aptidões (no lugar do "Incluir aptidão"): quantas tirar para incluir outra; abaixo dele, null. */
+export function skillsLimitText(count: number): string | null {
+  const over = overLimit(count, PROFILE_EDIT_LIMITS.skills);
+  return over ? `Limite de ${PROFILE_EDIT_LIMITS.skills} aptidões. Tire ${howMany(over)} para incluir outra.` : null;
 }
 
 /** O corpo das aptidões: `{skill_id, level}` sem repetir o id e pelo id (o servidor mantém o "desde" de cada uma). */

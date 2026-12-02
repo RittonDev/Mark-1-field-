@@ -7,7 +7,8 @@
 // - Disponibilidade: `toggleSlot`, `sameSlots`, `copyToWorkdays` e `canCopyToWorkdays` (a lista "dia:turno" da API).
 // - Transporte: `toggleMode`, `sameTransport`, `transportBody`, o nunca informado (`TRANSPORT_UNSET`, com
 //   `sameSavedTransport`) e o item "Nenhum" (`noneMarked`, `markNone`). Ferramental e Áreas de atuação: `toggleId`,
-//   `sameSet`, `sortTools`, `filterTools` e a busca dos catálogos (`searchCatalog`).
+//   `sameSet`, `sortTools`, `filterTools` e a busca dos catálogos (`searchCatalog`). O limite das áreas e das aptidões
+//   (só as ativas; trava só o incluir): `overLimit`, `areasLimitText`, `skillsLimitText` e a recusa (`isListLimit`).
 // - Aptidões, do catálogo da central (GET /technician-skills): a chave de cada uma (`skillKey`: o id ou, com o servidor
 //   de antes da gestão, o nome), o que a folha oferece (`availableSkills`) e os corpos do PATCH, montados com a lista
 //   gravada na hora em que a gravação sai da fila (`skillsAdd`, `skillsWith`, `skillsWithout`, `skillsBody`):
@@ -171,6 +172,39 @@ export function transportBody(transport: TransportInfo): TransportInfo {
 /** Marca ou desmarca uma ferramenta (pelo id), sem repetir. */
 export function toggleId(ids: readonly string[], id: string): string[] {
   return ids.includes(id) ? ids.filter((other) => other !== id) : [...ids, id];
+}
+
+// --------------------------------------------------------------------------- limite das áreas e das aptidões
+
+/**
+ * Quantos tirar para incluir outro, com a lista no limite ou acima dele (a central reativou itens guardados); 0 abaixo.
+ * O limite vale para os ativos e trava só o incluir: a lista acima dele grava enquanto não cresce (o servidor aceita).
+ */
+export function overLimit(count: number, max: number): number {
+  return Math.max(0, count - max + 1);
+}
+
+/** "uma" ou o número (os textos do limite). */
+const howMany = (n: number) => (n === 1 ? "uma" : String(n));
+
+/** O aviso das Áreas de atuação no limite ou acima dele: quantas desmarcar para marcar outra; abaixo, null. */
+export function areasLimitText(count: number): string | null {
+  const over = overLimit(count, TECH_PROFILE_LIMITS.areas);
+  return over ? `Limite de ${TECH_PROFILE_LIMITS.areas} áreas de atuação. Desmarque ${howMany(over)} para marcar outra.` : null;
+}
+
+/** O aviso das Aptidões no limite ou acima dele: quantas excluir para incluir outra; abaixo, null. */
+export function skillsLimitText(count: number): string | null {
+  const over = overLimit(count, TECH_PROFILE_LIMITS.skills);
+  return over ? `Limite de ${TECH_PROFILE_LIMITS.skills} aptidões. Exclua ${howMany(over)} para incluir outra.` : null;
+}
+
+/**
+ * A recusa pelo limite (422 AREAS_LIMIT "Até 20 áreas de atuação", SKILLS_LIMIT "Até 30 aptidões"): a lista gravada no
+ * servidor é outra (a central mexeu), então a tela relê o cadastro, não o catálogo.
+ */
+export function isListLimit(code: string | null | undefined): boolean {
+  return code === "AREAS_LIMIT" || code === "SKILLS_LIMIT";
 }
 
 /** A busca do Ferramental e das Áreas de atuação aparece com mais itens do que isto no catálogo. */

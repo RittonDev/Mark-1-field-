@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { TECH_PROFILE_LIMITS } from "../src/lib/constants.ts";
 import {
+  areasLimitText,
   AUTO_SAVE_START,
   autoSaveStep,
   canCopyToWorkdays,
@@ -22,9 +24,11 @@ import {
   educationWithout,
   filterTools,
   foldName,
+  isListLimit,
   markNone,
   monthGrid,
   noneMarked,
+  overLimit,
   sameSavedTransport,
   sameSet,
   sameSlots,
@@ -33,6 +37,7 @@ import {
   skillKey,
   skillLine,
   skillsBody,
+  skillsLimitText,
   skillSpoken,
   skillsWith,
   skillsWithout,
@@ -80,6 +85,55 @@ describe("nomes", () => {
     assert.equal(cleanText("\u200B\u2060\u00AD"), "");
     assert.equal(foldName("LIN\u200BUX"), "linux");
     assert.equal(foldName("\u2066Impressóras\u2069\nHP"), "impressoras hp");
+  });
+});
+
+// O limite das Áreas de atuação e das Aptidões (P1 + T1 da revisão da Entrega 2): vale para as ativas e trava só o
+// incluir; a lista acima dele (itens reativados na central) grava enquanto não cresce, e o aviso diz quantos tirar.
+describe("limite das áreas e das aptidões", () => {
+  it("overLimit: 0 abaixo; 1 no limite; acima, quantos tirar para incluir outro", () => {
+    assert.equal(overLimit(0, 20), 0);
+    assert.equal(overLimit(19, 20), 0);
+    assert.equal(overLimit(20, 20), 1);
+    assert.equal(overLimit(22, 20), 3);
+    assert.equal(overLimit(31, 30), 2);
+  });
+
+  it("areasLimitText: null abaixo de 20; no limite, desmarque uma; acima, o número", () => {
+    assert.equal(TECH_PROFILE_LIMITS.areas, 20);
+    assert.equal(areasLimitText(0), null);
+    assert.equal(areasLimitText(19), null);
+    assert.equal(areasLimitText(20), "Limite de 20 áreas de atuação. Desmarque uma para marcar outra.");
+    assert.equal(areasLimitText(22), "Limite de 20 áreas de atuação. Desmarque 3 para marcar outra.");
+  });
+
+  it("skillsLimitText: null abaixo de 30; no limite, exclua uma; acima, o número", () => {
+    assert.equal(TECH_PROFILE_LIMITS.skills, 30);
+    assert.equal(skillsLimitText(29), null);
+    assert.equal(skillsLimitText(30), "Limite de 30 aptidões. Exclua uma para incluir outra.");
+    assert.equal(skillsLimitText(31), "Limite de 30 aptidões. Exclua 2 para incluir outra.");
+  });
+
+  it("acima do limite, excluir e mudar o nível mandam a lista sem crescer (o servidor aceita)", () => {
+    const mine = Array.from({ length: 31 }, (_, i) => ({
+      skill_id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      name: `Aptidão ${i + 1}`,
+      level: "basico",
+      since: "2026-11-19",
+    }));
+    const without = skillsWithout(mine, skillKey(mine[0]), true);
+    assert.equal(without.length, 30);
+    const changed = skillsWith(mine, skillKey(mine[5]), "avancado", true);
+    assert.equal(changed.length, 31);
+    assert.deepEqual(changed[5], { skill_id: mine[5].skill_id, level: "avancado" });
+  });
+
+  it("isListLimit: AREAS_LIMIT e SKILLS_LIMIT relêem o cadastro; os outros códigos, não", () => {
+    assert.equal(isListLimit("AREAS_LIMIT"), true);
+    assert.equal(isListLimit("SKILLS_LIMIT"), true);
+    for (const code of ["AREA_NOT_FOUND", "SKILL_NOT_FOUND", "SKILL_REPEATED", "SKILL_UNKNOWN_NAME", "", null, undefined]) {
+      assert.equal(isListLimit(code), false, String(code));
+    }
   });
 });
 

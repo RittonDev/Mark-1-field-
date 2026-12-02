@@ -5,11 +5,12 @@ da homologação e os catálogos de Configurações › Técnicos em /technician
 As seis partes: tools (Ferramental), availability (Disponibilidade), transport (Transporte e CNH),
 skills (Aptidões, do catálogo), education (Formação) e areas (Áreas de atuação, do catálogo). Cada
 item que o app manda se valida aqui, com as mensagens do app, e recusa chave a mais ("campo não
-aceito": o servidor põe o "desde" da aptidão). A lista inteira (quantidade, turno desconhecido) se
-valida em schemas/my_profile.py; o que depende do catálogo (aptidão ou área desconhecida, desativada
-ou repetida) é de services/technician_catalogs.py; a normalização (ordem, "desde", ids da formação)
-é de services/tech_profile.py, que também guarda os limites (os mesmos de TECH_PROFILE_LIMITS em
-lib/constants.ts; tests/test_tech_profile.py confere os daqui).
+aceito": o servidor põe o "desde" da aptidão). A lista inteira (o teto do corpo, turno
+desconhecido) se valida em schemas/my_profile.py; o que depende do catálogo (aptidão ou área
+desconhecida, desativada ou repetida, e os limites de 30 aptidões e 20 áreas, que contam só as
+ativas e deixam passar a lista que não cresce) é de services/technician_catalogs.py; a normalização
+(ordem, "desde", ids da formação) é de services/tech_profile.py, que também guarda os limites (os
+mesmos de TECH_PROFILE_LIMITS em lib/constants.ts; tests/test_tech_profile.py confere os daqui).
 """
 
 import re

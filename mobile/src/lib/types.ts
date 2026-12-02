@@ -2770,15 +2770,29 @@ export interface FichaDocument {
 /** "central": registrada pela central; "client": o formulário do cliente (módulo de OS, depois). */
 export type RatingSource = "central" | "client";
 
+/**
+ * A OS da avaliação. `hidden`: OS de outra fila (quem pede vê só a própria fila): sem id, sem código e sem a loja, com o
+ * título "OS de outra fila" (a avaliação vem sem o comentário e sem quem avaliou), como no Elo.
+ */
+export interface RatingTicket {
+  id: UUID | null;
+  code: string | null;
+  title: string;
+  location: string | null;
+  resolved_at: ISODate | null;
+  hidden?: boolean;
+}
+
 /** Avaliação do cliente sobre um técnico numa OS concluída: só a central (nada no app; fora do Elo). */
 export interface TechnicianRating {
   id: UUID;
-  ticket: { id: UUID; code: string; title: string; location: string | null; resolved_at: ISODate | null };
+  ticket: RatingTicket;
   technician: Ref;
   /** 1 a 5. */
   score: number;
+  /** null também na OS de outra fila (`ticket.hidden`). */
   comment: string | null;
-  /** Quem avaliou, no cliente. */
+  /** Quem avaliou, no cliente; null também na OS de outra fila. */
   rater_name: string | null;
   source: RatingSource;
   created_at: ISODate;

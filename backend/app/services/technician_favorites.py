@@ -594,7 +594,8 @@ async def _save(
     )
 
 
-async def _delete(db: AsyncSession, user_id: uuid.UUID, uf: str, key: str, actor: User) -> None:
+async def _delete(db: AsyncSession, user_id: uuid.UUID, uf: str, key: str, actor: User) -> bool:
+    """Apaga a decisão; diz se havia uma para apagar (outro pedido pode ter apagado antes)."""
     result = await db.execute(
         delete(TechnicianFavorite).where(
             TechnicianFavorite.state == uf,
@@ -602,10 +603,12 @@ async def _delete(db: AsyncSession, user_id: uuid.UUID, uf: str, key: str, actor
             TechnicianFavorite.user_id == user_id,
         )
     )
-    if result.rowcount:
+    deleted = bool(getattr(result, "rowcount", 0))
+    if deleted:
         log.info(
             "Favorito por cidade desfeito: técnico %s em %s/%s, por %s", user_id, key, uf, actor.id
         )
+    return deleted
 
 
 async def _lock_city(db: AsyncSession, uf: str, key: str) -> None:
@@ -686,13 +689,16 @@ async def clear_favorite(
     db: AsyncSession, technician_id: uuid.UUID, state: str, city: str, actor: User
 ) -> tuple[User, list[dict[str, Any]]]:
     """Apaga a decisão (fixado ou tirado): volta a valer só a regra. Sem decisão, não faz nada.
-    Devolve o técnico e as mudanças do histórico (vazio: não havia decisão)."""
+    Devolve o técnico e as mudanças do histórico (vazio: não havia decisão). Com a trava da cidade
+    (como o PUT) e a linha do histórico só quando o DELETE apagou algo: dois "Voltar para a regra"
+    juntos dão uma linha só."""
     tech = await technicians.get_technician(db, technician_id)
     uf, key = _place(state, city)
+    await _lock_city(db, uf, key)
     found, decisions = await _city_state(db, uf, key, with_visits=False)
     if found is None:
         raise NotFound(f"Nenhuma loja em {city.strip()}-{uf}")
     mine = decisions.get(tech.id)
-    if mine is not None:
-        await _delete(db, tech.id, uf, key, actor)
+    if mine is None or not await _delete(db, tech.id, uf, key, actor):
+        return tech, []
     return tech, _record(db, tech, mine, None, None, found, actor)

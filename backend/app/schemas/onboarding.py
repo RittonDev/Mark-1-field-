@@ -23,7 +23,7 @@ from app.schemas.records import format_phone
 from app.schemas.tech_profile import AreaValue, TechnicianSkillIn
 from app.schemas.technician_document import TechDocumentOut
 from app.schemas.user import UserOut
-from app.services.technician_catalogs import MAX_AREAS
+from app.services.technician_catalogs import MAX_AREAS, MAX_SKILLS
 
 # ----------------------------------------------------------------- catálogo
 # Fonte única dos rótulos: o formulário público e a tela de análise leem daqui. As áreas de atuação
@@ -157,8 +157,6 @@ CODE_MAX = 32
 Code = Annotated[str, Field(max_length=CODE_MAX)]
 # Bairro (o tamanho da coluna).
 DISTRICT_MAX = 120
-# Aptidões na ficha (= TECH_PROFILE_LIMITS.skills).
-MAX_SKILLS = 30
 
 
 class ApplicationIn(BaseModel):
@@ -195,7 +193,8 @@ class ApplicationIn(BaseModel):
     years_experience: int | None = Field(default=None, ge=0, le=60)
     # Áreas de atuação: o id do catálogo ou, na ficha aberta antes da Entrega 2, o código antigo
     # ("redes"). Desconhecida ou desativada, e nenhuma com o catálogo tendo alguma ativa: o envio
-    # recusa (technician_catalogs.resolve_areas, ficha=True).
+    # recusa (technician_catalogs.resolve_areas, ficha=True). Áreas e aptidões (=
+    # TECH_PROFILE_LIMITS): a ficha nova não tem lista guardada, então o teto é o próprio limite.
     service_areas: list[AreaValue] = Field(default_factory=list, max_length=MAX_AREAS)
     # Aptidões do catálogo ({skill_id, level}) ou, na ficha de antes, pelo nome ({name, level}):
     # technician_catalogs.resolve_skills.

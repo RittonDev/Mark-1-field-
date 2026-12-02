@@ -21,6 +21,11 @@ export interface SectionFormOptions<V> {
   /** O corpo normalizado do PATCH: compara (o que mudou) e envia (só as chaves que mudaram). Vazio vira null. */
   body: (v: V) => Record<string, unknown>;
   validate?: (v: V) => SectionErrors;
+  /**
+   * Algo digitado que o corpo não leva (o período ainda não incluído em Dias e horários): conta como alteração (sair
+   * pergunta, Descartar limpa e o Salvar fica ligado para o `validate` avisar).
+   */
+  pending?: (v: V) => boolean;
   /** Toast depois de salvar. */
   savedTitle: string;
   savedDescription?: (changed: Record<string, unknown>, saved: Technician) => string | undefined;
@@ -59,7 +64,7 @@ export function useSectionForm<V extends object>(o: SectionFormOptions<V>): Sect
   const incomingKey = JSON.stringify(incoming);
   const [state, setState] = useState(() => ({ base: incoming, value: incoming, key: incomingKey }));
   const [tried, setTried] = useState(false);
-  const dirty = !same(o.body(state.value), o.body(state.base));
+  const dirty = !same(o.body(state.value), o.body(state.base)) || Boolean(o.pending?.(state.value));
   if (incomingKey !== state.key) {
     // O cadastro mudou no servidor: a tela acompanha só sem alteração pendente.
     setState(dirty ? { ...state, key: incomingKey } : { base: incoming, value: incoming, key: incomingKey });

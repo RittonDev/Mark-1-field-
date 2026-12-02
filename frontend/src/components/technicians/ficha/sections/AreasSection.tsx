@@ -3,7 +3,7 @@
 import { ErrorBox, Skeleton } from "@/components/ui";
 import { TECH_PROFILE_LIMITS } from "@/lib/constants";
 import { useTechCatalog } from "@/lib/queries";
-import { isPreGestao, sortedIds } from "@/lib/techProfileEdit";
+import { areasCountText, isPreGestao, sortedIds } from "@/lib/techProfileEdit";
 import type { Technician, UUID } from "@/lib/types";
 import { partStamp, ProfileUnavailable, profileInfo } from "../../TechProfileView";
 import { CatalogChips, EmptyCatalog } from "../CatalogChips";
@@ -20,9 +20,10 @@ const read = (t: Technician): AreasForm => ({ ids: sortedIds(t.area_ids ?? []) }
 const body = (v: AreasForm) => ({ area_ids: sortedIds(v.ids) });
 
 /**
- * Áreas de atuação: as áreas do catálogo (Configurações › Técnicos) em que ele atende, até 20. Com Técnicos Editar, a
- * central marca e desmarca as ativas (grava no Salvar, carimbo "pela central"); só com Visualizar, as marcadas. A API de
- * antes da Gestão não tem as áreas: indisponível.
+ * Áreas de atuação: as áreas do catálogo (Configurações › Técnicos) em que ele atende, até 20 ativas. Com Técnicos
+ * Editar, a central marca e desmarca as ativas (grava no Salvar, carimbo "pela central"); só com Visualizar, as marcadas.
+ * No limite só marcar trava: a lista acima dele (áreas reativadas na central) salva enquanto não cresce. A API de antes
+ * da Gestão não tem as áreas: indisponível.
  */
 export function AreasSection({ tech, canEdit }: { tech: Technician; canEdit: boolean }) {
   const info = profileInfo(tech);
@@ -60,8 +61,6 @@ function AreasEditor({ tech }: { tech: Technician }) {
     ...active,
     ...(tech.areas ?? []).filter((a) => value.ids.includes(a.id) && !known.has(a.id)),
   ];
-  const full = value.ids.length >= TECH_PROFILE_LIMITS.areas;
-
   return (
     <SectionCard title={label} aside={partStamp(info, "areas")}>
       <SectionForm form={form} canEdit>
@@ -82,13 +81,7 @@ function AreasEditor({ tech }: { tech: Technician }) {
                 set("ids", value.ids.includes(id) ? value.ids.filter((other) => other !== id) : [...value.ids, id])
               }
             />
-            <p className="text-xs text-ink-muted tabular-nums">
-              {full
-                ? `Até ${TECH_PROFILE_LIMITS.areas} áreas de atuação.`
-                : value.ids.length === 1
-                  ? "1 marcada"
-                  : `${value.ids.length} marcadas`}
-            </p>
+            <p className="text-xs text-ink-muted tabular-nums">{areasCountText(value.ids.length)}</p>
           </div>
         )}
       </SectionForm>

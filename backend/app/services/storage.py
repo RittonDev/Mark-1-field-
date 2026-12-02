@@ -16,6 +16,9 @@ from app.core.config import settings
 log = logging.getLogger(__name__)
 
 CHUNK = 1024 * 1024
+# O nome do arquivo no disco ({uuid}_{nome}): o fim do nome original até 120 bytes em UTF-8. O
+# sistema de arquivos conta bytes (255 no nome inteiro) e letra acentuada ocupa 2 ("ç").
+SAFE_NAME_BYTES = 120
 
 
 class UploadTooLarge(Exception):
@@ -27,9 +30,21 @@ def _root() -> Path:
 
 
 def _safe_name(filename: str) -> str:
+    """Só letras, números e "._-" (o resto vira "_"), o fim (com a extensão) até SAFE_NAME_BYTES
+    bytes em UTF-8, sem cortar uma letra no meio."""
     name = Path(filename or "arquivo").name
     keep = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)
-    return keep[-120:] or "arquivo"
+    tail = keep.encode("utf-8")[-SAFE_NAME_BYTES:].decode("utf-8", errors="ignore")
+    return tail or "arquivo"
+
+
+def _discard(dest: Path) -> None:
+    """Tira o arquivo pela metade depois de um erro, sem trocar o erro de verdade por outro: uma
+    falha do disco aqui fica só no log."""
+    try:
+        dest.unlink(missing_ok=True)
+    except OSError:
+        log.warning("Arquivo pela metade não apagado do disco: %s", dest)
 
 
 async def save_upload_in(
@@ -52,7 +67,7 @@ async def save_upload_in(
                 await run_in_threadpool(fh.write, chunk)
     except BaseException:
         # Grande demais, envio interrompido ou disco cheio: não sobra arquivo pela metade.
-        dest.unlink(missing_ok=True)
+        _discard(dest)
         raise
     return key, size
 

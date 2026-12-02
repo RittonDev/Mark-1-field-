@@ -227,6 +227,7 @@ const CATALOG_ERRORS: Record<string, { field: "service_areas" | "skills"; refetc
   SKILL_NOT_FOUND: { field: "skills", refetch: true, message: "A lista de aptidões mudou: confira as aptidões e envie de novo." },
   SKILL_UNKNOWN_NAME: { field: "skills", refetch: true, message: "A lista de aptidões mudou: confira as aptidões e envie de novo." },
   SKILL_REPEATED: { field: "skills", refetch: false },
+  SKILLS_LIMIT: { field: "skills", refetch: false },
 };
 
 /** Erro da API para a pessoa: o primeiro campo recusado (para levar até ele) e a mensagem em português. */

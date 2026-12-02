@@ -28,6 +28,7 @@ import { discardDocumentFile, documentFromPhoto, pickDocumentFile, sweepDocument
 import {
   DOCUMENT_GROUP_TEXT,
   DOCUMENT_SEND_TEXT,
+  documentCaptureTarget,
   documentChanged,
   documentDraftOf,
   documentFields,
@@ -43,6 +44,7 @@ import {
   firstDocumentProblem,
   groupOfParam,
   replaceFields,
+  sameDocumentCapture,
   type DocumentDraft,
   type DocumentGroup,
   type FileProblem,
@@ -169,6 +171,8 @@ function DocumentForm({ group, doc, full, stale }: { group: DocumentGroup; doc: 
   const picking = useRef(false);
   // Um por arquivo, repetido em cada tentativa do mesmo arquivo (criado no primeiro envio); trocar o arquivo zera.
   const uploadId = useRef<string | null>(null);
+  // O alvo da câmera deste formulário (o grupo e o documento editado): a foto recuperada só volta para ele.
+  const [captureTarget] = useState(() => documentCaptureTarget(group, doc?.id ?? null));
 
   const problems = documentProblem(group, draft, Boolean(file) || editing, today);
   const errors = attempted ? problems : {};
@@ -210,10 +214,11 @@ function DocumentForm({ group, doc, full, stale }: { group: DocumentGroup; doc: 
     return () => releaseFile(file);
   }, [file]);
 
-  // Android: a foto tirada antes de o sistema fechar o app com a câmera aberta volta para o formulário.
+  // Android: a foto tirada antes de o sistema fechar o app com a câmera aberta volta para o formulário em que foi tirada
+  // (o mesmo grupo e o mesmo documento); outro formulário deixa a foto guardada.
   useEffect(() => {
     let alive = true;
-    recoverCapture((target) => target.kind === "document" && target.slot === "document")
+    recoverCapture((target) => sameDocumentCapture(target, captureTarget))
       .then(async (found) => {
         const asset = found?.assets[0];
         if (!asset) return;
@@ -234,7 +239,7 @@ function DocumentForm({ group, doc, full, stale }: { group: DocumentGroup; doc: 
     return () => {
       alive = false;
     };
-  }, []);
+  }, [captureTarget]);
 
   function update(patch: Partial<DocumentDraft>) {
     setDraft((current) => ({ ...current, ...patch }));
@@ -254,7 +259,7 @@ function DocumentForm({ group, doc, full, stale }: { group: DocumentGroup; doc: 
       if (source === "document") {
         picked = await pickDocumentFile("document", warn);
       } else {
-        const [asset] = await capturePhotos(source, { kind: "document", slot: "document" });
+        const [asset] = await capturePhotos(source, captureTarget);
         if (asset) picked = await documentFromPhoto(asset, "document", warn);
       }
       if (!mounted.current) {
