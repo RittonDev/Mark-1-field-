@@ -21,7 +21,13 @@ from app.core.enums import QuoteStatus
 from app.db.errors import RETRY_SQLSTATES, constraint_name, db_sqlstate
 from app.db.session import SessionLocal
 from app.models import Quote
-from app.services import mail, technician_levels, technician_regions, validation_messages
+from app.services import (
+    mail,
+    technician_levels,
+    technician_regions,
+    ticket_activities_history,
+    validation_messages,
+)
 from app.services import onboarding as onboarding_svc
 from app.services.activities import local_today
 from app.services.errors import (
@@ -121,6 +127,8 @@ _JOBS: tuple[tuple[str, Callable[[AsyncSession], Awaitable[int]]], ...] = (
     ("Elos dos técnicos", _refresh_levels),
     ("Retenção das fichas de técnico (LGPD)", onboarding_svc.purge_expired),
     ("Fila de e-mails (retenção)", mail.purge_old),
+    # Por último: os blocos fazem commit em sessões próprias e não seguram as rotinas de antes.
+    ("Atividades do histórico", ticket_activities_history.run_job),
 )
 
 
@@ -382,6 +390,20 @@ FIELD_LABELS: dict[str, str] = {
     "reason": "Motivo",
     # Links por e-mail (validar o e-mail, nova senha).
     "token": "Link",
+    # Gestão dos técnicos (Entrega 2): áreas e aptidões do catálogo (a ficha da homologação manda
+    # as áreas em service_areas; o app e a central, em area_ids), documentos e a avaliação do
+    # cliente na OS concluída.
+    "service_areas": "Áreas de atuação",
+    "area_ids": "Áreas de atuação",
+    "skill_id": "Aptidão",
+    "title": "Título",
+    "expires_on": "Validade",
+    "file": "Arquivo",
+    "score": "Nota",
+    "comment": "Comentário",
+    "rater_name": "Quem avaliou",
+    # Integração no formato do Field Control (2026-12-01): o local principal.
+    "is_primary": "Local principal",
 }
 
 
@@ -549,10 +571,20 @@ CONSTRAINT_MESSAGES: dict[str, str] = {
     "uq_technician_invoices_technician_upload": "Esta nota já foi recebida. Atualize a lista.",
     # A mesma ocorrência desconsiderada duas vezes (elo do técnico).
     "uq_technician_level_waivers_occurrence": "Esta ocorrência já foi desconsiderada",
-    # Ferramental dos técnicos (Configurações › Técnicos): o serviço trava o catálogo e recusa o
-    # mesmo nome com outra grafia (acento, maiúsculas); o índice único fica de reserva para o nome
-    # exato.
+    # Catálogos de Configurações › Técnicos: o serviço trava o catálogo e recusa o mesmo nome com
+    # outra grafia (acento, maiúsculas); os índices únicos ficam de reserva (o nome exato do
+    # Ferramental e o nome sem acento e sem maiúsculas dos três).
     "uq_tool_catalog_name": "Já existe uma ferramenta com este nome",
+    "uq_tool_catalog_name_key": "Já existe uma ferramenta com este nome",
+    "uq_area_catalog_name_key": "Já existe uma área com este nome",
+    "uq_skill_catalog_name_key": "Já existe uma aptidão com este nome",
+    # Documentos do técnico e a avaliação do cliente (o serviço trava o dono antes; os índices
+    # ficam de reserva para os dois pedidos juntos).
+    "uq_technician_documents_user_resume": "Já há um currículo. Atualize a lista",
+    "uq_technician_documents_client_upload_id": "Este arquivo já foi recebido. Atualize a lista",
+    "uq_technician_ratings_ticket_technician": (
+        "Este técnico já foi avaliado nesta OS. Atualize a OS"
+    ),
     # Cadastro V2: o CPF é único entre os usuários; formas de recebimento (o serviço trava o técnico
     # e recusa antes; os índices ficam de reserva para a gravação simultânea).
     "uq_users_cpf": "Este CPF já está em outro cadastro",
@@ -561,6 +593,27 @@ CONSTRAINT_MESSAGES: dict[str, str] = {
     ),
     "uq_technician_payout_methods_pix": "Esta chave PIX já está na lista",
     "uq_technician_payout_methods_bank": "Esta conta já está na lista",
+    # Livro de pontos do elo (services/level_ledger.py): o gatilho recusa UPDATE e DELETE (erro
+    # 23001 com o nome dele); o serviço trava o técnico e confere antes, os índices ficam de
+    # reserva para duas gravações juntas.
+    "technician_level_entries_immutable": (
+        "Lançamento de pontos não muda nem se apaga: use o estorno"
+    ),
+    "uq_technician_level_entries_occurrence": "Esta ocorrência já foi lançada no elo",
+    "uq_technician_level_entries_reverses_id": "Este lançamento já foi estornado",
+    "uq_technician_level_entries_seq": "Outro lançamento deste técnico entrou agora. Tente de novo",
+    # Atividades da OS e abertura do elo (Etapa 2): o serviço trava a OS antes (uma atividade em
+    # aberto por OS) e a ativação trava as regras; os índices ficam de reserva.
+    "uq_ticket_activities_open": "Esta OS já tem uma atividade em aberto. Tente de novo",
+    "uq_level_openings_singleton": "A abertura do elo já foi registrada",
+    # Integração no formato do Field Control (2026-12-01): os cadastros mínimos e o local principal
+    # (o serviço confere ou desmarca antes; os índices ficam de reserva para duas gravações juntas).
+    # O id externo repetido na integração volta no formato do Field Control (routes/integration.py).
+    "uq_service_agreements_name": "Já existe um acordo de atendimento com este nome",
+    "uq_task_types_name": "Já existe um tipo de atividade com este nome",
+    "uq_locations_primary": "Este cliente já tem outro local principal. Tente de novo",
+    "uq_tickets_external_id": "Já existe uma OS com este id externo",
+    "uq_integration_keys_key_hash": "Chave repetida. Tente de novo",
 }
 CONFLICT = "Conflito de dados: registro duplicado ou referência inválida"
 

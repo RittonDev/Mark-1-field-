@@ -102,6 +102,10 @@ class Settings(BaseSettings):
     # Link do app dos técnicos (a PWA da homologação) na boas-vindas e nas páginas dos links. Vazio:
     # a boas-vindas manda pedir o link à central.
     TECH_APP_URL: str | None = None
+    # Elo por pontos: libera a ativação neste servidor (POST /level-opening/activate). Desligada, a
+    # página "Abertura do elo" simula e revisa, e ativar dá 422 LEVEL_ACTIVATION_DISABLED. Fica
+    # desligada em produção até o aviso de privacidade e o app novo saírem.
+    LEVEL_ACTIVATION_ENABLED: bool = False
 
     @field_validator("SMTP_SECURITY", mode="before")
     @classmethod

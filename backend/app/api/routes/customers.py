@@ -29,7 +29,7 @@ from app.schemas.customer import (
 )
 from app.schemas.records import dedupe_contacts, format_phone, primary_contact
 from app.schemas.ticket import format_ticket_code
-from app.services import cities, geo, location_import, search
+from app.services import cities, geo, location_import, location_primary, search
 from app.services import field as field_rules
 from app.services.location_import import LocationImportResult
 from app.services.spreadsheet import MAX_BYTES, SpreadsheetError, read_upload
@@ -286,6 +286,9 @@ async def create_location(
 ) -> LocationOut:
     await _get_or_404(db, Customer, customer_id, "Cliente")
     fields = body.model_dump(exclude_unset=True)
+    # Local principal novo: o anterior do cliente deixa de ser (na mesma transação).
+    if fields.get("is_primary"):
+        await location_primary.clear(db, customer_id)
     location = Location(customer_id=customer_id, is_active=True)
     _apply_contacts(location, fields)
     for key, value in fields.items():
@@ -502,6 +505,9 @@ async def update_location(
     for key in ("name", "is_active"):
         if key in fields and fields[key] is None:
             fields.pop(key)
+    # Local principal novo: o anterior do cliente deixa de ser (na mesma transação).
+    if fields.get("is_primary"):
+        await location_primary.clear(db, location.customer_id, keep=location.id)
     _apply_contacts(location, fields)
     for key, value in fields.items():
         setattr(location, key, value)

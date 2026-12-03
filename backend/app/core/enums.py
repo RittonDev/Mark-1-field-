@@ -66,6 +66,8 @@ class TicketSource(StrEnum):
     WHATSAPP = "whatsapp"
     MONITORING = "monitoring"
     PORTAL = "portal"  # portal do cliente (solicitação aberta pelo próprio cliente)
+    # API de integração no formato do "Criar OS" do Field Control (POST /orders, 2026-12-01).
+    INTEGRATION = "integration"
 
 
 class AssetType(StrEnum):
@@ -125,6 +127,10 @@ class TicketEventType(StrEnum):
     OFFER_ACCEPTED = "offer_accepted"
     OFFER_DECLINED = "offer_declined"
     OFFER_CANCELLED = "offer_cancelled"
+    # Avaliação do cliente sobre um técnico da OS concluída, registrada pela central
+    # (services/technician_ratings.py): só a gestão vê; nada no app e fora do Elo.
+    RATING_SET = "rating_set"
+    RATING_REMOVED = "rating_removed"
 
 
 class DevicePlatform(StrEnum):
@@ -183,6 +189,21 @@ class LevelOccurrenceKind(StrEnum):
     LATE = "late"  # chegou mais de 30 min depois do horário combinado
     REWORK = "rework"  # OS concluída reaberta em até 30 dias
     UNPRODUCTIVE = "unproductive"  # visita improdutiva com motivo de responsabilidade do técnico
+
+
+class LevelEntryKind(StrEnum):
+    """Tipo do lançamento no livro de pontos do elo (models/level_points.py; só a central vê
+    pontos). O sinal dos pontos de cada tipo fica no check ck_technician_level_entries_sign."""
+
+    OPENING = "opening"  # abertura pelo histórico de atendimentos (>= 0)
+    COMPLETION = "completion"  # atendimento concluído (> 0)
+    ON_TIME = "on_time"  # chegada dentro do SLA (> 0)
+    LATE = "late"  # chegada fora do SLA (<= 0)
+    ABANDONMENT = "abandonment"  # abandono confirmado pela operação (<= 0)
+    REWORK_FAILURE = "rework_failure"  # retorno com falha confirmada (<= 0)
+    ADJUSTMENT = "adjustment"  # ajuste excepcional, com motivo e autor (!= 0)
+    REVERSAL = "reversal"  # estorno de outro lançamento (qualquer sinal)
+    RECATEGORIZATION = "recategorization"  # faixas novas aprovadas com o elo ativo (= 0)
 
 
 class ApplicationStatus(StrEnum):
@@ -367,3 +388,84 @@ class EmailStatus(StrEnum):
     SENT = "sent"
     FAILED = "failed"  # recusado pelo servidor ou sem sucesso depois das tentativas
     EXPIRED = "expired"  # passou do prazo sem sair: "Não enviado"
+
+
+# --------------------------------------------------------------- gestão dos técnicos (Entrega 2)
+
+
+class TechDocumentKind(StrEnum):
+    """Documento do técnico (models/technician_document.py). O técnico (app e ficha) envia os três
+    primeiros; o anexo interno é só da central, com Técnicos Editar, e nunca chega ao app."""
+
+    CERTIFICATION = "certification"  # certificação ou curso (a única com validade)
+    PERSONAL = "personal"  # documento pessoal (RG, CNH, comprovante...)
+    RESUME = "resume"  # currículo: um só por técnico (enviar outro substitui)
+    INTERNAL = "internal"  # anexo interno da parceria (contrato, ocorrências)
+
+
+# O nome do desenho do backend (D-B2): o mesmo enum.
+TechnicianDocumentKind = TechDocumentKind
+
+
+class RatingSource(StrEnum):
+    """De onde veio a avaliação do cliente (models/technician_rating.py)."""
+
+    CENTRAL = "central"  # registrada pela central na OS concluída
+    CLIENT = "client"  # o formulário do cliente (módulo de OS, depois)
+
+
+# --------------------------------------------------------------- elo por pontos (Etapa 2)
+
+
+class ActivitySource(StrEnum):
+    """De onde veio a atividade (a visita) da OS (models/ticket_activity.py)."""
+
+    NATIVE = "native"  # gravada pelo fluxo da OS (ou montada pelo histórico nativo)
+    FIELDCONTROL = "fieldcontrol"  # montada pelo histórico importado do Field Control
+
+
+class ActivityResult(StrEnum):
+    """Como a atividade terminou (services/ticket_activities.py)."""
+
+    OPEN = "open"  # em aberto: uma por OS aberta com técnico
+    COMPLETED = "completed"  # concluída (a OS foi resolvida nela)
+    UNPRODUCTIVE = "unproductive"  # visita improdutiva
+    RESCHEDULED = "rescheduled"  # remarcada (nova visita ou agenda vencida trocada)
+    REASSIGNED = "reassigned"  # o técnico da OS mudou
+    CANCELLED = "cancelled"  # a OS (ou a atividade do Field Control) foi cancelada
+    UNFINISHED = "unfinished"  # sem desfecho no Field Control
+
+
+class ArrivalSource(StrEnum):
+    """Quem marcou a chegada da atividade."""
+
+    APP = "app"  # o técnico, pelo app, na hora
+    APP_OFFLINE = "app_offline"  # o técnico, pelo app, sem internet (vale a hora do aparelho)
+    CENTRAL = "central"  # a central pelo técnico
+    FIELDCONTROL = "fieldcontrol"  # histórico do Field Control
+
+
+class OpeningExceptionKind(StrEnum):
+    """Por que um atendimento concluído fica fora da abertura do elo até a revisão."""
+
+    NO_TECHNICIAN = "no_technician"
+    NOT_TECHNICIAN = "not_technician"
+    CANCELLED_TICKET = "cancelled_ticket"
+    NO_ARRIVAL = "no_arrival"
+    DUPLICATE = "duplicate"
+
+
+class OpeningDecision(StrEnum):
+    """A revisão de um atendimento da abertura do elo."""
+
+    COUNT = "count"
+    EXCLUDE = "exclude"
+
+
+class OpeningRecordStatus(StrEnum):
+    """Como o atendimento entrou no registro da abertura do elo."""
+
+    COUNTED = "counted"  # conta por padrão
+    INCLUDED = "included"  # contado na revisão
+    EXCLUDED = "excluded"  # revisado para não contar
+    PENDING = "pending"  # exceção sem revisão: fica fora

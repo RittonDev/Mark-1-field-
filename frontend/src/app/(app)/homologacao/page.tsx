@@ -29,12 +29,13 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useConfirm } from "@/components/Confirm";
 import { MultiSelect } from "@/components/MultiSelect";
 import { Tabs } from "@/components/motion";
 import { NoAccess } from "@/components/NoAccess";
-import { fold, replaceSearch } from "@/components/operacao/hooks";
+import { fold, isUuid, replaceSearch, useSearchChange } from "@/components/operacao/hooks";
+import { DocumentRow } from "@/components/technicians/documents/DocumentRow";
 import { TempPasswordPanel } from "@/components/technicians/GrantAccessDialog";
 import {
   InviteDialog,
@@ -43,6 +44,7 @@ import {
   inviteUsesLabel,
 } from "@/components/technicians/InviteDialog";
 import { refreshTechnicianViews } from "@/components/technicians/refresh";
+import { isPlainClick } from "@/components/ticket/TicketLink";
 import { useToast } from "@/components/Toaster";
 import {
   Button,
@@ -66,11 +68,13 @@ import {
 import { useNow } from "@/components/useNow";
 import { absoluteApiUrl, api, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { formatPlate, isManager, isSendableEmail } from "@/lib/constants";
+import { formatPlate, isManager, isSendableEmail, SKILL_LEVEL } from "@/lib/constants";
+import { DOCUMENT_REFRESH_MS, findFileUrl, sortDocuments } from "@/lib/documents";
 import { formatDate, formatDateTime, formatDocument, initials } from "@/lib/format";
+import { useDebounced } from "@/lib/hooks";
 import { labelMap, useOnboardingCatalog } from "@/lib/onboarding";
 import { useCan } from "@/lib/permissions";
-import { useMailEnabled } from "@/lib/queries";
+import { useMailEnabled, useTechCatalog } from "@/lib/queries";
 import { REVIEW_ACTION_LABEL, technicianHref } from "@/lib/technicians";
 import type {
   ApplicationApproved,
@@ -81,9 +85,11 @@ import type {
   EmailQueued,
   InviteState,
   OnboardingInvite,
+  SkillLevel,
   TechnicianRegion,
   TemporaryPassword,
   User,
+  UUID,
 } from "@/lib/types";
 import { whatsappUrl } from "@/lib/whatsapp";
 
@@ -95,6 +101,43 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "rejected", label: "Reprovadas" },
   { key: "links", label: "Links de cadastro" },
 ];
+
+/** A aba na URL (`?aba=`); sem ela, Pendentes. */
+const TAB_PARAM: Record<Tab, string | null> = { pending: null, approved: "aprovadas", rejected: "reprovadas", links: "links" };
+
+/**
+ * O que a lista guarda na URL (aba, busca, UF, áreas e "Com veículo"): recarregar, mandar o link e o Voltar mantêm. O que
+ * não se reconhece fica vazio.
+ */
+interface ListUrl {
+  tab: Tab;
+  q: string;
+  uf: string;
+  areas: string[];
+  vehicle: boolean;
+}
+
+function readListUrl(params: Pick<URLSearchParams, "get">): ListUrl {
+  const aba = params.get("aba");
+  const uf = (params.get("uf") ?? "").trim().toUpperCase();
+  return {
+    tab: (Object.keys(TAB_PARAM) as Tab[]).find((key) => aba !== null && TAB_PARAM[key] === aba) ?? "pending",
+    q: params.get("q") ?? "",
+    uf: /^[A-Z]{2}$/.test(uf) ? uf : "",
+    areas: [
+      ...new Set(
+        (params.get("area") ?? "")
+          .split(",")
+          .map((key) => key.trim())
+          .filter(Boolean),
+      ),
+    ],
+    vehicle: params.get("veiculo") === "sim",
+  };
+}
+
+/** A ficha aberta por esta tela (o Voltar e o Fechar a tiram da URL). */
+type FichaState = { mfFicha?: string } | null;
 
 // Cores dos estados: neutro no que é normal; vermelho só no que foi cancelado ou recusado.
 const NEUTRAL = "#64748b";
@@ -122,6 +165,14 @@ const years = (n: number) => `${n} ${n === 1 ? "ano" : "anos"}`;
 /** Desde quando a ficha espera análise: a reaberta conta da reabertura (como a exclusão automática). */
 const waitingSince = (a: ApplicationSummary) => a.reopened_at ?? a.created_at;
 
+/**
+ * As áreas de atuação da ficha pelo nome: as gravadas, com o nome de agora (também as desativadas); na API de antes da
+ * Entrega 2 (sem `areas`), os códigos pelo catálogo da ficha.
+ */
+function areaNames(a: Pick<ApplicationSummary, "areas" | "service_areas">, labels: Record<string, string>): string[] {
+  return Array.isArray(a.areas) ? a.areas.map((ref) => ref.name) : a.service_areas.map((key) => labels[key] ?? key);
+}
+
 /** Motivo de reabrir: de 3 a 500 caracteres (o mesmo da API). */
 const REOPEN_MAX = 500;
 
@@ -141,16 +192,51 @@ function OnboardingView() {
   const canEdit = useCan("base.onboarding", "edit");
   const searchParams = useSearchParams();
   const now = useNow(60_000);
-  const [tab, setTab] = useState<Tab>("pending");
-  const [openedId, setOpenedId] = useState<string | null>(() => searchParams.get("ficha"));
+  // A aba e os filtros ficam na URL (por replaceSearch, sem entrada no histórico). A busca vai depois da pausa na
+  // digitação (apagar vale na hora); a lista filtra na hora.
+  const [initial] = useState(() => readListUrl(searchParams));
+  const [tab, setTab] = useState<Tab>(initial.tab);
+  const [q, setQ] = useState(initial.q);
+  const typed = useDebounced(q.trim());
+  const urlQ = q.trim() ? typed : "";
+  const [uf, setUf] = useState(initial.uf);
+  const [areaFilter, setAreaFilter] = useState<string[]>(initial.areas);
+  const [withVehicle, setWithVehicle] = useState(initial.vehicle);
+  // A URL mudou com a tela aberta (o link do menu, Voltar, um link com outros filtros): mostra o que ela diz. A volta da
+  // própria gravação traz a busca que já foi gravada; outra busca (um link) troca o que foi digitado.
+  const urlChange = useSearchChange();
+  if (urlChange) {
+    const next = readListUrl(urlChange);
+    if (next.tab !== tab) setTab(next.tab);
+    if (next.q.trim() !== urlQ) setQ(next.q);
+    if (next.uf !== uf) setUf(next.uf);
+    if (next.areas.join(",") !== areaFilter.join(",")) setAreaFilter(next.areas);
+    if (next.vehicle !== withVehicle) setWithVehicle(next.vehicle);
+  }
+  useEffect(() => {
+    replaceSearch({
+      aba: TAB_PARAM[tab],
+      q: urlQ || null,
+      uf: uf || null,
+      area: areaFilter.length ? areaFilter.join(",") : null,
+      veiculo: withVehicle ? "sim" : null,
+    });
+  }, [tab, urlQ, uf, areaFilter, withVehicle]);
+  // A ficha aberta é a da URL (?ficha=): abrir por aqui cria uma entrada no histórico (o Voltar fecha), e recarregar ou
+  // mandar o link mantém; o "Ver ficha da homologação" da ficha do técnico chega com ela.
+  const fichaParam = searchParams.get("ficha");
+  const openedId = isUuid(fichaParam) ? fichaParam : null;
+  // Fechando pelo Voltar: até a URL mudar, um segundo Esc não pode voltar mais uma entrada (sairia da tela).
+  const closingRef = useRef(false);
+  useEffect(() => {
+    closingRef.current = false;
+  }, [openedId]);
   // Convite aberto: novo (sem dados) ou "gerar outro igual" a um link da lista.
   const [inviting, setInviting] = useState<{ preset?: InvitePreset } | null>(null);
-  const [q, setQ] = useState("");
-  const [uf, setUf] = useState("");
-  const [areaFilter, setAreaFilter] = useState<string[]>([]);
-  const [withVehicle, setWithVehicle] = useState(false);
   const catalog = useOnboardingCatalog();
   const areas = useMemo(() => labelMap(catalog.data?.service_areas), [catalog.data]);
+  // O filtro de áreas: as ativas do catálogo (API de antes da Entrega 2: as fixas da ficha, pelo código).
+  const areaCatalog = useTechCatalog("areas", true);
 
   const applications = useQuery({
     queryKey: ["onboarding", "applications", tab],
@@ -189,9 +275,43 @@ function OnboardingView() {
     setAreaFilter([]);
     setWithVehicle(false);
   };
+  // As opções do filtro de áreas: as ativas do catálogo e as que as fichas desta aba citam (também as desativadas, para
+  // filtrar pelo que a coluna mostra), em ordem alfabética. A da URL que não está em nenhuma continua marcada.
+  const areaOptions = useMemo(() => {
+    const names = new Map<string, string>();
+    if (areaCatalog.data) for (const item of areaCatalog.data) names.set(item.id, item.name);
+    else for (const item of catalog.data?.service_areas ?? []) names.set(item.key, item.label);
+    for (const a of all) for (const ref of a.areas ?? []) if (!names.has(ref.id)) names.set(ref.id, ref.name);
+    for (const key of areaFilter) if (!names.has(key)) names.set(key, areas[key] ?? "Área removida");
+    return [...names]
+      .map(([value, label]) => ({ value, label }))
+      .sort((x, y) => x.label.localeCompare(y.label, "pt-BR", { sensitivity: "base" }));
+  }, [areaCatalog.data, catalog.data, all, areaFilter, areas]);
+  /** A ficha numa aba nova (Ctrl/⌘+clique, botão do meio): a mesma aba da lista por trás. */
+  const fichaHref = (id: UUID) => {
+    const params = new URLSearchParams();
+    const aba = TAB_PARAM[tab];
+    if (aba) params.set("aba", aba);
+    params.set("ficha", id);
+    return `/homologacao?${params.toString()}`;
+  };
+  // Abrir pela lista cria a entrada no histórico (o Voltar fecha), como o painel da OS.
+  const openApplication = (id: UUID) => {
+    if (openedId === id) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("ficha", id);
+    const state: FichaState = { mfFicha: id };
+    window.history.pushState(state, "", `${url.pathname}${url.search}${url.hash}`);
+  };
+  // Aberta por aqui: volta a entrada (o Avançar reabre). Pelo link ou depois de recarregar: só tira o ?ficha.
   const closeApplication = () => {
-    setOpenedId(null);
-    if (searchParams.get("ficha")) replaceSearch({ ficha: null });
+    if (!openedId || closingRef.current) return;
+    if ((window.history.state as FichaState)?.mfFicha === openedId) {
+      closingRef.current = true;
+      window.history.back();
+    } else {
+      replaceSearch({ ficha: null });
+    }
   };
 
   if (!canView) return <NoAccess kind="module" item="base.onboarding" />;
@@ -254,7 +374,7 @@ function OnboardingView() {
                   ariaLabel="Áreas de atuação"
                   value={areaFilter}
                   onChange={setAreaFilter}
-                  options={(catalog.data?.service_areas ?? []).map((s) => ({ value: s.key, label: s.label }))}
+                  options={areaOptions}
                 />
               </div>
               <Checkbox label="Com veículo" checked={withVehicle} onChange={setWithVehicle} />
@@ -313,7 +433,7 @@ function OnboardingView() {
                         key={a.id}
                         className="cursor-pointer transition-colors hover:bg-[var(--row-hover)]"
                         onClick={(e) => {
-                          if (e.currentTarget.contains(e.target as Node)) setOpenedId(a.id);
+                          if (e.currentTarget.contains(e.target as Node)) openApplication(a.id);
                         }}
                       >
                         <Td>
@@ -323,7 +443,20 @@ function OnboardingView() {
                             </span>
                             <span className="min-w-0">
                               <span className="flex min-w-0 items-center gap-1.5">
-                                <span className="truncate font-semibold text-ink">{a.full_name}</span>
+                                {/* Link real: o clique abre a ficha aqui; Ctrl/⌘+clique e o botão do meio, em outra aba. */}
+                                <Link
+                                  href={fichaHref(a.id)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!isPlainClick(e)) return;
+                                    e.preventDefault();
+                                    openApplication(a.id);
+                                  }}
+                                  onAuxClick={(e) => e.stopPropagation()}
+                                  className="truncate rounded font-semibold text-ink underline-offset-2 hover:text-brand hover:underline focus-visible:ring-2 focus-visible:ring-brand/45 focus-visible:outline-none"
+                                >
+                                  {a.full_name}
+                                </Link>
                                 {a.status === "pending" && a.reopened_at ? (
                                   <span title={`Reaberta em ${formatDateTime(a.reopened_at)}`} className="inline-flex shrink-0">
                                     <Pill color={NEUTRAL}>Reaberta</Pill>
@@ -349,9 +482,7 @@ function OnboardingView() {
                           {a.city}-{a.state}
                         </Td>
                         <Td className="hidden lg:table-cell">
-                          <span className="line-clamp-2 text-xs text-ink-muted">
-                            {a.service_areas.map((k) => areas[k] ?? k).join(" · ")}
-                          </span>
+                          <span className="line-clamp-2 text-xs text-ink-muted">{areaNames(a, areas).join(" · ")}</span>
                         </Td>
                         <Td className="hidden sm:table-cell">
                           {a.years_experience != null ? years(a.years_experience) : "—"}
@@ -381,7 +512,7 @@ function OnboardingView() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setOpenedId(a.id);
+                              openApplication(a.id);
                             }}
                             className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-brand shadow-elev-1 transition-[border-color,background-color] duration-150 hover:border-brand/40 hover:bg-brand-soft focus-visible:ring-2 focus-visible:ring-brand/45 focus-visible:outline-none"
                             aria-label={`${canEdit ? "Analisar" : "Ver"} a ficha de ${a.full_name}`}
@@ -596,7 +727,11 @@ function ApplicationDialog({ id, canEdit, onClose }: { id: string; canEdit: bool
   const detail = useQuery({
     queryKey: ["onboarding", "application", id],
     queryFn: () => api.get<ApplicationDetail>(`/onboarding/applications/${id}`),
+    // Os links assinados dos documentos valem 30 min: a ficha aberta relê a cada 20.
+    refetchInterval: DOCUMENT_REFRESH_MS,
   });
+  /** Abrir um arquivo com a ficha lida há muito: relê a ficha e acha o link novo (no atual ou nas versões). */
+  const refetchFile = async (fileId: UUID) => findFileUrl((await detail.refetch()).data?.documents ?? [], fileId);
   // Quantos técnicos ativos já atendem a cidade e a UF do candidato (para decidir se a região precisa dele).
   const regions = useQuery({
     queryKey: ["technicians", "regions", "true"],
@@ -823,6 +958,7 @@ function ApplicationDialog({ id, canEdit, onClose }: { id: string; canEdit: bool
         <ApplicationView
           application={a}
           labels={{ areas, availability, levels, vehicles }}
+          files={{ fetchedAt: detail.dataUpdatedAt, refetchFile }}
           coverage={coverage}
           approveError={pending ? approve.error : null}
           resend={
@@ -840,12 +976,15 @@ function ApplicationDialog({ id, canEdit, onClose }: { id: string; canEdit: bool
 function ApplicationView({
   application: a,
   labels,
+  files,
   coverage,
   approveError,
   resend,
 }: {
   application: ApplicationDetail;
   labels: Record<"areas" | "availability" | "levels" | "vehicles", Record<string, string>>;
+  /** Os documentos da ficha: quando ela foi lida (os links valem 30 min) e como achar o link novo de um arquivo. */
+  files: { fetchedAt: number; refetchFile: (fileId: UUID) => Promise<string | null> };
   coverage: { inCity: number; inState: number } | null;
   approveError: unknown;
   /** "Reenviar validação" (ficha pendente com o e-mail sem validar, com Editar); `off`: envio de e-mail desligado. */
@@ -872,6 +1011,9 @@ function ApplicationView({
     a.company_name ? `Razão social ${a.company_name}` : null,
     a.company_trade_name ? `Nome fantasia ${a.company_trade_name}` : null,
   ].filter((line): line is string => Boolean(line));
+  // Os arquivos que o candidato mandou depois da ficha (API de antes da Entrega 2: nenhum). Aprovada, eles passam para o
+  // técnico e continuam aqui.
+  const documents = sortDocuments(a.documents ?? []);
   return (
     <div className="flex flex-col gap-5">
       {approveError ? <ErrorBox title="Não foi possível aprovar" message={errorMessage(approveError)} /> : null}
@@ -968,9 +1110,9 @@ function ApplicationView({
       ) : null}
       <Section title="Atuação">
         <div className="flex flex-wrap gap-1.5">
-          {a.service_areas.map((k) => (
-            <span key={k} className="rounded-full bg-nav-active px-2.5 py-0.5 text-xs font-medium text-brand-ink">
-              {areas[k] ?? k}
+          {areaNames(a, areas).map((name, i) => (
+            <span key={`${name}-${i}`} className="rounded-full bg-nav-active px-2.5 py-0.5 text-xs font-medium text-brand-ink">
+              {name}
             </span>
           ))}
         </div>
@@ -981,10 +1123,14 @@ function ApplicationView({
       {a.skills.length ? (
         <Section title="Aptidões">
           <ul className="grid gap-1 sm:grid-cols-2">
-            {a.skills.map((s) => (
-              <li key={s.name} className="flex items-center justify-between gap-2 rounded-md border border-line px-2.5 py-1">
-                <span className="truncate">{s.name}</span>
-                <span className="shrink-0 text-xs text-ink-muted">{levels[s.level] ?? s.level}</span>
+            {a.skills.map((s, i) => (
+              <li key={s.skill_id ?? `${s.name}-${i}`} className="flex items-center justify-between gap-2 rounded-md border border-line px-2.5 py-1">
+                <span className="truncate" title={s.name}>
+                  {s.name}
+                </span>
+                <span className="shrink-0 text-xs text-ink-muted">
+                  {SKILL_LEVEL[s.level as SkillLevel] ?? levels[s.level] ?? s.level}
+                </span>
               </li>
             ))}
           </ul>
@@ -993,6 +1139,18 @@ function ApplicationView({
       {a.bio ? (
         <Section title="Mini biografia">
           <p className="whitespace-pre-line">{a.bio}</p>
+        </Section>
+      ) : null}
+      {documents.length ? (
+        <Section title="Documentos">
+          <ul className="flex flex-col divide-y divide-line">
+            {documents.map((doc) => (
+              <li key={doc.id} className="py-2 first:pt-0 last:pb-0">
+                {/* Só consulta: a ficha não edita (aprovada, os documentos são do técnico, na ficha dele). */}
+                <DocumentRow doc={doc} fetchedAt={files.fetchedAt} refetchFile={files.refetchFile} canEdit={false} showKind />
+              </li>
+            ))}
+          </ul>
         </Section>
       ) : null}
       {a.certifications || a.tools || a.notes ? (

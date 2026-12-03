@@ -94,6 +94,7 @@ export const SOURCES: { value: TicketSource; label: string }[] = [
   { value: "web", label: "Central (outro canal)" },
   { value: "monitoring", label: "Monitoramento" },
   { value: "mobile", label: "App" },
+  { value: "integration", label: "Integração" },
 ];
 
 /** Limites das etiquetas no filtro (os mesmos da OS). */

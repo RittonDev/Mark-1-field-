@@ -1,20 +1,21 @@
-// Perfil profissional em Configurações (Dias e horários, Transporte, Aptidões, Formação e Ferramental): o estado de cada
-// tela (o cadastro da memória e a releitura do servidor), a gravação no ar das listas (Aptidões, Formação, Formas de
-// recebimento e Indisponibilidade) e os catálogos, só na memória:
-// - o ferramental: GET /technician-tools (o técnico recebe só as ativas, em ordem alfabética);
-// - as sugestões de aptidão: as mesmas da ficha da homologação, de GET /public/onboarding/catalog.
+// Perfil profissional em Configurações (Dias e horários, Transporte, Formação, Áreas de atuação, Aptidões e Ferramental)
+// e as telas da gestão (Documentos e Currículo): o estado de cada tela (o cadastro da memória e a releitura do servidor;
+// as da gestão pedem hasCadastroE2), a gravação no ar das listas (Aptidões, Formação, Formas de recebimento,
+// Indisponibilidade e Documentos) e os catálogos que a central mantém em Configurações › Técnicos, só na memória: o
+// ferramental (GET /technician-tools), as aptidões (GET /technician-skills) e as áreas de atuação (GET
+// /technician-areas). O técnico recebe só os itens ativos, em ordem alfabética; do item, o app usa o id e o nome.
 // Nada vai para o SQLite, o kv nem o SecureStore. Um catálogo lido vale 10 min (abrir a tela depois disso relê), puxar a
 // tela relê na hora, e a troca de sessão (Sair ou outro técnico) apaga.
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ProfileLoad } from "../components/settings/ProfileGate";
-import { api, ApiError, errorMessage, request } from "./api";
+import { api, ApiError, errorMessage } from "./api";
 import { offlineFailure } from "./net";
 import { hasTechnicalProfile, loadProfile, useProfile } from "./profile";
 import { session } from "./session";
-import type { MyProfile, OnboardingCatalog, TechnicianTool } from "./types";
+import type { MyProfile, TechCatalogItem, TechnicianTool } from "./types";
 
-/** Servidor antigo (o cadastro vem sem o perfil técnico): o que as telas de Atendimento mostram no lugar. */
+/** Servidor antigo (o cadastro vem sem o perfil técnico): o que as telas do Perfil profissional mostram no lugar. */
 export const UNAVAILABLE = {
   title: "Indisponível no momento",
   description: "O servidor ainda não tem esta parte do cadastro. Tente de novo mais tarde.",
@@ -45,8 +46,12 @@ export interface TechProfileScreen {
   refreshing: boolean;
 }
 
-/** Abre com o cadastro da memória e relê do servidor (a leitura em andamento é compartilhada com as outras telas). */
-export function useTechProfileScreen(): TechProfileScreen {
+/**
+ * Abre com o cadastro da memória e relê do servidor (a leitura em andamento é compartilhada com as outras telas).
+ * `requires`: o que a tela pede a mais do cadastro (hasCadastroE2 nas telas da gestão); com a leitura feita e ele falso
+ * (o servidor de antes), "unavailable".
+ */
+export function useTechProfileScreen(requires?: (profile: MyProfile) => boolean): TechProfileScreen {
   const profile = useProfile();
   const [load, setLoad] = useState<ProfileLoad>({ status: "loading" });
   const [round, setRound] = useState(0);
@@ -83,7 +88,7 @@ export function useTechProfileScreen(): TechProfileScreen {
   }, []);
 
   let gate: TechProfileGate;
-  if (hasTechnicalProfile(profile)) gate = { status: "ready", profile };
+  if (hasTechnicalProfile(profile) && (!requires || requires(profile))) gate = { status: "ready", profile };
   else if (load.status === "error") gate = load;
   else if (profile && load.status === "ok") gate = { status: "unavailable" };
   else gate = { status: "loading" };
@@ -96,9 +101,10 @@ export function useTechProfileScreen(): TechProfileScreen {
 
 /**
  * As listas que gravam pela folha e pela lixeira, na fila das gravações: Aptidões, Formação e Indisponibilidade montam
- * o corpo do PATCH em saveProfileWith; Formas de recebimento ("payout") têm rotas próprias (writeProfile).
+ * o corpo do PATCH em saveProfileWith; Formas de recebimento ("payout") e Documentos ("documents") têm rotas próprias
+ * (writeProfile).
  */
-export type ListPart = "skills" | "education" | "payout" | "unavailability";
+export type ListPart = "skills" | "education" | "payout" | "unavailability" | "documents";
 
 /**
  * A gravação de uma lista: enquanto está no ar, incluir, editar e excluir ficam desligados e o item que sai mostra o
@@ -107,8 +113,8 @@ export type ListPart = "skills" | "education" | "payout" | "unavailability";
 export interface ListWrite {
   busy: boolean;
   /**
-   * Os itens saindo: a aptidão pelo nome sem acento e maiúsculas (foldName); a formação, a forma de recebimento e o
-   * período pelo id.
+   * Os itens saindo: a aptidão pela chave (skillKey: o id do catálogo ou, no formato de antes, o nome sem acento e
+   * maiúsculas); a formação, a forma de recebimento, o período e o documento pelo id.
    */
   removing: readonly string[];
 }
@@ -119,10 +125,11 @@ const ALL_IDLE: Record<ListPart, ListWrite> = {
   education: LIST_IDLE,
   payout: LIST_IDLE,
   unavailability: LIST_IDLE,
+  documents: LIST_IDLE,
 };
 let listWrites: Record<ListPart, ListWrite> = ALL_IDLE;
 /** Gravações no ar por lista (mais de uma só quando um toque passou antes de a tela desligar as ações). */
-const listCount: Record<ListPart, number> = { skills: 0, education: 0, payout: 0, unavailability: 0 };
+const listCount: Record<ListPart, number> = { skills: 0, education: 0, payout: 0, unavailability: 0, documents: 0 };
 /** Quem gravou: a troca de sessão apaga, e o fim de uma gravação de antes dela não mexe mais em nada. */
 let listOwner: string | null = null;
 let listGeneration = 0;
@@ -173,7 +180,7 @@ export async function trackListWrite<T>(part: ListPart, removing: string | null,
   }
 }
 
-/** A gravação no ar da lista, na tela (Aptidões, Formação, Formas de recebimento ou Dias e horários). */
+/** A gravação no ar da lista, na tela (Aptidões, Formação, Formas de recebimento, Dias e horários ou Documentos). */
 export function useListWrite(part: ListPart): ListWrite {
   const get = useCallback(() => listWrites[part], [part]);
   return useSyncExternalStore(subscribeList, get, get);
@@ -281,13 +288,13 @@ function useCatalog<T>(catalog: Catalog<T>): CatalogState<T> {
   return state;
 }
 
-const toolCatalog = createCatalog(() => api.get<TechnicianTool[]>("/technician-tools"));
+/** Só os itens ativos (o servidor já manda assim para o técnico; é por garantia). */
+const activeOnly = <T extends { is_active?: boolean | null }>(items: T[]): T[] =>
+  Array.isArray(items) ? items.filter((item) => item.is_active !== false) : [];
 
-const skillCatalog = createCatalog(() =>
-  request<OnboardingCatalog>("/public/onboarding/catalog", { auth: false }).then((catalog) =>
-    Array.isArray(catalog?.skill_suggestions) ? catalog.skill_suggestions : [],
-  ),
-);
+const toolCatalog = createCatalog(() => api.get<TechnicianTool[]>("/technician-tools"));
+const skillCatalog = createCatalog(() => api.get<TechCatalogItem[]>("/technician-skills").then(activeOnly));
+const areaCatalog = createCatalog(() => api.get<TechCatalogItem[]>("/technician-areas").then(activeOnly));
 
 /** O ferramental (só as ativas), para a tela Ferramental. */
 export function useToolCatalog(): CatalogState<TechnicianTool[]> {
@@ -299,12 +306,25 @@ export function reloadToolCatalog(): Promise<void> {
   return toolCatalog.load({ force: true });
 }
 
-/** As sugestões de aptidão (null sem catálogo: a folha segue só com o texto livre). */
-export function useSkillSuggestions(): string[] | null {
-  return useCatalog(skillCatalog).data;
+/**
+ * As aptidões da central (só as ativas), para a folha "Adicionar aptidão". O servidor de antes da gestão não tem a rota:
+ * o erro vem com `missing` (404) e a folha diz que a lista ainda não existe.
+ */
+export function useSkillCatalog(): CatalogState<TechCatalogItem[]> {
+  return useCatalog(skillCatalog);
 }
 
-/** Relê as sugestões de aptidão agora (puxar a tela). */
-export function reloadSkillSuggestions(): Promise<void> {
+/** Relê as aptidões agora: puxar a tela, "Tentar de novo" ou uma aptidão que a central desativou ou excluiu. */
+export function reloadSkillCatalog(): Promise<void> {
   return skillCatalog.load({ force: true });
+}
+
+/** As áreas de atuação da central (só as ativas), para a tela Áreas de atuação. */
+export function useAreaCatalog(): CatalogState<TechCatalogItem[]> {
+  return useCatalog(areaCatalog);
+}
+
+/** Relê as áreas de atuação agora: puxar a tela, "Tentar de novo" ou uma área que a central desativou ou criou. */
+export function reloadAreaCatalog(): Promise<void> {
+  return areaCatalog.load({ force: true });
 }

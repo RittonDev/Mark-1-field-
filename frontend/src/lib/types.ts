@@ -23,7 +23,7 @@ export type TicketStatus =
 export type TicketPriority = "critical" | "high" | "medium" | "low";
 export type Level = "high" | "medium" | "low"; // impacto e urgência
 export type TicketType = "incident" | "service_request" | "preventive" | "installation";
-export type TicketSource = "web" | "mobile" | "email" | "phone" | "whatsapp" | "monitoring" | "portal";
+export type TicketSource = "web" | "mobile" | "email" | "phone" | "whatsapp" | "monitoring" | "portal" | "integration";
 export type AssetType =
   | "printer"
   | "desktop"
@@ -68,7 +68,10 @@ export type TicketEventType =
   | "offer_sent"
   | "offer_accepted"
   | "offer_declined"
-  | "offer_cancelled";
+  | "offer_cancelled"
+  // Avaliação do cliente (só a gestão).
+  | "rating_set"
+  | "rating_removed";
 export type SlaStatus = "ok" | "at_risk" | "breached" | "paused" | "met";
 export type AttachmentKind = "file" | "photo" | "signature";
 
@@ -141,6 +144,7 @@ export type AccessItemKey =
   | "base.customers"
   | "base.locations"
   | "base.technicians"
+  | "base.level_confirm"
   | "base.onboarding"
   | "analysis.dashboard"
   | "analysis.reports"
@@ -254,6 +258,11 @@ export interface AssignableUser {
   operational_reason?: string | null;
   /** Os períodos que não terminaram (escolhível, com aviso). */
   unavailability?: UnavailabilityPeriod[];
+  /**
+   * Acesso ao app (= is_active). Com `?all=true` vêm também os sem acesso (corrigir quem atendeu numa OS resolvida ou
+   * fechada). A API antiga não manda.
+   */
+  app_access?: boolean;
 }
 
 export interface Team {
@@ -316,6 +325,8 @@ export interface Location extends TicketStats {
   contact_phone: string | null;
   notes: string | null;
   is_active: boolean;
+  /** Local principal do cliente (um por cliente): vale quando a integração abre OS sem o local. Servidor antigo não manda. */
+  is_primary?: boolean;
 }
 
 export interface Asset {
@@ -352,6 +363,8 @@ export interface SlaPolicy {
   priority: TicketPriority;
   response_minutes: number;
   resolution_minutes: number;
+  /** O `deadlineContract.id` da integração no formato do Field Control (POST /orders). */
+  id?: string | null;
 }
 
 /** Tipo de serviço (o "Tipo de OS" do Field Control) com a duração estimada. */
@@ -538,6 +551,18 @@ export interface TicketDetail extends TicketListItem {
   allowed_transitions: TicketStatus[];
   can_edit: boolean;
   can_assign: boolean;
+  /** Prazo da OS ("AAAA-MM-DD"), separado dos prazos do SLA. Servidor antigo não manda. */
+  deadline_at?: string | null;
+  /** Id da OS no sistema que a criou pela integração (único quando preenchido). */
+  external_id?: string | null;
+  /** Coordenadas da OS (vêm da integração; o mapa continua com as do local). */
+  latitude?: number | null;
+  longitude?: number | null;
+  /** Acordo de atendimento e tipo de atividade (cadastros de Configurações, gravados pela integração). */
+  service_agreement?: Ref | null;
+  task_type?: Ref | null;
+  /** A solicitação do portal que esta OS atende (vínculo gravado pela integração). */
+  request_ticket?: TicketCodeRef | null;
 }
 
 export interface Page<T> {
@@ -695,6 +720,8 @@ export interface TicketCreatePayload {
    * como automáticos. Omitido, com `forms`: todos os ligados fora da lista ficam de fora (regra anterior).
    */
   forms_left_out?: UUID[];
+  /** Prazo da OS ("AAAA-MM-DD"). No PATCH: omitido mantém, null apaga. */
+  deadline_at?: string | null;
 }
 
 export type TicketUpdatePayload = Partial<
@@ -1010,10 +1037,14 @@ export interface CatalogItem {
 }
 
 export interface OnboardingCatalog {
+  /** As áreas de atuação ativas (`key` = id do catálogo). */
   service_areas: CatalogItem[];
   availability: CatalogItem[];
   skill_levels: CatalogItem[];
   vehicle_types: CatalogItem[];
+  /** As aptidões ativas (`key` = id do catálogo). */
+  skills: CatalogItem[];
+  /** @deprecated app de antes da Entrega 2: os nomes de `skills`. */
   skill_suggestions: string[];
   privacy_version: string;
 }
@@ -1041,7 +1072,10 @@ export interface ApplicationSummary {
   phone: string;
   city: string;
   state: string;
+  /** Ids do catálogo de áreas de atuação. */
   service_areas: string[];
+  /** As áreas gravadas, também as desativadas. */
+  areas: Ref[];
   years_experience: number | null;
   has_vehicle: boolean;
   created_at: ISODate;
@@ -1072,7 +1106,8 @@ export interface ApplicationDetail extends ApplicationSummary {
   company_trade_name: string | null;
   vehicle_model: string | null;
   vehicle_plate: string | null;
-  skills: { name: string; level: string }[];
+  /** As aptidões gravadas, com o nome atual do catálogo. */
+  skills: { skill_id: UUID; name: string; level: string }[];
   certifications: string | null;
   tools: string | null;
   vehicle_type: string | null;
@@ -1086,6 +1121,8 @@ export interface ApplicationDetail extends ApplicationSummary {
   review_note: string | null;
   invite_label: string | null;
   photo_url: string | null;
+  /** Os arquivos que o candidato enviou depois da ficha (certificações, documentos pessoais e currículo). */
+  documents: TechDocument[];
   /** O candidato criou a senha na ficha (sem ela, a boas-vindas leva o link para criar). */
   has_password: boolean;
   /** As análises, na ordem em que aconteceram. */
@@ -1127,9 +1164,17 @@ export interface Technician {
   avatar_url: string | null;
   on_shift: boolean;
   open_tickets: number;
-  service_areas: string[];
-  /** Aptidões do perfil técnico (as da ficha aprovada foram copiadas na migração), com o "desde". */
+  /** Aptidões do perfil técnico (só as ativas do catálogo, com o nome dele), com o "desde". */
   skills: TechnicianSkill[];
+  /** Áreas de atuação: as ativas do catálogo, na ordem do nome. Lista e detalhe; a API de antes não manda. */
+  area_ids?: UUID[];
+  /** Só no detalhe: as mesmas áreas com o nome; null na lista. */
+  areas?: Ref[] | null;
+  /** A certificação atual mais urgente (vencida ou vencendo); null: nenhuma. */
+  certification_due?: CertificationDue | null;
+  /** Avaliações do cliente: a média com 1 casa (null sem avaliação) e quantas. */
+  rating_average?: number | null;
+  rating_count?: number;
   application_id: UUID | null;
   /** Perfil técnico (o técnico mantém no app; a central só vê). Lista e detalhe; servidor antigo não manda. */
   tool_ids?: UUID[];
@@ -2218,11 +2263,15 @@ export interface MyProfile {
   availability: AvailabilitySlot[];
   /** null: nunca informou. */
   transport: TransportInfo | null;
-  /** Mais novas primeiro (since), depois pelo nome. */
+  /** Só as ativas do catálogo, com o nome dele. Mais novas primeiro (since), depois pelo nome. */
   skills: TechnicianSkill[];
+  /** Áreas de atuação: as ativas do catálogo (GET /technician-areas), na ordem do nome. */
+  area_ids: UUID[];
   /** Em andamento primeiro, depois pelo fim e pelo início, das mais novas para as mais antigas. */
   education: EducationItem[];
   tech_profile_updated: TechProfileStamps;
+  /** Documentos pessoais, certificações e currículo (de qualquer `via`; nunca anexo interno). */
+  documents: MyDocument[];
 }
 
 /**
@@ -2286,8 +2335,13 @@ export interface MyProfileUpdate {
   availability?: AvailabilitySlot[] | null;
   /** Meios (até 6, sem repetir) e CNH juntos. null: 422 "Informe os meios de transporte". */
   transport?: TransportInfo;
-  /** A lista inteira (até 30), sem `since`: o servidor mantém o de quem já estava, pelo nome. [] ou null limpa. */
+  /** A lista inteira (até 30) de `{skill_id, level}`; o servidor mantém o `since`. [] ou null limpa. */
   skills?: TechnicianSkillIn[] | null;
+  /**
+   * Ids ativos de GET /technician-areas, a lista inteira (até 20). Desativada é ignorada; id que não existe: 422 "Área
+   * não encontrada. Atualize a lista".
+   */
+  area_ids?: UUID[] | null;
   /** A lista inteira (até 20); o fim não pode ser antes do início. [] ou null limpa. */
   education?: EducationItemIn[] | null;
   current_password?: string;
@@ -2410,7 +2464,7 @@ export interface PasswordResetDone { email: string; app_url: string | null }
 export type TechSectionKey =
   | "foto" | "dados-pessoais" | "endereco" | "contato" | "credenciais" | "documentos" | "mini-biografia"
   | "dados-empresariais" | "recebimento"
-  | "dias-e-horarios" | "transporte" | "curriculo" | "formacao" | "aptidoes" | "ferramental";
+  | "dias-e-horarios" | "transporte" | "curriculo" | "formacao" | "areas-de-atuacao" | "aptidoes" | "ferramental";
 
 /** app: o técnico; central; ficha: a aprovação na Homologação; link: o técnico pelo link do e-mail. */
 export type UserChangeVia = "app" | "central" | "ficha" | "link";
@@ -2447,8 +2501,8 @@ export type SkillLevel = "basico" | "intermediario" | "avancado";
 /** Nível da formação (EDUCATION_LEVEL). */
 export type EducationLevel = "high_school" | "technical" | "undergraduate" | "postgraduate" | "certification" | "free_course";
 
-/** As cinco partes do perfil técnico, cada uma com a própria data (TECH_PROFILE_PART). */
-export type TechProfilePart = "tools" | "availability" | "transport" | "skills" | "education";
+/** As seis partes do perfil técnico, cada uma com a própria data (TECH_PROFILE_PART). */
+export type TechProfilePart = "tools" | "availability" | "transport" | "skills" | "education" | "areas";
 
 /** Meios de transporte e CNH, informados juntos. */
 export interface TransportInfo {
@@ -2456,18 +2510,20 @@ export interface TransportInfo {
   driver_license: boolean;
 }
 
-/** Uma aptidão. `since` ("AAAA-MM-DD") é o dia em que entrou no perfil: o servidor grava e mantém pelo nome. */
+/** Uma aptidão do catálogo. `since` ("AAAA-MM-DD") é o dia em que entrou no perfil: o servidor grava e mantém pelo id. */
 export interface TechnicianSkill {
+  skill_id: UUID;
+  /** O nome atual no catálogo. */
   name: string;
   level: SkillLevel;
   since: string;
 }
 
-/** Aptidão no PATCH /me/profile: 2 a 80 caracteres, sem repetir o nome (sem diferença de maiúsculas e acentos). */
-export interface TechnicianSkillIn {
-  name: string;
-  level: SkillLevel;
-}
+/**
+ * Aptidão no PATCH (app e central): `{skill_id, level}`, id ativo de GET /technician-skills, sem repetir. `{name,
+ * level}` é do app sem o catálogo (o servidor casa o nome sem acento e maiúsculas).
+ */
+export type TechnicianSkillIn = { skill_id: UUID; level: SkillLevel } | { name: string; level: SkillLevel };
 
 /** Um curso. Meses em "AAAA-MM"; `end` null: em andamento. */
 export interface EducationItem {
@@ -2489,35 +2545,23 @@ export interface EducationItemIn {
   end?: string | null;
 }
 
-/** Quando a parte mudou e por onde: o técnico no app ou a ficha da homologação (na aprovação). */
+/** Quando a parte mudou e por onde: o técnico no app, a ficha da homologação (na aprovação) ou a central. */
 export interface TechProfileStamp {
   at: ISODate;
-  via: "app" | "ficha";
+  via: "app" | "ficha" | "central";
 }
 
 /** Uma data por parte; null: nunca informada. */
 export type TechProfileStamps = Record<TechProfilePart, TechProfileStamp | null>;
 
 /** GET /technician-tools: o catálogo de ferramentas (a central mantém em Configurações › Técnicos). */
-export interface TechnicianTool {
-  id: UUID;
-  name: string;
-  is_active: boolean;
-  /** Só para a gestão: quantos técnicos marcaram. null para o técnico. */
-  technicians: number | null;
-}
+export type TechnicianTool = TechCatalogItem;
 
 /** POST /technician-tools. */
-export interface TechnicianToolCreate {
-  /** 2 a 80 caracteres; nome repetido (sem acento e maiúsculas): 409. */
-  name: string;
-}
+export type TechnicianToolCreate = TechCatalogItemCreate;
 
 /** PATCH /technician-tools/{id}: só o que mudou. */
-export interface TechnicianToolUpdate {
-  name?: string;
-  is_active?: boolean;
-}
+export type TechnicianToolUpdate = TechCatalogItemUpdate;
 
 /** Campos do histórico do cadastro (USER_CHANGE_LABEL). */
 export type UserChangeField =
@@ -2585,7 +2629,17 @@ export type UserChangeField =
   /** "enviado para {email}". */
   | "password_link"
   /** "Aprovado na homologação (HOM-XXXXXXXX)". */
-  | "application";
+  | "application"
+  /** Como `tools`: `to` as que entraram e `from` as que saíram (os nomes do catálogo). */
+  | "areas"
+  /** Documentos pessoais, certificações e currículo; a frase em `to` ("incluiu Certificação NR10 (vence 25/11/2027)"). */
+  | "documents"
+  /** A frase em `to`, como `documents`. Para quem não tem Técnicos Editar, "***". */
+  | "internal_attachments"
+  /** A frase em `to` ("fixado em Cidade Exemplo-SP"); a nota do pedido em UserChange.note. */
+  | "favorites"
+  /** A frase em `to` ("registrou OS-000123: 4 de 5"). */
+  | "ratings";
 
 /** Uma mudança, com o texto pronto para a tela (team: o nome do grupo; is_active: "Liberado" ou "Sem acesso"). */
 export interface UserChangeItem {
@@ -2621,6 +2675,140 @@ export interface ProfileChangedData {
    * Usuários): quem redefiniu ("Sistema" sem autor) e quando. Ausente nos outros casos.
    */
   after_reset?: { by: string; at: ISODate } | null;
+}
+
+// --------------------------------------------------------------------------- gestão dos técnicos (Entrega 2)
+
+/** Os catálogos de Configurações › Técnicos. */
+export type TechCatalogKind = "areas" | "skills" | "tools";
+
+/** GET /technician-areas | /technician-skills | /technician-tools, em ordem alfabética. O técnico recebe só os ativos, com as contagens e `in_use` null. */
+export interface TechCatalogItem {
+  id: UUID;
+  name: string;
+  is_active: boolean;
+  /** Técnicos (com ou sem acesso) com o item guardado, ativo ou não. */
+  technicians: number | null;
+  /** Fichas da homologação que citam o item (Ferramental: 0). */
+  applications: number | null;
+  /** Já foi usado: não exclui, desativa. */
+  in_use: boolean | null;
+}
+/** POST: 2 a 80 caracteres; repetido (sem acento e maiúsculas, também os inativos): 409. */
+export interface TechCatalogItemCreate { name: string }
+export interface TechCatalogItemUpdate { name?: string; is_active?: boolean }
+
+/** Anexo interno: só a central, com Técnicos Editar. */
+export type TechDocumentKind = "certification" | "personal" | "resume" | "internal";
+/** Quem mandou o arquivo: o técnico no app, a ficha da homologação ou a central. */
+export type TechDocumentVia = "app" | "central" | "ficha";
+
+/** MyProfile.documents: nunca anexo interno; sem link (GET /me/profile/documents/{id}/link). */
+export interface MyDocument {
+  id: UUID;
+  kind: Exclude<TechDocumentKind, "internal">;
+  /** 2 a 80; o currículo é "Currículo". */
+  title: string;
+  /** "AAAA-MM-DD"; só na certificação. */
+  expires_on: string | null;
+  file_name: string;
+  /** Pelo conteúdo: application/pdf, image/jpeg, image/png ou image/webp. */
+  content_type: string;
+  /** Bytes. */
+  size: number;
+  /** Quando o arquivo atual chegou. */
+  uploaded_at: ISODate;
+  via: TechDocumentVia;
+}
+
+/** Link assinado de 30 min, relativo à API (foto abre na tela; PDF baixa). */
+export interface DocumentLink { url: string; expires_at: ISODate }
+
+/** Um arquivo na central: o atual ou uma versão anterior. `url`: link assinado de 30 min, relativo à API. */
+export interface TechDocumentFile {
+  id: UUID;
+  file_name: string;
+  content_type: string;
+  size: number;
+  uploaded_at: ISODate;
+  /** null: o candidato, pela ficha. */
+  uploaded_by: Ref | null;
+  via: TechDocumentVia;
+  url: string;
+}
+
+/** GET /technicians/{id}/documents e ApplicationDetail.documents. */
+export interface TechDocument {
+  id: UUID;
+  kind: TechDocumentKind;
+  title: string;
+  expires_on: string | null;
+  /** O arquivo atual (file.id === id). */
+  file: TechDocumentFile;
+  /** As versões substituídas, a mais nova primeiro (até 3). */
+  previous: TechDocumentFile[];
+  created_at: ISODate;
+  updated_at: ISODate;
+}
+
+/** PATCH …/documents/{id} (app e central): só o que mudou; expires_on null tira a validade. O tipo não muda. */
+export interface TechDocumentUpdate { title?: string; expires_on?: string | null }
+
+/** A certificação atual mais urgente: vencida ou vencendo em até DOCUMENT_WARN_DAYS dias; `count`: quantas estão assim. */
+export interface CertificationDue { document_id: UUID; title: string; expires_on: string; count: number }
+
+/** POST /public/onboarding-documents: o arquivo recebido na ficha já enviada. */
+export interface FichaDocument {
+  id: UUID;
+  kind: Exclude<TechDocumentKind, "internal">;
+  title: string;
+  expires_on: string | null;
+  file_name: string;
+  size: number;
+}
+
+/** "central": registrada pela central; "client": o formulário do cliente (módulo de OS, depois). */
+export type RatingSource = "central" | "client";
+
+/**
+ * A OS da avaliação. `hidden`: OS de outra fila (quem pede vê só a própria fila): sem id, sem código e sem a loja, com o
+ * título "OS de outra fila" (a avaliação vem sem o comentário e sem quem avaliou), como no Elo.
+ */
+export interface RatingTicket {
+  id: UUID | null;
+  code: string | null;
+  title: string;
+  location: string | null;
+  resolved_at: ISODate | null;
+  hidden?: boolean;
+}
+
+/** Avaliação do cliente sobre um técnico numa OS concluída: só a central (nada no app; fora do Elo). */
+export interface TechnicianRating {
+  id: UUID;
+  ticket: RatingTicket;
+  technician: Ref;
+  /** 1 a 5. */
+  score: number;
+  /** null também na OS de outra fila (`ticket.hidden`). */
+  comment: string | null;
+  /** Quem avaliou, no cliente; null também na OS de outra fila. */
+  rater_name: string | null;
+  source: RatingSource;
+  created_at: ISODate;
+  created_by: Ref | null;
+  updated_at: ISODate;
+  /** null: nunca corrigida. */
+  updated_by: Ref | null;
+}
+/** PUT /tickets/{id}/ratings/{technician_id}: vazio vira null. */
+export interface TechnicianRatingIn { score: number; comment?: string | null; rater_name?: string | null }
+/** GET /technicians/{id}/ratings: média com 1 casa (null sem avaliação), quantas e a página (mais nova primeiro). */
+export interface TechnicianRatings { average: number | null; count: number; items: TechnicianRating[] }
+/** GET /tickets/{id}/ratings: o responsável, os auxiliares e quem saiu da OS com avaliação. */
+export interface TicketRatings {
+  concluded: boolean;
+  technicians: { technician: Ref; role: "assignee" | "helper" | "former"; rating: TechnicianRating | null }[];
 }
 
 // --------------------------------------------------------------------------- ofertas de OS
@@ -3129,6 +3317,21 @@ export interface TechnicianLevelDetail extends Omit<MyLevel, "occurrences"> {
   technician_reasons: number;
   /** Também as desconsideradas, as mais recentes primeiro, até 200 (o total em occurrences_total). */
   occurrences: CentralLevelOccurrence[];
+  /** Elo por pontos ativo: o elo de 12 meses foi arquivado (a categoria vem do livro). A API antiga não manda. */
+  archived?: boolean;
+  /** O saldo do livro (só a central); null sem abertura ainda. */
+  points?: LevelPointsSummary | null;
+}
+
+/** O elo por pontos do técnico na ficha da central: saldo, categoria, desde quando e a abertura. */
+export interface LevelPointsSummary {
+  balance: number;
+  tier: LevelTier;
+  /** A última troca de categoria. */
+  since: ISODate;
+  /** Os atendimentos concluídos que definiram a categoria na abertura. */
+  opening_count: number;
+  opened_at: ISODate;
 }
 
 /** POST /technicians/{id}/level/waivers. `note`: o motivo, de 1 a 300 caracteres. */
@@ -3146,6 +3349,268 @@ export interface LevelRefreshResult {
   gold: number;
   diamond: number;
   at_risk: number;
+}
+
+// --------------------------------------------------------------------------- elo por pontos: regras (Etapa 1)
+
+/** As regras de Configurações › Elo, na ordem da tela (LEVEL_RULE_ORDER). */
+export type LevelRuleKey =
+  | "count_bands" | "points_bands" | "opening_bonus" | "completion_gain" | "on_time_gain" | "late" | "abandonment_loss"
+  | "rework_loss" | "min_balance" | "arrival_tolerance" | "arrival_time" | "confirmers" | "app_reasons";
+export type LevelRuleState = "pending" | "to_validate" | "approved";
+export type LevelRuleOrigin = "qa" | "default" | "central";
+export type LevelLateMode = "deduct" | "no_gain";
+export type LevelMinBalance = "negative" | "zero";
+export type LevelArrivalTime = "server" | "device";
+
+/** Início de cada categoria pela quantidade (Bronze em 0) e pelo saldo (Diamante sem fim). */
+export interface LevelCountBands { silver: number; gold: number; diamond: number }
+export interface LevelPointsBands { bronze: number; silver: number; gold: number; diamond: number }
+export interface LevelLateRule { mode: LevelLateMode; points: number | null }
+
+/** Os valores (o PUT manda todos, com a versão); null = falta definir. */
+export interface LevelRuleValues {
+  count_bands: LevelCountBands;
+  points_bands: LevelPointsBands;
+  opening_bonus: number;
+  completion_gain: number | null;
+  on_time_gain: number | null;
+  late: LevelLateRule | null;
+  abandonment_loss: number;
+  rework_loss: number;
+  min_balance: LevelMinBalance | null;
+  arrival_tolerance: number | null;
+  arrival_time: LevelArrivalTime | null;
+  app_reasons: boolean;
+}
+
+export interface LevelRuleStamp { at: ISODate; by: Ref | null }
+
+export interface LevelRuleStatus {
+  state: LevelRuleState;
+  origin: LevelRuleOrigin | null;
+  /** null = falta definir. */
+  text: string | null;
+  changed: LevelRuleStamp | null;
+  /** A última aprovação (em "to_validate", o valor mudou depois dela). */
+  approved: (LevelRuleStamp & { text: string }) | null;
+}
+
+/** GET /level-rules (só a central). active falso: vale o elo de 12 meses. */
+export interface LevelRules {
+  version: number;
+  active: boolean;
+  activated_at: ISODate | null;
+  /** Quem ativou (a página Abertura do elo). */
+  activated_by: Ref | null;
+  values: LevelRuleValues;
+  items: Record<LevelRuleKey, LevelRuleStatus>;
+  missing: { define: LevelRuleKey[]; approve: LevelRuleKey[] };
+  confirmers: { profiles: Ref[]; people: Ref[] };
+  can_edit: boolean;
+}
+
+export interface LevelRulesIn extends LevelRuleValues { version: number }
+export interface LevelRulesApprove { version: number; keys: LevelRuleKey[]; confirmers?: { profiles: UUID[]; people: UUID[] } }
+export interface LevelRuleChangeItem { item: LevelRuleKey; from: string | null; to: string | null }
+
+/** GET /level-rules/history, da mais nova para a mais antiga; actor null = Sistema. "activate": a ativação, com a nota. */
+export interface LevelRuleChange {
+  id: UUID;
+  created_at: ISODate;
+  action: "seed" | "save" | "approve" | "activate";
+  actor: Ref | null;
+  note: string | null;
+  changes: LevelRuleChangeItem[];
+}
+
+/** Lançamento do livro de pontos (só a central vê pontos). */
+export type LevelEntryKind =
+  | "opening" | "completion" | "on_time" | "late" | "abandonment" | "rework_failure" | "adjustment" | "reversal"
+  | "recategorization";
+
+// --------------------------------------------------------------------------- atividades da OS (Etapa 2)
+
+/** De onde veio a atividade (a visita): do sistema ou do histórico do Field Control. */
+export type ActivitySource = "native" | "fieldcontrol";
+/** Como a atividade terminou (ACTIVITY_RESULT); "open" é a visita em andamento. */
+export type ActivityResult = "open" | "completed" | "unproductive" | "rescheduled" | "reassigned" | "cancelled" | "unfinished";
+/** Quem marcou a chegada (ARRIVAL_SOURCE). */
+export type ArrivalSource = "app" | "app_offline" | "central" | "fieldcontrol";
+
+/**
+ * Uma atividade da OS (GET /tickets/{id}/activities, em ordem de `seq`): a OS é a missão, cada ida do técnico é uma
+ * atividade. `technician_name`: só do Field Control sem cadastro achado. Os `*_declared_at`: a hora que o aparelho marcou
+ * sem internet. `times_corrected`: o horário antigo e o novo de cada campo que a central corrigiu (numa 2ª correção, o
+ * antigo continua o original). `technician_role`: o papel de agora do cadastro do responsável (nulo sem cadastro); só
+ * o técnico tem ficha, e o responsável pode ser da gestão (quem assumiu a OS, o escritório no Field Control).
+ */
+export interface TicketActivity {
+  id: UUID;
+  seq: number;
+  source: ActivitySource;
+  /** O id da atividade no Field Control. */
+  external_ref: string | null;
+  technician: Ref | null;
+  technician_name: string | null;
+  /** Os auxiliares durante a atividade (sem o responsável). */
+  helpers: Ref[];
+  /** O horário combinado (no Field Control, sempre nulo). */
+  scheduled_start: ISODate | null;
+  scheduled_end: ISODate | null;
+  en_route_at: ISODate | null;
+  en_route_declared_at: ISODate | null;
+  arrived_at: ISODate | null;
+  arrived_declared_at: ISODate | null;
+  arrival_source: ArrivalSource | null;
+  /** Metros do GPS até a loja na chegada. */
+  arrival_distance_m: number | null;
+  finished_at: ISODate | null;
+  finished_declared_at: ISODate | null;
+  result: ActivityResult;
+  /** O motivo da improdutiva. */
+  reason: string | null;
+  /** Quando a atividade começou a existir. */
+  opened_at: ISODate;
+  /** A última correção do técnico de uma OS concluída: quem atendia antes, quando e quem corrigiu. */
+  corrected_from: Ref | null;
+  corrected_at: ISODate | null;
+  corrected_by: Ref | null;
+  times_corrected: Partial<Record<"en_route" | "arrival" | "finished", [ISODate, ISODate]>> | null;
+  times_corrected_at: ISODate | null;
+  technician_role: UserRole | null;
+}
+
+// --------------------------------------------------------------------------- elo por pontos: abertura (Etapa 2)
+
+/** Por que um atendimento concluído não conta sozinho (OPENING_EXCEPTION), na ordem das regras: vale a 1ª. */
+export type OpeningExceptionKind = "no_technician" | "not_technician" | "cancelled_ticket" | "no_arrival" | "duplicate";
+/** A revisão de um atendimento da abertura (OPENING_DECISION). "Voltar ao padrão" apaga a revisão. */
+export type OpeningDecision = "count" | "exclude";
+/** A situação final de um atendimento recebido (OPENING_RECORD_STATUS): conta, contada na revisão, não conta, a revisar. */
+export type OpeningRecordStatus = "counted" | "included" | "excluded" | "pending";
+
+/** A OS de um atendimento da abertura; `hidden`: OS de outra fila (sem id e sem código). */
+export type LevelOpeningTicketRef = { id: UUID; code: string; hidden?: false } | { id?: null; code?: null; hidden: true };
+
+/** Um técnico na abertura (todos com papel técnico, de qualquer situação e acesso). */
+export interface LevelOpeningTechnician {
+  technician: Ref;
+  email: string;
+  operational_status: OperationalStatus;
+  /** Os considerados, creditados a ele. */
+  counted: number;
+  /** As exceções da atividade dele que esperam revisão. */
+  pending: number;
+  /** Como auxiliar (informação). */
+  helper: number;
+  /** A contagem de hoje (o atendimento das Estatísticas até o corte): explica a diferença. */
+  file_count: number;
+  tier: LevelTier;
+  opening_points: number;
+}
+
+/** Técnicos com o mesmo nome (sem acento nem maiúsculas), com os considerados de cada cadastro. */
+export interface LevelOpeningRepeatedName {
+  name: string;
+  technicians: { technician: Ref; counted: number }[];
+}
+
+/**
+ * GET /level-opening (e a resposta da ativação): a simulação da abertura pelo histórico, ou, ativo, o registro da
+ * ativação. Com o histórico ainda sendo montado (`preparation.pending` > 0), sem técnicos, totais, conciliação, contexto
+ * nem impressão.
+ */
+export interface LevelOpening {
+  active: boolean;
+  activated_at: ISODate | null;
+  activated_by: Ref | null;
+  /** A chave do servidor que libera a ativação. */
+  activation_enabled: boolean;
+  can_edit: boolean;
+  /** O corte da contagem: agora na simulação; o instante da ativação no registro. */
+  cutoff: ISODate;
+  rules: {
+    /** As 13 regras aprovadas: os valores são os que valem; senão, os de agora. */
+    approved: boolean;
+    missing: { define: LevelRuleKey[]; approve: LevelRuleKey[] };
+    count_bands: LevelCountBands;
+    points_bands: LevelPointsBands;
+    opening_bonus: number;
+  };
+  preparation: {
+    /** OS com o histórico por montar. */
+    pending: number;
+    /** OS na base. */
+    total: number;
+    /** OS que falharam ao montar (ficam fora da simulação). */
+    failed: number;
+    /** As primeiras, por id. */
+    failed_tickets: { ticket: LevelOpeningTicketRef }[];
+  };
+  /** A impressão da simulação, conferida na ativação. */
+  fingerprint: string | null;
+  totals: { technicians: number; tiers: { tier: LevelTier; technicians: number; opening_points: number }[] } | null;
+  /** Recebidos = considerados + fora (revisados para não contar e a revisar). */
+  reconciliation: {
+    received: number;
+    counted: { total: number; by_default: number; by_review: number };
+    excluded: number;
+    pending: { kind: OpeningExceptionKind; count: number }[];
+  } | null;
+  context: {
+    tickets: number;
+    tickets_with_completed: number;
+    activities: number;
+    results: Partial<Record<ActivityResult, number>>;
+  } | null;
+  technicians: LevelOpeningTechnician[];
+  repeated_names: LevelOpeningRepeatedName[];
+}
+
+/** A revisão de um atendimento. Na OS de outra fila, sem o motivo. `stale`: a situação mudou depois dela (não vale). */
+export interface LevelOpeningReview {
+  decision: OpeningDecision;
+  reason: string | null;
+  /** O técnico escolhido no "Contar para". */
+  technician: Ref | null;
+  by: Ref;
+  at: ISODate;
+  stale: boolean;
+}
+
+/** Um atendimento concluído recebido na abertura (GET /level-opening/records). */
+export interface LevelOpeningRecord {
+  activity_id: UUID;
+  ticket: LevelOpeningTicketRef;
+  seq: number;
+  technician: Ref | null;
+  technician_name: string | null;
+  /** Quem recebe o atendimento: o técnico dele ou o escolhido na revisão. */
+  credited: Ref | null;
+  finished_at: ISODate;
+  source: ActivitySource;
+  kind: OpeningExceptionKind | null;
+  status: OpeningRecordStatus;
+  review: LevelOpeningReview | null;
+}
+
+/** Uma página dos atendimentos, com a contagem por motivo (sem o filtro de motivo) para os chips. */
+export interface LevelOpeningRecordsPage extends Page<LevelOpeningRecord> {
+  kinds: { kind: OpeningExceptionKind; count: number }[];
+}
+
+/**
+ * POST /level-opening/reviews (tudo ou nada). `seen`: a revisão que a tela mostrou de cada um (`decided_at` ou null);
+ * mudou: 409. `duplicate`: confirma contar para quem já tem atendimento contado na OS.
+ */
+export interface LevelOpeningReviewIn {
+  activity_ids: UUID[];
+  decision: OpeningDecision | "clear";
+  technician_id?: UUID | null;
+  reason?: string | null;
+  duplicate?: boolean;
+  seen: Record<UUID, ISODate | null>;
 }
 
 // --------------------------------------------------------------------------- patente, estatísticas e histórico
@@ -3239,4 +3704,63 @@ export interface MyHistoryPage {
   total: number | null;
   /** O total de cada mês desta página, mesmo quando o mês continua na próxima. */
   months: HistoryMonthCount[];
+}
+
+// --------------------------------------------------------------------------- integração no formato do Field Control
+
+/** A OS citada só pelo código (a solicitação do portal vinculada). */
+export interface TicketCodeRef {
+  id: UUID;
+  /** "OS-000123". */
+  code: string;
+}
+
+/** Acordo de atendimento (GET /service-agreements): só o nome, gravado na OS pela integração. */
+export interface ServiceAgreement {
+  id: UUID;
+  name: string;
+  is_active: boolean;
+}
+
+/** Tipo de atividade (GET /task-types): só o nome, gravado na OS pela integração. */
+export interface TaskType {
+  id: UUID;
+  name: string;
+  is_active: boolean;
+}
+
+/** POST dos dois cadastros; nome repetido: 409. */
+export interface NamedItemCreate { name: string }
+/** PATCH dos dois cadastros: só o que mudou. */
+export interface NamedItemUpdate { name?: string; is_active?: boolean }
+
+/** Chave da API de integração. A chave inteira só vem uma vez, na criação. */
+export interface IntegrationKey {
+  id: UUID;
+  name: string;
+  /** O começo da chave, para reconhecer na lista. */
+  prefix: string;
+  created_at: ISODate;
+  created_by: Ref | null;
+  last_used_at: ISODate | null;
+  /** Revogada não volta. */
+  revoked_at: ISODate | null;
+}
+
+/** GET e PUT /integration (só o administrador). */
+export interface IntegrationSettings {
+  enabled: boolean;
+  keys: IntegrationKey[];
+}
+
+/** PUT /integration. */
+export interface IntegrationToggle { enabled: boolean }
+
+/** POST /integration/keys: o nome, de 3 a 80 caracteres. */
+export interface IntegrationKeyCreate { name: string }
+
+/** A resposta do POST /integration/keys: `secret` é a chave inteira, só aqui. */
+export interface IntegrationKeyCreated {
+  key: IntegrationKey;
+  secret: string;
 }

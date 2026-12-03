@@ -40,6 +40,14 @@ os 12 meses de calendário no fuso da operação; os 12 meses corridos do elo v�
 gravar a conta. O Histórico de atendimentos (services/my_history.py) usa o mesmo predicado: a
 lista e o total batem. A busca "técnico que atuou" da central continua com
 tickets.acted_by_clause (inclui quem foi trocado antes de ir).
+
+Arquivado na ativação do elo por pontos (services/level_opening.py): com o elo ativo, a categoria
+vem do livro de pontos (services/level_ledger.py). O selo (summaries) tem a categoria do livro, o
+"desde" da última troca de categoria e nunca está em risco (sem lançamento, Bronze). Meu elo e o
+detalhe da central mantêm os campos, com a categoria do livro, as métricas dos 12 meses só lidas e
+critérios, risco, faixas e ocorrências vazios (o detalhe ganha `archived` e `points`). Nada mais
+grava a conta: refresh_if_stale, ensure_computed, mark_stale e refresh_one não gravam, refresh_all
+e as desconsiderações dão 409 LEVEL_ARCHIVED (a rotina continua na lista e devolve 0).
 """
 
 from __future__ import annotations
@@ -80,6 +88,7 @@ from app.schemas.technician_level import (
     LevelMetrics,
     LevelNext,
     LevelOccurrence,
+    LevelPointsSummary,
     LevelRisk,
     LevelSummary,
     LevelTicketRef,
@@ -94,7 +103,8 @@ from app.schemas.technician_level import (
 )
 from app.schemas.ticket import format_ticket_code
 from app.services import field as field_rules
-from app.services.errors import AccessDenied, NotFound, WorkflowError
+from app.services import level_ledger, level_rules
+from app.services.errors import AccessDenied, CodedError, NotFound, WorkflowError
 from app.services.schedule import HIDDEN_TITLE, works_on
 
 log = logging.getLogger(__name__)
@@ -114,6 +124,9 @@ STATS_MONTHS = 12
 REWORK_NOTE_MAX = 200
 # Trava do Postgres (até o fim da transação) do cálculo de todos antes da lista e das sugestões.
 ENSURE_LOCK = "technician-levels:ensure"
+# Com o elo por pontos ativo (o elo de 12 meses arquivado).
+ARCHIVED = "O elo de 12 meses foi arquivado: a categoria vem dos pontos"
+ARCHIVED_RULES: tuple[str, ...] = ("A categoria muda conforme os atendimentos.",)
 
 _RANK = {tier: index for index, tier in enumerate(LevelTier)}
 _CONCLUDED = (TicketStatus.RESOLVED, TicketStatus.CLOSED)
@@ -911,10 +924,23 @@ async def _upsert(db: AsyncSession, rows: list[dict[str, Any]]) -> None:
         )
 
 
+async def points_doc(db: AsyncSession) -> dict[str, Any] | None:
+    """O documento das regras do elo por pontos quando ele está ativo (o elo de 12 meses fica
+    arquivado); None antes da ativação."""
+    doc = await level_rules.load(db)
+    return doc if level_rules.is_active(doc) else None
+
+
+def _refuse_archived() -> CodedError:
+    return CodedError(ARCHIVED, "LEVEL_ARCHIVED", 409)
+
+
 async def refresh_all(db: AsyncSession, now: datetime | None = None) -> dict[str, int]:
     """Recalcula o elo de todos os técnicos (também os sem acesso ao app) e devolve quantos ficaram
     em cada faixa. As linhas ficam travadas até o fim da transação (um recálculo de um técnico no
-    meio espera)."""
+    meio espera). Com o elo por pontos ativo: 409 LEVEL_ARCHIVED (nada é gravado)."""
+    if await points_doc(db) is not None:
+        raise _refuse_archived()
     now = now or utcnow()
     # Sempre na ordem do id (a trava e a gravação): dois recálculos ao mesmo tempo esperam um pelo
     # outro em vez de travar em cruz.
@@ -990,21 +1016,23 @@ async def refresh_one(
     """Recalcula um técnico agora (app, cadastro na central, desconsiderar), com a linha dele
     travada até o fim da transação. Só grava se algo mudou: abrir o cadastro ou a rodada do app
     sem novidade não regravam a linha (computed_at fica o da última gravação, e a rotina de 6 h
-    continua contando pela conta mais antiga)."""
+    continua contando pela conta mais antiga). Com o elo por pontos ativo, só calcula: nem trava
+    nem grava (o elo de 12 meses está arquivado)."""
     now = now or utcnow()
-    row = await db.scalar(
+    archived = await points_doc(db) is not None
+    stmt = (
         select(TechnicianLevel)
         .where(TechnicianLevel.user_id == user_id)
-        .with_for_update()
         .execution_options(populate_existing=True)
     )
+    row = await db.scalar(stmt if archived else stmt.with_for_update())
     collected = await collect(db, now, user_id)
     counts = collected.counts.get(user_id) or Counts()
     computed = computed_tier(counts)
     prev = Standing(row.tier, row.tier_since, row.at_risk_since) if row is not None else None
     standing = apply_grace(prev, computed, now)
     values = _row(user_id, standing, computed, counts, collected.window_start, now)
-    if row is None or not _unchanged(row, values):
+    if not archived and (row is None or not _unchanged(row, values)):
         await _upsert(db, [values])
     return Snapshot(
         user_id=user_id,
@@ -1020,7 +1048,10 @@ async def refresh_one(
 async def refresh_if_stale(db: AsyncSession, now: datetime | None = None) -> bool:
     """A rotina periódica (app.main): recalcula todos se algum técnico ainda não tem a conta ou se
     a conta mais antiga tem 6 h ou mais. Vale a mais antiga: o app recalcula um técnico por vez o
-    tempo todo, e a mais nova estaria sempre em dia."""
+    tempo todo, e a mais nova estaria sempre em dia. Com o elo por pontos ativo, nada (a rotina
+    devolve 0)."""
+    if await points_doc(db) is not None:
+        return False
     now = now or utcnow()
     total, missing, oldest = (
         await db.execute(
@@ -1059,7 +1090,10 @@ async def ensure_computed(db: AsyncSession) -> bool:
     """Antes da lista de Técnicos e das sugestões: se falta a conta de algum técnico (primeiro uso,
     técnico novo, ou o app já gravou só a do técnico dele), calcula todos. Um cálculo por vez
     (ENSURE_LOCK, sem esperar): quem chega junto lê o que já está guardado. No resto, a rotina
-    periódica mantém em dia (a requisição só lê)."""
+    periódica mantém em dia (a requisição só lê). Com o elo por pontos ativo, nada (o selo vem do
+    livro)."""
+    if await points_doc(db) is not None:
+        return False
     if not await _missing(db):
         return False
     locked = await db.scalar(
@@ -1074,7 +1108,10 @@ async def ensure_computed(db: AsyncSession) -> bool:
 
 async def mark_stale(db: AsyncSession, now: datetime | None = None) -> None:
     """Pede o recálculo de todos na próxima rodada da rotina (ex.: a responsabilidade de um motivo
-    de improdutiva mudou e as visitas antigas passam a contar ou não)."""
+    de improdutiva mudou e as visitas antigas passam a contar ou não). Com o elo por pontos ativo,
+    nada."""
+    if await points_doc(db) is not None:
+        return
     now = now or utcnow()
     await db.execute(
         update(TechnicianLevel)
@@ -1085,10 +1122,19 @@ async def mark_stale(db: AsyncSession, now: datetime | None = None) -> None:
 
 async def summaries(db: AsyncSession, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, LevelSummary]:
     """O selo de cada técnico pela conta guardada (uma consulta). Sem linha: fica de fora (use
-    summary_of, que devolve Bronze)."""
+    summary_of, que devolve Bronze). Com o elo por pontos ativo: a categoria do livro, desde a
+    última troca de categoria (duas consultas para a lista toda), nunca em risco; sem lançamento,
+    fica de fora (Bronze)."""
     wanted = list(dict.fromkeys(ids))
     if not wanted:
         return {}
+    if await points_doc(db) is not None:
+        found = await level_ledger.balances(db, wanted)
+        since = await level_ledger.tier_since(db, found)
+        return {
+            user_id: LevelSummary(tier=balance.tier, since=since.get(user_id), at_risk=False)
+            for user_id, balance in found.items()
+        }
     rows = await db.execute(
         select(
             TechnicianLevel.user_id,
@@ -1210,9 +1256,41 @@ def _central_occurrence(occ: Occurrence, *, hidden: bool = False) -> CentralLeve
     )
 
 
+async def _archived_fields(
+    db: AsyncSession, technician_id: uuid.UUID, doc: dict[str, Any], now: datetime | None
+) -> tuple[dict[str, Any], level_ledger.Balance | None]:
+    """Os campos de MyLevel com o elo por pontos ativo (menos as ocorrências) e o saldo: a
+    categoria do livro (Bronze sem abertura), desde a última troca de categoria (sem lançamento,
+    a ativação), sem risco, as métricas dos 12 meses só lidas (collect, sem gravar: o app de hoje
+    pede o campo) e critérios, próxima faixa e faixas vazios, com a regra nova. Sem números de
+    pontos: o técnico nunca recebe pontos."""
+    now = now or utcnow()
+    balance = await level_ledger.current(db, technician_id)
+    since = (await level_ledger.tier_since(db, [technician_id])).get(technician_id)
+    collected = await collect(db, now, technician_id)
+    counts = collected.counts.get(technician_id) or Counts()
+    fields = {
+        "tier": balance.tier if balance is not None else LevelTier.BRONZE,
+        "since": since or level_rules.activated_at_of(doc) or now,
+        "at_risk": None,
+        "computed_at": now,
+        "metrics": metrics_of(counts, collected.window_start, collected.window_end),
+        "criteria": [],
+        "next": None,
+        "tiers": [],
+        "rules": list(ARCHIVED_RULES),
+    }
+    return fields, balance
+
+
 async def my_level(db: AsyncSession, user: User, now: datetime | None = None) -> MyLevel:
     """O elo do próprio técnico, recalculado agora. Só as ocorrências que contam, sem notas da
-    central nem desconsiderações, e nada de outros técnicos."""
+    central nem desconsiderações, e nada de outros técnicos. Com o elo por pontos ativo, a
+    categoria do livro e os mesmos campos (_archived_fields), sem gravar nada."""
+    doc = await points_doc(db)
+    if doc is not None:
+        fields, _ = await _archived_fields(db, user.id, doc, now)
+        return MyLevel(**fields, occurrences=[], occurrences_total=0)
     snapshot = await refresh_one(db, user.id, now)
     counting = [o for o in snapshot.occurrences if o.waiver is None]
     return MyLevel(
@@ -1358,7 +1436,12 @@ async def central_detail(
     """O elo do técnico na central, recalculado agora, com as desconsiderações. `viewer`: quem
     pede; com "Somente a própria fila", a ocorrência de OS de outra fila vem mascarada
     (_central_occurrence). Contagens, faixa e critérios continuam com todas. None: sem fila (uso
-    interno)."""
+    interno). Com o elo por pontos ativo, arquivado: a categoria do livro (`computed_tier` igual),
+    nada desconsiderado nem ocorrências, os motivos de verdade, `archived` e `points` (o saldo, a
+    categoria, desde quando e a abertura; null sem abertura ainda), sem gravar nada."""
+    doc = await points_doc(db)
+    if doc is not None:
+        return await _archived_detail(db, technician, doc, now)
     snapshot = await refresh_one(db, technician.id, now)
     shown = snapshot.occurrences[:CENTRAL_OCCURRENCES]
     hidden = await hidden_tickets(db, viewer, (o.ticket_id for o in shown))
@@ -1370,6 +1453,34 @@ async def central_detail(
         technician_reasons=await technician_reasons(db),
         occurrences=[_central_occurrence(o, hidden=o.ticket_id in hidden) for o in shown],
         occurrences_total=len(snapshot.occurrences),
+    )
+
+
+async def _archived_detail(
+    db: AsyncSession, technician: User, doc: dict[str, Any], now: datetime | None
+) -> TechnicianLevelDetail:
+    """O detalhe da central com o elo por pontos ativo (central_detail)."""
+    fields, balance = await _archived_fields(db, technician.id, doc, now)
+    points = None
+    if balance is not None:
+        opening = await level_ledger.opening_entry(db, technician.id)
+        points = LevelPointsSummary(
+            balance=balance.points,
+            tier=balance.tier,
+            since=fields["since"],
+            opening_count=(opening.opening_count or 0) if opening is not None else 0,
+            opened_at=opening.created_at if opening is not None else fields["since"],
+        )
+    return TechnicianLevelDetail(
+        **fields,
+        technician=Ref(id=technician.id, name=technician.name),
+        computed_tier=fields["tier"],
+        waived=0,
+        technician_reasons=await technician_reasons(db),
+        occurrences=[],
+        occurrences_total=0,
+        archived=True,
+        points=points,
     )
 
 
@@ -1390,7 +1501,9 @@ async def add_waiver(
 ) -> TechnicianLevelDetail:
     """Desconsidera uma ocorrência do técnico (com o motivo) e recalcula. Só vale uma ocorrência
     dele na janela, de OS da fila de quem pede (fora dela, 403 QUEUE_FORBIDDEN); a repetida cai
-    na restrição única (409 em app.main)."""
+    na restrição única (409 em app.main). Com o elo por pontos ativo: 409 LEVEL_ARCHIVED."""
+    if await points_doc(db) is not None:
+        raise _refuse_archived()
     now = now or utcnow()
     match = next(
         (
@@ -1426,7 +1539,9 @@ async def remove_waiver(
     now: datetime | None = None,
 ) -> TechnicianLevelDetail:
     """A ocorrência volta a contar (apaga a desconsideração) e o técnico é recalculado. OS fora da
-    fila de quem pede: 403 QUEUE_FORBIDDEN."""
+    fila de quem pede: 403 QUEUE_FORBIDDEN. Com o elo por pontos ativo: 409 LEVEL_ARCHIVED."""
+    if await points_doc(db) is not None:
+        raise _refuse_archived()
     waiver = await db.get(TechnicianLevelWaiver, waiver_id)
     if waiver is None or waiver.technician_id != technician.id:
         raise NotFound("Ocorrência desconsiderada não encontrada")

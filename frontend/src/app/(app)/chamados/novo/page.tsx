@@ -34,6 +34,7 @@ import {
   autoTitle,
   blankDraft,
   DRAFT_VERSION,
+  draftDeadline,
   draftKey,
   effectiveCategory,
   isFilled,
@@ -98,7 +99,7 @@ import { useNow } from "@/components/useNow";
 import { api, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { OPERATIONAL_STATUS, periodShort, PRIORITY, PRIORITY_ORDER, ROLE, TICKET_TYPE, unavailableBetween } from "@/lib/constants";
-import { dayKey, formatMinutes, formatMoney, formatTime, fromLocalInput, toLocalInput } from "@/lib/format";
+import { dayKey, formatDate, formatMinutes, formatMoney, formatTime, fromLocalInput, toLocalInput } from "@/lib/format";
 import { useUnsavedChanges } from "@/lib/hooks";
 import { useCan, useQueueScope } from "@/lib/permissions";
 import { useProjects } from "@/lib/projects";
@@ -864,6 +865,9 @@ function NewTicket() {
       payload.forms_left_out = opening.forms_left_out;
       for (const t of templates.data) formNames[t.id] = t.name;
     }
+    // Prazo (em "Mais detalhes"): só vai quando preenchido.
+    const deadline = draftDeadline(d);
+    if (deadline) payload.deadline_at = deadline;
     // "Sem analista" sem ver essas OS: depois de criada, a OS é de outra fila para quem a abriu.
     const leavesQueue = ownerMode === "none" && ownOnly && !queueScope.unowned;
     create.mutate({ payload, formNames, leavesQueue });
@@ -976,6 +980,7 @@ function NewTicket() {
       d.otherAddress && f.service_address.trim() ? "Outro endereço" : null,
       category ? category.full_name : null,
       f.type !== "incident" ? TICKET_TYPE[f.type] : null,
+      draftDeadline(d) ? `Prazo ${formatDate(draftDeadline(d))}` : null,
     ]
       .filter(Boolean)
       .join(" · ") || "Título, duração, analista, projeto, prioridade, recado, endereço, outros técnicos, pedido do cliente e formulários";
@@ -1784,6 +1789,15 @@ function NewTicket() {
                     onRequiredChange={setFormRequired}
                   />
                 </div>
+
+                <Field label="Prazo" hint="Data limite da OS. Não muda o SLA.">
+                  <Input
+                    type="date"
+                    value={draftDeadline(d)}
+                    onChange={(e) => setForm("deadline_at", e.target.value)}
+                    className="w-44"
+                  />
+                </Field>
               </div>
             </div>
           </Card>

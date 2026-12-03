@@ -102,6 +102,7 @@ from app.services import (
     storage,
     tag_rules,
     technician_status,
+    ticket_activities,
 )
 from app.services import field as field_rules
 from app.services import payouts as payouts_svc
@@ -392,6 +393,12 @@ def field_view(detail: TicketDetail) -> TicketDetail:
         "open_offers": 0,
         "next_offer_expires_at": None,
         "accepted_offer": None,
+        # Integração (2026-12-01): o prazo, o id externo, o acordo de atendimento e a solicitação
+        # vinculada são da gestão.
+        "deadline_at": None,
+        "external_id": None,
+        "service_agreement": None,
+        "request_ticket": None,
     }
     for key, value in blank.items():
         setattr(detail, key, value)
@@ -467,6 +474,9 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, uuid.UUID):
         return str(value)
     if isinstance(value, datetime):
+        return value.isoformat()
+    # Data sem hora (o "Prazo" da OS, deadline_at): AAAA-MM-DD no histórico.
+    if isinstance(value, date):
         return value.isoformat()
     return value
 
@@ -626,7 +636,7 @@ def _check_schedule(start: datetime | None, end: datetime | None) -> None:
 # --------------------------------------------------------------------------- status
 
 
-def _change_status(
+async def _change_status(
     db: AsyncSession,
     ticket: Ticket,
     to: TicketStatus,
@@ -636,7 +646,8 @@ def _change_status(
     note: str | None = None,
     data: dict[str, Any] | None = None,
 ) -> None:
-    """Aplica a mudança de status com efeitos de SLA e datas. Não valida permissão."""
+    """Aplica a mudança de status com efeitos de SLA e datas. Não valida permissão. Depois da
+    mudança, as atividades da OS acompanham (services/ticket_activities.py, R2)."""
     from_status = ticket.status
     if to in SLA_PAUSED_STATUSES and from_status not in SLA_PAUSED_STATUSES:
         sla.pause(ticket, now)
@@ -706,9 +717,10 @@ def _change_status(
         now=now,
     )
     queue_event(db, "status_changed", ticket, actor, payload)
+    await ticket_activities.on_status(db, ticket, from_status, to, actor, now=now, data=data)
 
 
-# Usado também pelo portal do cliente (cancelamento pelo próprio cliente).
+# Usado também pelo portal do cliente (cancelamento pelo próprio cliente). Assíncrono: await.
 change_status = _change_status
 
 
@@ -1027,14 +1039,20 @@ async def _assign(
     "outro técnico aceitou"). O técnico que entra precisa do acesso ao app e de estar Ativo na
     operação (_ensure_enters); salvar a OS com o mesmo responsável não confere de novo (a
     central cortou o acesso ao bloquear: a OS continua com ele), e a indisponibilidade não trava
-    (a web avisa)."""
+    (a web avisa).
+
+    OS resolvida ou fechada: trocar o técnico é corrigir quem atendeu, não entregar a OS. O novo
+    responsável só precisa ser da equipe (técnico de qualquer situação e acesso, ou da gestão), o
+    evento `assigned` leva `data.correction` e ninguém recebe push. A atividade concluída passa
+    para ele (services/ticket_activities.py, R1)."""
     prev_id = ticket.assignee_id
+    correction = ticket.status in ticket_activities.DONE_STATES
     assignee: User | None = None
     if assignee_id is not None:
         assignee = await db.get(User, assignee_id)
         if assignee is None or not assignee.is_staff:
             raise WorkflowError(ASSIGNEE_INVALID)
-        if assignee_id != prev_id:
+        if assignee_id != prev_id and not correction:
             _ensure_enters(assignee, ASSIGNEE_INVALID)
 
     team_changed = False
@@ -1059,13 +1077,18 @@ async def _assign(
     # Quem passa a responsável deixa de ser "outro técnico" da mesma visita.
     if assignee_id is not None and any(h.id == assignee_id for h in ticket.helpers):
         ticket.helpers = [h for h in ticket.helpers if h.id != assignee_id]
-    data = {
+    if prev_id != assignee_id:
+        await ticket_activities.on_assignee(db, ticket, prev_id, assignee_id, actor, now=now)
+    data: dict[str, Any] = {
         "from_name": prev_name,
         "to_name": assignee.name if assignee else None,
         "team_id": _jsonable(ticket.team_id),
     }
     if via is not None:
         data["via"] = via
+    if correction:
+        # Corrigir quem atendeu (a OS já foi concluída): sem push de "Nova OS atribuída".
+        data["correction"] = True
     record_event(
         db,
         ticket,
@@ -1087,11 +1110,11 @@ async def _assign(
 
     if assignee_id is None:
         if ticket.status in FIELD_ACTIVE:
-            _change_status(db, ticket, S.NEW, actor, now=now, note="Responsável removido")
+            await _change_status(db, ticket, S.NEW, actor, now=now, note="Responsável removido")
     elif ticket.status in (S.NEW, S.TRIAGE, S.REOPENED):
-        _change_status(db, ticket, S.ASSIGNED, actor, now=now, note=status_note)
+        await _change_status(db, ticket, S.ASSIGNED, actor, now=now, note=status_note)
     elif ticket.status in (S.EN_ROUTE, S.IN_PROGRESS) and prev_id not in (None, assignee_id):
-        _change_status(db, ticket, S.ASSIGNED, actor, now=now, note="Troca de responsável")
+        await _change_status(db, ticket, S.ASSIGNED, actor, now=now, note="Troca de responsável")
 
 
 OWNER_INVALID = "Escolha um analista ou gestor"
@@ -1311,6 +1334,8 @@ async def _set_helpers(
         {**data, "added_ids": ids["added_ids"]},
         previous_helper_ids=[h.id for h in removed],
     )
+    # Os auxiliares da atividade em aberto acompanham (R5).
+    await ticket_activities.on_helpers(db, ticket, now=now)
     return True
 
 
@@ -1460,6 +1485,8 @@ async def create_ticket(db: AsyncSession, data: TicketCreate, actor: User) -> Ti
         signature_required=forms_svc.opening_asks_signature(
             chosen_forms, linked_forms, unchecked_forms
         ),
+        # "Prazo" da OS (opcional).
+        deadline_at=data.deadline_at,
         created_at=now,
         updated_at=now,
     )
@@ -1510,6 +1537,9 @@ async def create_ticket(db: AsyncSession, data: TicketCreate, actor: User) -> Ti
         if not actor.can_manage_tickets and data.assignee_id != actor.id:
             raise PermissionDenied("Técnicos só podem atribuir a OS a si mesmos")
         await _assign(db, ticket, data.assignee_id, None, actor, now=now)
+        # A agenda da abertura vai para a atividade, mesmo no passado (com o carimbo de agora).
+        if ticket.scheduled_start is not None or ticket.scheduled_end is not None:
+            await ticket_activities.on_schedule(db, ticket, actor, now=now)
     return ticket
 
 
@@ -1519,6 +1549,9 @@ async def update_ticket(
     if not can_edit(actor, ticket):
         raise PermissionDenied("Você não pode editar esta OS")
     check_version(ticket, data.expected_version)
+    # As atividades antes de mexer em qualquer coisa (o `now` da operação inteira).
+    now = utcnow()
+    await ticket_activities.prepare(db, ticket, now)
     fields = data.model_dump(exclude_unset=True, exclude={"expected_version", "allow_conflict"})
     # Analista responsável: evento próprio (a fila muda), validado antes de qualquer alteração.
     owner_change = "owner_id" in fields
@@ -1625,12 +1658,15 @@ async def update_ticket(
         if old != value:
             changes[key] = [_jsonable(old), _jsonable(value)]
             setattr(ticket, key, value)
-    now = utcnow()
     if owner_change:
         await _set_owner(db, ticket, new_owner_id, actor, now=now)
     previous_assignee = ticket.assignee_id
     if assignee_change:
         await _assign(db, ticket, new_assignee_id, None, actor, now=now)
+    # A agenda depois do técnico e antes dos auxiliares (a ordem do histórico): quem sai fica com
+    # a agenda dele, a atividade nova pega a já gravada e os auxiliares novos caem nela.
+    if changes.keys() & {"scheduled_start", "scheduled_end"}:
+        await ticket_activities.on_schedule(db, ticket, actor, now=now)
     if new_helper_ids is not None:
         await _set_helpers(db, ticket, new_helper_ids, actor, allow=data.allow_conflict)
 
@@ -1647,7 +1683,7 @@ async def update_ticket(
         await field_rules.recompute_arrival_due(db, ticket, await field_rules.rules(db))
     # "Agendado" sem data não existe: a agenda saiu, a OS volta para "Atribuído".
     if ticket.status == S.SCHEDULED and ticket.scheduled_start is None:
-        _change_status(db, ticket, S.ASSIGNED, actor, now=now, note="Agenda removida")
+        await _change_status(db, ticket, S.ASSIGNED, actor, now=now, note="Agenda removida")
     # Antes da visita, trocar o tipo ou a categoria traz os formulários ligados ao novo e tira os
     # que entraram sozinhos e não casam mais (ninguém começou). Depois da chegada, nada muda.
     forms_changed = await _reconcile_forms(db, ticket, changes, fields, now=now)
@@ -1712,7 +1748,9 @@ async def assign_ticket(
         raise PermissionDenied("Somente analistas e supervisores atribuem OS")
     check_version(ticket, expected_version)
     previous = ticket.assignee_id
-    await _assign(db, ticket, assignee_id, team_id, actor, now=utcnow(), note=note)
+    now = utcnow()
+    await ticket_activities.prepare(db, ticket, now)
+    await _assign(db, ticket, assignee_id, team_id, actor, now=now, note=note)
     if ticket.assignee_id != previous:
         await schedule.ensure_no_conflict(db, ticket, actor, allow_conflict)
     return ticket
@@ -1722,6 +1760,7 @@ async def take_ticket(db: AsyncSession, ticket: Ticket, actor: User) -> Ticket:
     if not can_take(actor, ticket):
         raise PermissionDenied("Esta OS não pode ser assumida por você")
     now = utcnow()
+    await ticket_activities.prepare(db, ticket, now)
     await _assign(db, ticket, actor.id, None, actor, now=now, note="Assumida pelo próprio usuário")
     # Quem assume leva a OS para a própria fila (mesmo que estivesse na de outro analista).
     if ticket.owner_id != actor.id:
@@ -1830,6 +1869,8 @@ async def correct_times(
     if len(reason) < 3:
         raise WorkflowError("Explique o motivo da correção (pelo menos 3 letras)")
     now = utcnow()
+    # As atividades antes de mover os eventos (a montagem pelo histórico lê os de antes).
+    await ticket_activities.prepare(db, ticket, now)
     events = list(
         await db.scalars(
             select(TicketEvent)
@@ -1956,6 +1997,8 @@ async def correct_times(
         now=now,
     )
     queue_event(db, "updated", ticket, actor, {"fields": ["times"]})
+    # As atividades de cada campo corrigido (R6).
+    await ticket_activities.on_times_corrected(db, ticket, changes, actor, now=now)
     return ticket
 
 
@@ -2099,6 +2142,8 @@ async def transition_ticket(
             raise PermissionDenied(VIOLATION_IS_OFFICE)
     rules = await field_rules.rules(db)
     from_status = ticket.status
+    # As atividades antes da agenda do payload e de qualquer outra mudança.
+    await ticket_activities.prepare(db, ticket, now)
 
     if payload.scheduled_start is not None:
         ticket.scheduled_start = payload.scheduled_start
@@ -2147,6 +2192,10 @@ async def transition_ticket(
         )
         if ticket.owner_id is None:
             await _set_owner(db, ticket, actor.id, actor, now=now)
+    # A agenda da atividade (a do payload ou o "Desmarcar"), depois da atribuição automática e
+    # antes da mudança de status: uma chamada só.
+    if payload.scheduled_start is not None or payload.scheduled_end is not None or unscheduled:
+        await ticket_activities.on_schedule(db, ticket, actor, now=now)
 
     # Motivo da violação informado junto (normalmente ao resolver uma OS que furou o prazo).
     await _apply_violation(
@@ -2174,7 +2223,7 @@ async def transition_ticket(
     # Compara com a situação de agora: a atribuição automática já pode ter levado a OS ao destino
     # (Atribuído), e a mudança não se repete no histórico nem no tempo real.
     if ticket.status != to:
-        _change_status(db, ticket, to, actor, now=now, note=payload.note, data=data)
+        await _change_status(db, ticket, to, actor, now=now, note=payload.note, data=data)
         if to == S.IN_PROGRESS:
             if ticket.arrived_at is None:
                 field_rules.on_arrival(ticket, rules, now)  # 1ª chegada: conta o tempo na loja
@@ -2197,6 +2246,8 @@ async def add_comment(
     if not body:
         raise WorkflowError("Escreva o acompanhamento")
     now = utcnow()
+    # As atividades antes do evento e da volta para "Atribuído" (retorno do solicitante).
+    await ticket_activities.prepare(db, ticket, now)
     is_internal = data.is_internal and actor.is_staff
     comment = TicketComment(
         id=uuid.uuid4(),
@@ -2232,7 +2283,7 @@ async def add_comment(
         and ticket.status == S.ON_HOLD_CUSTOMER
         and ticket.assignee_id is not None
     ):
-        _change_status(db, ticket, S.ASSIGNED, actor, now=now, note="Retorno do solicitante")
+        await _change_status(db, ticket, S.ASSIGNED, actor, now=now, note="Retorno do solicitante")
     await db.flush()
     return comment
 
@@ -2464,18 +2515,27 @@ async def set_violation(
 
 
 async def auto_close_resolved(db: AsyncSession, now: datetime | None = None) -> int:
-    """Fecha OS resolvidas há mais de AUTO_CLOSE_RESOLVED_DAYS (aceite tácito)."""
+    """Fecha OS resolvidas há mais de AUTO_CLOSE_RESOLVED_DAYS (aceite tácito). Trava as OS em
+    ordem de id e pula as travadas (a OS em edição fica para a rodada seguinte); a situação é
+    conferida sob a trava, e cada OS passa pelo `prepare` das atividades antes de fechar."""
     now = now or utcnow()
     cutoff = now - timedelta(days=settings.AUTO_CLOSE_RESOLVED_DAYS)
     tickets = list(
         await db.scalars(
             select(Ticket)
             .where(Ticket.status == S.RESOLVED, Ticket.resolved_at < cutoff)
+            .order_by(Ticket.id)
             .limit(200)
+            .with_for_update(skip_locked=True, of=Ticket)
+            .execution_options(populate_existing=True)
         )
     )
+    closed = 0
     for ticket in tickets:
-        _change_status(
+        if ticket.status != S.RESOLVED:
+            continue
+        await ticket_activities.prepare(db, ticket, now)
+        await _change_status(
             db,
             ticket,
             S.CLOSED,
@@ -2483,7 +2543,8 @@ async def auto_close_resolved(db: AsyncSession, now: datetime | None = None) -> 
             now=now,
             note=f"Fechada automaticamente {settings.AUTO_CLOSE_RESOLVED_DAYS} dias após a solução",
         )
-    return len(tickets)
+        closed += 1
+    return closed
 
 
 # --------------------------------------------------------------------------- etiquetas
@@ -3165,8 +3226,17 @@ async def register_unproductive(
     if reason is None or not reason.is_active:
         raise WorkflowError("Motivo de visita improdutiva inválido")
     now = utcnow()
+    # As atividades antes do evento (a montagem pelo histórico lê os de antes).
+    await ticket_activities.prepare(db, ticket, now)
     evidence = _declared(declared_at, ticket, now)
     keep_schedule = await _keeps_new_schedule(db, ticket, now, declared_at if evidence else None)
+    # O momento da visita que deu errado (R4): a hora do aparelho aceita; sem ela, o início da
+    # última ida a campo quando a agenda nova ficou; senão, agora.
+    visit_at = now
+    if evidence and declared_at is not None:
+        visit_at = declared_at
+    elif keep_schedule:
+        visit_at = await _visit_began(db, ticket, now) or now
     data: dict[str, Any] = {
         "reason_id": str(reason.id),
         "reason": reason.name,
@@ -3201,9 +3271,13 @@ async def register_unproductive(
         ticket.scheduled_end = None
     if ticket.arrived_at is None:
         await field_rules.recompute_arrival_due(db, ticket, await field_rules.rules(db))
+    # A atividade com a agenda já decidida e antes da mudança de status (R4).
+    await ticket_activities.on_unproductive(
+        db, ticket, actor, now=now, data=data, visit_at=visit_at
+    )
     target = S.SCHEDULED if keep_schedule else S.ASSIGNED
     if ticket.status != target:
-        _change_status(
+        await _change_status(
             db,
             ticket,
             target,

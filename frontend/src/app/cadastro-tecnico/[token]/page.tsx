@@ -10,25 +10,34 @@ import {
   History,
   ImageIcon,
   Loader2,
+  Paperclip,
   Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
   Trash2,
   WifiOff,
+  X,
   XCircle,
 } from "lucide-react";
 import { useParams } from "next/navigation";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { CepField } from "@/components/CepField";
 import { useConfirm } from "@/components/Confirm";
-import { PublicPanel, PublicShell } from "@/components/PublicPage";
+import { apiText, isOffline, PublicPanel, PublicShell } from "@/components/PublicPage";
 import { Button, buttonClassName, Card, Checkbox, ErrorBox, Field, Input, LoadingBlock, Select, Textarea } from "@/components/ui";
+import { useNow } from "@/components/useNow";
 import { type AddressSlots, NO_ADDRESS, normalizeAddressNumber } from "@/lib/address";
-import { ApiError, errorMessage, request } from "@/lib/api";
+import { ApiError, apiErrorCode, errorMessage, request } from "@/lib/api";
+import { useIsClient } from "@/lib/auth";
 import {
   ageAt,
   BIRTH_AGE,
   CEP_TEXT,
+  DOCUMENT_ACCEPT,
+  DOCUMENT_KIND,
+  DOCUMENT_LIMITS,
+  DOCUMENT_TITLE_SUGGESTIONS,
   formatPlate,
   isValidPlate,
   isValidRg,
@@ -38,8 +47,19 @@ import {
   normalizeRg,
   PROFILE_LIMITS,
   splitIssuer,
+  TECH_PROFILE_LIMITS,
 } from "@/lib/constants";
-import { formatDate, todayISO } from "@/lib/format";
+import {
+  cleanDocumentTitle,
+  DOCUMENT_SENT,
+  documentExpiryProblem,
+  documentFileProblem,
+  documentTitleProblem,
+  EXPIRY_FIRST_DAY,
+  expiryLastDay,
+  newUploadId,
+} from "@/lib/documents";
+import { dayKey, formatBytes, formatDate, formatDateTime, formatTime, todayISO } from "@/lib/format";
 import {
   isValidCnpj,
   isValidCpf,
@@ -52,7 +72,7 @@ import {
   UFS,
   useOnboardingCatalog,
 } from "@/lib/onboarding";
-import type { CatalogItem, EmailQueued } from "@/lib/types";
+import type { CatalogItem, EmailQueued, FichaDocument, OnboardingCatalog } from "@/lib/types";
 
 const STEPS = ["Seus dados", "Endereço", "Atuação", "Disponibilidade e transporte", "Acesso e privacidade"];
 
@@ -195,6 +215,21 @@ function translateIssue(issue: ValidationIssue): { text: string; withLabel: bool
   }
 }
 
+/**
+ * Recusas do envio pelas áreas e aptidões (pelo `code`), na etapa Atuação. `refetch`: a lista do servidor mudou depois
+ * de a ficha abrir (área ou aptidão desativada ou excluída, a primeira área cadastrada), então ela é relida; `message`: o
+ * recado da tela no lugar do texto do servidor.
+ */
+const CATALOG_ERRORS: Record<string, { field: "service_areas" | "skills"; refetch: boolean; message?: string }> = {
+  AREA_NOT_FOUND: { field: "service_areas", refetch: true, message: "A lista de áreas mudou: confira as áreas e envie de novo." },
+  AREA_REQUIRED: { field: "service_areas", refetch: true },
+  AREAS_LIMIT: { field: "service_areas", refetch: false },
+  SKILL_NOT_FOUND: { field: "skills", refetch: true, message: "A lista de aptidões mudou: confira as aptidões e envie de novo." },
+  SKILL_UNKNOWN_NAME: { field: "skills", refetch: true, message: "A lista de aptidões mudou: confira as aptidões e envie de novo." },
+  SKILL_REPEATED: { field: "skills", refetch: false },
+  SKILLS_LIMIT: { field: "skills", refetch: false },
+};
+
 /** Erro da API para a pessoa: o primeiro campo recusado (para levar até ele) e a mensagem em português. */
 function apiProblem(error: unknown): Problem {
   if (error instanceof ApiError) {
@@ -228,17 +263,21 @@ function apiProblem(error: unknown): Problem {
   return { field: null, message: errorMessage(error) };
 }
 
+/** Uma aptidão escolhida: a chave dela no catálogo da ficha (o id; na API de antes, o nome da sugestão) e o nível. */
 interface Skill {
-  name: string;
+  key: string;
   level: string;
 }
 
-/** Até 30 aptidões (a API recusa mais). */
-const MAX_SKILLS = 30;
+/** Até 30 aptidões e 20 áreas de atuação (a API recusa mais). */
+const MAX_SKILLS = TECH_PROFILE_LIMITS.skills;
+const MAX_AREAS = TECH_PROFILE_LIMITS.areas;
 const SKILL_LEVELS = ["basico", "intermediario", "avancado"];
 const DEFAULT_SKILL_LEVEL = "intermediario";
+/** Quantas aptidões a busca mostra de uma vez. */
+const SKILL_MATCHES = 20;
 
-/** Nome sem acento, maiúsculas e espaços extras: "Câmeras  hikvision" e "CAMERAS HIKVISION" são a mesma aptidão. */
+/** Sem acento, maiúsculas e espaços extras: "câmeras  ip" acha "Câmeras IP". */
 function foldName(text: string): string {
   return text
     .normalize("NFD")
@@ -248,18 +287,28 @@ function foldName(text: string): string {
     .toUpperCase();
 }
 
-/** Aptidão de 1 letra ou repetida; o cartão em branco não conta (sai sem aviso). */
-function skillProblem(skills: Skill[]): { index: number; message: string } | null {
-  const seen = new Set<string>();
-  for (let index = 0; index < skills.length; index++) {
-    const name = skills[index].name.trim();
-    if (!name) continue;
-    if (name.length < 2) return { index, message: "Use 2 letras ou mais." };
-    const key = foldName(name);
-    if (seen.has(key)) return { index, message: "Esta aptidão já está na lista." };
-    seen.add(key);
-  }
-  return null;
+/**
+ * As áreas de atuação e as aptidões que a ficha oferece. API da Entrega 2: os catálogos de Configurações › Técnicos (as
+ * ativas; `key` = id, e a aptidão vai pelo id). API de antes: as áreas fixas (`key` = código) e as sugestões de aptidão
+ * (a aptidão vai pelo nome).
+ */
+interface Choices {
+  areas: CatalogItem[];
+  skills: CatalogItem[];
+  skillsById: boolean;
+}
+
+function choicesOf(cat: OnboardingCatalog | undefined): Choices {
+  const skillsById = Array.isArray(cat?.skills);
+  const suggestions = cat?.skill_suggestions;
+  const skills = skillsById
+    ? (cat?.skills ?? [])
+    : (Array.isArray(suggestions) ? suggestions : []).map((name) => ({ key: name, label: name }));
+  return {
+    areas: cat?.service_areas ?? [],
+    skills: [...skills].sort((a, b) => a.label.localeCompare(b.label, "pt-BR", { sensitivity: "base" })),
+    skillsById,
+  };
 }
 
 interface FormState {
@@ -360,8 +409,11 @@ function rgOf(form: Pick<FormState, "rg_number" | "rg_issuer" | "rg_state">) {
  */
 const DRAFT_KEY = "mf-cadastro-tecnico";
 const DRAFT_TTL_MS = 24 * 3_600_000;
-/** Versão 2: as 5 etapas (Endereço numa etapa própria) e os campos novos. */
-const DRAFT_VERSION = 2;
+/**
+ * Versão 2: as 5 etapas (Endereço numa etapa própria) e os campos novos. Versão 3: áreas e aptidões do catálogo (pela
+ * chave); o rascunho de antes perde as duas (a pessoa escolhe de novo).
+ */
+const DRAFT_VERSION = 3;
 /** Etapa do rascunho sem versão (4 etapas: dados, atuação, região e disponibilidade, acesso) nas 5 de hoje. */
 const OLD_DRAFT_STEP = [0, 2, 3, 4];
 const DRAFT_FIELDS = [
@@ -429,28 +481,33 @@ function loadDraft(token: string): Draft | null {
     }
     const form: FormState = { ...EMPTY };
     const target = form as unknown as Record<string, unknown>;
+    // Antes da versão 3, as áreas eram os códigos fixos e as aptidões, texto livre: ficam de fora.
+    const current = saved.v === DRAFT_VERSION;
     for (const key of DRAFT_FIELDS) {
       const value = saved.form[key];
       const base = EMPTY[key];
       if (key === "skills") {
-        if (Array.isArray(value)) {
-          // O cartão em branco (a ficha antiga já abria com um) não volta.
+        if (current && Array.isArray(value)) {
+          const seen = new Set<string>();
           form.skills = value
-            .filter((s): s is { name?: unknown; level?: unknown } => !!s && typeof s === "object")
-            .slice(0, MAX_SKILLS)
-            .map((s) => ({
-              name: typeof s.name === "string" ? s.name : "",
-              level: typeof s.level === "string" && SKILL_LEVELS.includes(s.level) ? s.level : DEFAULT_SKILL_LEVEL,
-            }))
-            .filter((s) => s.name.trim());
+            .filter((s): s is { key?: unknown; level?: unknown } => !!s && typeof s === "object")
+            .flatMap((s) => {
+              if (typeof s.key !== "string" || !s.key || seen.has(s.key)) return [];
+              seen.add(s.key);
+              return [{ key: s.key, level: typeof s.level === "string" && SKILL_LEVELS.includes(s.level) ? s.level : DEFAULT_SKILL_LEVEL }];
+            })
+            .slice(0, MAX_SKILLS);
         }
+      } else if (key === "service_areas" && !current) {
+        continue;
       } else if (Array.isArray(base) ? Array.isArray(value) && value.every((v) => typeof v === "string") : typeof value === typeof base) {
         target[key] = value;
       }
     }
-    // Rascunho de antes das 5 etapas: a etapa dele na ficha de hoje ("address" continua o mesmo campo, agora o logradouro).
+    // Rascunho de antes das 5 etapas (sem versão): a etapa dele na ficha de hoje ("address" continua o mesmo campo, agora
+    // o logradouro).
     const savedStep = Math.trunc(Number(saved.step) || 0);
-    const step = saved.v === DRAFT_VERSION ? savedStep : (OLD_DRAFT_STEP[savedStep] ?? 0);
+    const step = typeof saved.v === "number" && saved.v >= 2 ? savedStep : (OLD_DRAFT_STEP[savedStep] ?? 0);
     return {
       form,
       step: Math.min(Math.max(step, 0), STEPS.length - 1),
@@ -582,15 +639,27 @@ const UNCHOSEN = "border-line bg-surface text-ink hover:border-brand";
 const FOCUS_RING =
   "focus-visible:ring-2 focus-visible:ring-brand/45 focus-visible:ring-offset-2 focus-visible:ring-offset-surface focus-visible:outline-none";
 
-function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+function Chip({
+  active,
+  onClick,
+  disabled = false,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  /** No limite da escolha: os que não estão marcados ficam travados. */
+  disabled?: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={active}
+      disabled={disabled}
       className={clsx(
         // Alvo de toque de 44 px no celular.
-        "inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm transition-colors sm:min-h-9",
+        "inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-9",
         FOCUS_RING,
         // No escuro, o azul forte: o branco sobre o azul da marca ficava abaixo de 4,5:1.
         active ? CHOSEN : UNCHOSEN,
@@ -609,10 +678,113 @@ function scrollTop() {
   window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
 }
 
-/** Resposta do envio: a validação do e-mail vem da API nova (a de antes manda só o protocolo). */
+/**
+ * Resposta do envio: a validação do e-mail e o token dos documentos vêm das APIs novas (a primeira manda só o
+ * protocolo). Sem `upload_token` (API de antes da Entrega 2), a ficha enviada não oferece os documentos.
+ */
 interface SubmitResult {
   protocol: string;
   email_verification?: EmailQueued["status"];
+  /** Envia e tira arquivos desta ficha, e só dela, até `upload_expires_at` (2 h). */
+  upload_token?: string;
+  upload_expires_at?: string;
+}
+
+type FichaKind = FichaDocument["kind"];
+
+/** Um cartão de documento ainda sem o arquivo no servidor (o arquivo escolhido não cabe na sessionStorage). */
+interface FichaDraft {
+  id: string;
+  kind: FichaKind;
+  title: string;
+  /** "AAAA-MM-DD" ou ""; só na certificação. */
+  expires_on: string;
+}
+
+/** A ficha enviada, com o login (a ficha some depois do envio), os arquivos já recebidos e os cartões abertos. */
+interface SentState extends SubmitResult {
+  login: string;
+  documents: FichaDocument[];
+  drafts: FichaDraft[];
+  savedAt: number;
+}
+
+/*
+ * A ficha enviada fica nesta aba: depois do envio, a pessoa vai à câmera para os documentos, e o navegador do celular
+ * pode descartar a aba. A sessionStorage (só desta aba; some ao fechá-la) guarda o protocolo, o login, o token dos
+ * arquivos, o que já subiu e os cartões abertos (sem o arquivo): aberto de novo o mesmo link, volta o "Ficha enviada!"
+ * com os documentos, até o prazo dos arquivos (sem ele, por 2 h). Sem sessionStorage, a página volta ao começo, como
+ * antes.
+ */
+const SENT_KEY = "mf-cadastro-tecnico-enviada:";
+const SENT_TTL_MS = 2 * 3_600_000;
+const FICHA_KINDS: readonly string[] = ["certification", "personal", "resume"];
+
+function isFichaDocument(value: unknown): value is FichaDocument {
+  if (!value || typeof value !== "object") return false;
+  const d = value as Record<string, unknown>;
+  return (
+    typeof d.id === "string" &&
+    typeof d.kind === "string" &&
+    FICHA_KINDS.includes(d.kind) &&
+    typeof d.title === "string" &&
+    typeof d.file_name === "string" &&
+    typeof d.size === "number" &&
+    (d.expires_on === null || d.expires_on === undefined || typeof d.expires_on === "string")
+  );
+}
+
+function isFichaDraft(value: unknown): value is FichaDraft {
+  if (!value || typeof value !== "object") return false;
+  const d = value as Record<string, unknown>;
+  return (
+    typeof d.id === "string" &&
+    typeof d.kind === "string" &&
+    FICHA_KINDS.includes(d.kind) &&
+    typeof d.title === "string" &&
+    typeof d.expires_on === "string"
+  );
+}
+
+/** A ficha enviada por este link nesta aba, dentro do prazo; null sem ela. */
+function loadSent(token: string): SentState | null {
+  try {
+    const raw = window.sessionStorage.getItem(SENT_KEY + token);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as Partial<Record<keyof SentState, unknown>>;
+    const savedAt = typeof saved.savedAt === "number" ? saved.savedAt : 0;
+    const expires = typeof saved.upload_expires_at === "string" ? saved.upload_expires_at : undefined;
+    const until = expires ? Date.parse(expires) : savedAt + SENT_TTL_MS;
+    if (typeof saved.protocol !== "string" || !(until > Date.now())) {
+      window.sessionStorage.removeItem(SENT_KEY + token);
+      return null;
+    }
+    return {
+      protocol: saved.protocol,
+      email_verification: typeof saved.email_verification === "string" ? (saved.email_verification as SubmitResult["email_verification"]) : undefined,
+      upload_token: typeof saved.upload_token === "string" ? saved.upload_token : undefined,
+      upload_expires_at: expires,
+      login: typeof saved.login === "string" ? saved.login : "",
+      documents: Array.isArray(saved.documents) ? saved.documents.filter(isFichaDocument) : [],
+      drafts: Array.isArray(saved.drafts) ? saved.drafts.filter(isFichaDraft) : [],
+      savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** A ficha que acabou de sair: ainda sem arquivo nem cartão. */
+function sentNow(result: SubmitResult, login: string): SentState {
+  return { ...result, login, documents: [], drafts: [], savedAt: Date.now() };
+}
+
+function saveSent(token: string, sent: SentState) {
+  try {
+    window.sessionStorage.setItem(SENT_KEY + token, JSON.stringify(sent));
+  } catch {
+    // Sem sessionStorage: o "Ficha enviada!" não volta depois de recarregar.
+  }
 }
 
 export default function TechnicianSignupPage() {
@@ -634,7 +806,18 @@ export default function TechnicianSignupPage() {
   const [form, setForm] = useState<FormState>(() => withKeptPhoto(own?.form ?? EMPTY, token));
   const [problem, setProblem] = useState<Problem | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [sent, setSent] = useState<SubmitResult | null>(null);
+  // A ficha enviada por este link nesta aba (volta depois de recarregar, até o prazo dos documentos). Só depois da
+  // hidratação: o servidor desenhou o "carregando".
+  const [sent, setSent] = useState<SentState | null>(() => loadSent(token));
+  const isClient = useIsClient();
+  const shownSent = isClient ? sent : null;
+  const cat = catalog.data;
+  const choices = useMemo(() => choicesOf(cat), [cat]);
+  // Só o que está no catálogo de agora conta e vai no envio: o rascunho pode trazer uma área ou aptidão que saiu dele.
+  const chosenAreas = form.service_areas.filter((key) => choices.areas.some((a) => a.key === key));
+  const areasFull = chosenAreas.length >= MAX_AREAS;
+  const skillLabels = new Map(choices.skills.map((s) => [s.key, s.label]));
+  const chosenSkills = form.skills.filter((s) => skillLabels.has(s.key));
   const formRef = useRef<HTMLFormElement>(null);
   const stepRef = useRef<HTMLParagraphElement>(null);
   const focusStepRef = useRef(false);
@@ -673,6 +856,11 @@ export default function TechnicianSignupPage() {
     const id = window.setTimeout(() => saveDraft(form, step, token), 600);
     return () => window.clearTimeout(id);
   }, [form, step, sent, pendingForeign, token]);
+
+  // A ficha enviada e os documentos que já subiram ficam nesta aba (a câmera pode fazer o navegador recarregar).
+  useEffect(() => {
+    if (sent) saveSent(token, sent);
+  }, [sent, token]);
 
   // A foto guardada para o "Recarregar" vale só para esta abertura: sai da aba logo depois de a ficha montar. Num efeito,
   // e não na leitura: um render descartado (suspensão, hidratação refeita) leria de novo e não a acharia mais.
@@ -772,7 +960,9 @@ export default function TechnicianSignupPage() {
       if (form.coverage_area.trim().length < 2) return fail("coverage_area", "Informe a região que você atende.");
     }
     if (index === 2) {
-      if (form.service_areas.length === 0) return fail("service_areas", "Escolha pelo menos uma área de atuação.");
+      // Sem nenhuma área no catálogo, o grupo nem aparece (e não é obrigatório).
+      if (choices.areas.length && chosenAreas.length === 0) return fail("service_areas", "Escolha pelo menos uma área de atuação.");
+      if (chosenAreas.length > MAX_AREAS) return fail("service_areas", `Até ${MAX_AREAS} áreas de atuação.`);
       const yearsText = form.years_experience.trim();
       if (yearsText) {
         const years = Number(yearsText);
@@ -780,8 +970,6 @@ export default function TechnicianSignupPage() {
           return fail("years_experience", "Anos de experiência: use um número de 0 a 60.");
         }
       }
-      const skill = skillProblem(form.skills);
-      if (skill) return fail("skills", skill.message, `skill_${skill.index}`);
       // O limite conta como a API grava (normalizeBio: sem as linhas em branco repetidas).
       if (normalizeBio(form.bio).length > PROFILE_LIMITS.bio) return fail("bio", `No máximo ${PROFILE_LIMITS.bio} caracteres.`);
       if (form.company_document.trim() && !isValidCnpj(form.company_document)) {
@@ -816,8 +1004,6 @@ export default function TechnicianSignupPage() {
         setForm((f) => ({ ...f, rg_issuer: rg.rg_issuer, rg_state: rg.rg_state }));
       }
     }
-    // Cartão de aptidão em branco sai sem aviso.
-    if (step === 2 && form.skills.some((s) => !s.name.trim())) set("skills", form.skills.filter((s) => s.name.trim()));
     goTo(step + 1);
   }
 
@@ -872,9 +1058,12 @@ export default function TechnicianSignupPage() {
           city: form.city.trim(),
           state: form.state,
           photo: form.photo,
-          service_areas: form.service_areas,
+          service_areas: chosenAreas,
           years_experience: form.years_experience.trim() ? Number(form.years_experience) : null,
-          skills: form.skills.filter((s) => s.name.trim().length >= 2).map((s) => ({ ...s, name: s.name.trim() })),
+          // Pelo id do catálogo; na API de antes, pelo nome da sugestão.
+          skills: chosenSkills.map((s) =>
+            choices.skillsById ? { skill_id: s.key, level: s.level } : { name: skillLabels.get(s.key) ?? s.key, level: s.level },
+          ),
           certifications: text(form.certifications),
           tools: text(form.tools),
           // Com os parágrafos (as quebras de linha ficam).
@@ -895,7 +1084,7 @@ export default function TechnicianSignupPage() {
         },
       });
       clearDraft();
-      setSent(res);
+      setSent(sentNow(res, form.email.trim().toLowerCase()));
       window.scrollTo({ top: 0 });
     } catch (error) {
       if (error instanceof ApiError && error.status === 410) {
@@ -903,6 +1092,16 @@ export default function TechnicianSignupPage() {
         saveDraft(form, step, token);
         setExpiredWhileFilling(true);
         setCheck("invalid");
+        return;
+      }
+      // A lista de áreas ou de aptidões mudou enquanto a pessoa preenchia (ou uma regra delas): volta à Atuação, com a
+      // lista relida (o que saiu dela some da tela e do envio).
+      const listError = CATALOG_ERRORS[apiErrorCode(error) ?? ""];
+      if (listError) {
+        if (listError.refetch) void catalog.refetch();
+        const detail = error instanceof ApiError && typeof error.detail === "string" ? error.detail.trim() : "";
+        setStep(2);
+        setProblem({ field: listError.field, message: listError.message ?? (detail ? sentence(detail) : errorMessage(error)), inline: true });
         return;
       }
       const found = apiProblem(error);
@@ -933,20 +1132,35 @@ export default function TechnicianSignupPage() {
   // A ficha volta na mesma etapa, com a foto (sem a senha e o aceite).
   const reload = () => reloadKeeping(form, step, token, !pendingForeign);
 
-  const cat = catalog.data;
   // O texto do aviso desta página ficou para trás do servidor: só recarregando dá para ler o novo e enviar.
   const outdated = privacyOutdated(latestPrivacy ?? cat?.privacy_version);
   const login = form.email.trim().toLowerCase();
 
   return (
     <PublicShell wide footer="Maxx Field · seus dados são protegidos conforme a LGPD">
-      {sent ? (
-        <PublicPanel
-          icon={<CheckCircle2 className="size-10 text-brand" />}
-          title="Ficha enviada!"
-          text={`Protocolo ${sent.protocol}. A equipe analisa o seu cadastro e te avisa pelo WhatsApp como instalar o app. Seu login será ${login}, com a senha que você criou.`}
-          note={sent.email_verification === "queued" ? `Enviamos um link para ${login}. Abra para validar o seu e-mail.` : undefined}
-        />
+      {shownSent ? (
+        <>
+          <PublicPanel
+            icon={<CheckCircle2 className="size-10 text-brand" />}
+            title="Ficha enviada!"
+            text={`Protocolo ${shownSent.protocol}. A equipe analisa o seu cadastro e te avisa pelo WhatsApp como instalar o app. Seu login será ${shownSent.login || login}, com a senha que você criou.`}
+            note={
+              shownSent.email_verification === "queued"
+                ? `Enviamos um link para ${shownSent.login || login}. Abra para validar o seu e-mail.`
+                : undefined
+            }
+          />
+          {/* Sem o token (API de antes da Entrega 2), a ficha enviada não recebe arquivos. */}
+          {shownSent.upload_token ? (
+            <FichaDocuments
+              uploadToken={shownSent.upload_token}
+              expiresAt={shownSent.upload_expires_at ?? null}
+              documents={shownSent.documents}
+              drafts={shownSent.drafts}
+              onChange={(update) => setSent((s) => (s ? { ...s, ...update(s) } : s))}
+            />
+          ) : null}
+        </>
       ) : check === "loading" || (catalog.isLoading && check === "valid") ? (
         <LoadingBlock />
       ) : check === "invalid" ? (
@@ -1297,15 +1511,32 @@ export default function TechnicianSignupPage() {
 
               {step === 2 && cat ? (
                 <>
-                  <Group label="Em que você atende?" required field="service_areas" error={fieldError("service_areas")}>
-                    <div className="flex flex-wrap gap-2">
-                      {cat.service_areas.map((a) => (
-                        <Chip key={a.key} active={form.service_areas.includes(a.key)} onClick={() => toggle("service_areas", a.key)}>
-                          {a.label}
-                        </Chip>
-                      ))}
-                    </div>
-                  </Group>
+                  {/* Sem nenhuma área no catálogo, o grupo some (e não é obrigatório). */}
+                  {choices.areas.length ? (
+                    <Group
+                      label="Em que você atende?"
+                      required
+                      field="service_areas"
+                      error={fieldError("service_areas")}
+                      hint={areasFull ? `Limite de ${MAX_AREAS} áreas de atuação.` : undefined}
+                    >
+                      <div className="flex flex-wrap gap-2">
+                        {choices.areas.map((a) => {
+                          const active = chosenAreas.includes(a.key);
+                          return (
+                            <Chip
+                              key={a.key}
+                              active={active}
+                              disabled={!active && areasFull}
+                              onClick={() => toggle("service_areas", a.key)}
+                            >
+                              {a.label}
+                            </Chip>
+                          );
+                        })}
+                      </div>
+                    </Group>
+                  ) : null}
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Field label="Anos de experiência" error={fieldError("years_experience")}>
                       <Input
@@ -1321,15 +1552,18 @@ export default function TechnicianSignupPage() {
                       />
                     </Field>
                   </div>
-                  <Group label="Aptidões" field="skills" error={fieldError("skills")}>
-                    <SkillCards
-                      skills={form.skills}
-                      levels={cat.skill_levels}
-                      suggestions={cat.skill_suggestions}
-                      onChange={(skills) => set("skills", skills)}
-                      invalidName={problem?.field === "skills" ? (problem.target ?? null) : null}
-                    />
-                  </Group>
+                  {/* Sem nenhuma aptidão no catálogo, o grupo some. */}
+                  {choices.skills.length ? (
+                    <Group label="Aptidões" field="skills" error={fieldError("skills")}>
+                      <SkillCards
+                        skills={chosenSkills}
+                        options={choices.skills}
+                        levels={cat.skill_levels}
+                        onChange={(skills) => set("skills", skills)}
+                        invalid={problem?.field === "skills"}
+                      />
+                    </Group>
+                  ) : null}
                   <Field label="Certificações e cursos" error={fieldError("certifications")}>
                     <Textarea
                       name="certifications"
@@ -1704,56 +1938,62 @@ function PhotoPicker({ value, onChange, name }: { value: string | null; onChange
 }
 
 /**
- * Aptidões no celular: um cartão por aptidão (nome e nível em botões de 44 px), as sugestões numa lista própria e
- * "Adicionar aptidão". Começa sem cartão; com 30, somem o botão e as sugestões.
+ * Aptidões do catálogo, legíveis no celular: um cartão por aptidão escolhida (o nome, o nível em botões de 44 px e
+ * Remover) e, abaixo, a busca com as aptidões que casam (sem as escolhidas), em ordem alfabética, até 20 de cada vez.
+ * Tocar numa soma o cartão (Intermediário) e leva o foco ao nível. Com 30, a busca dá lugar ao aviso do limite.
  */
 function SkillCards({
   skills,
+  options,
   levels,
-  suggestions,
   onChange,
-  invalidName,
+  invalid,
 }: {
+  /** As escolhidas que estão no catálogo de agora, na ordem em que foram escolhidas. */
   skills: Skill[];
+  /** O catálogo da ficha (as ativas), em ordem alfabética. */
+  options: CatalogItem[];
   levels: CatalogItem[];
-  suggestions: string[];
   onChange: (skills: Skill[]) => void;
-  /** `name` do nome com problema (o recado aparece no fim do grupo). */
-  invalidName: string | null;
+  /** O grupo tem um problema (a busca é marcada e recebe o foco). */
+  invalid: boolean;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
-  const addRef = useRef<HTMLButtonElement>(null);
-  const suggestionsId = useId();
-  // Depois de criar ou tirar um cartão, para onde vai o foco.
-  const [focusRequest, setFocusRequest] = useState<{ index: number; part: "name" | "level" } | { part: "add" } | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const resultsId = useId();
+  const [query, setQuery] = useState("");
+  // Depois de somar ou tirar um cartão, para onde vai o foco: o nível do cartão (o novo ou o que ficou no lugar) ou a
+  // busca (sem cartão).
+  const [focusRequest, setFocusRequest] = useState<{ key: string } | "search" | null>(null);
   useEffect(() => {
     if (!focusRequest) return;
-    if (focusRequest.part === "add") {
-      addRef.current?.focus();
+    if (focusRequest === "search") {
+      searchRef.current?.focus();
       return;
     }
-    const card = listRef.current?.querySelector<HTMLElement>(`[data-skill="${focusRequest.index}"]`);
-    const target =
-      focusRequest.part === "name"
-        ? card?.querySelector<HTMLElement>("input")
-        : (card?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? card?.querySelector<HTMLElement>('[role="radio"]'));
-    target?.focus();
+    const card = listRef.current?.querySelector<HTMLElement>(`[data-skill="${CSS.escape(focusRequest.key)}"]`);
+    (card?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? card?.querySelector<HTMLElement>('[role="radio"]'))?.focus();
   }, [focusRequest]);
 
+  const labels = new Map(options.map((o) => [o.key, o.label]));
+  const chosen = new Set(skills.map((s) => s.key));
+  const term = foldName(query);
+  const matches = options.filter((o) => !chosen.has(o.key) && (!term || foldName(o.label).includes(term)));
+  const shown = matches.slice(0, SKILL_MATCHES);
   const full = skills.length >= MAX_SKILLS;
-  const taken = new Set(skills.map((s) => foldName(s.name)));
-  const open = suggestions.filter((s) => !taken.has(foldName(s)));
-  const update = (index: number, patch: Partial<Skill>) => onChange(skills.map((s, i) => (i === index ? { ...s, ...patch } : s)));
-  const add = (name: string) => {
-    onChange([...skills, { name, level: DEFAULT_SKILL_LEVEL }]);
-    // Pela sugestão, o nome já está: falta o nível. Cartão vazio: o nome.
-    setFocusRequest({ index: skills.length, part: name ? "level" : "name" });
+
+  const update = (key: string, level: string) => onChange(skills.map((s) => (s.key === key ? { ...s, level } : s)));
+  const add = (key: string) => {
+    if (full || chosen.has(key)) return;
+    onChange([...skills, { key, level: DEFAULT_SKILL_LEVEL }]);
+    setFocusRequest({ key });
   };
   const remove = (index: number) => {
-    onChange(skills.filter((_, i) => i !== index));
-    // O botão sumiu com o cartão: o foco vai para o cartão que ficou no lugar (ou o de cima), ou para "Adicionar".
-    const left = skills.length - 1;
-    setFocusRequest(left > 0 ? { index: Math.min(index, left - 1), part: "name" } : { part: "add" });
+    const left = skills.filter((_, i) => i !== index);
+    onChange(left);
+    // O botão sumiu com o cartão: o foco vai para o nível do cartão que ficou no lugar (ou o de cima), ou para a busca.
+    const neighbor = left[Math.min(index, left.length - 1)];
+    setFocusRequest(neighbor ? { key: neighbor.key } : "search");
   };
 
   return (
@@ -1761,73 +2001,85 @@ function SkillCards({
       {skills.length ? (
         <div ref={listRef} className="flex flex-col gap-2">
           {skills.map((skill, i) => {
-            const n = i + 1;
+            const name = labels.get(skill.key) ?? skill.key;
             return (
-              <div key={i} data-skill={i} className="rounded-lg border border-line p-3">
+              <div key={skill.key} data-skill={skill.key} className="rounded-lg border border-line p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-ink-muted">Aptidão {n}</span>
+                  <span className="min-w-0 text-sm font-semibold break-words text-ink">{name}</span>
                   <button
                     type="button"
                     onClick={() => remove(i)}
                     className="-my-2.5 -mr-2.5 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-surface-2 hover:text-red-700 focus-visible:ring-2 focus-visible:ring-brand/45 focus-visible:outline-none dark:hover:text-red-400"
-                    aria-label={`Remover aptidão ${n}`}
+                    aria-label={`Remover ${name}`}
                   >
                     <Trash2 className="size-4" />
                   </button>
                 </div>
-                <div className="mt-1.5 flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <Input
-                    name={`skill_${i}`}
-                    className="sm:min-w-0 sm:flex-1"
-                    value={skill.name}
-                    maxLength={80}
-                    aria-label={`Nome da aptidão ${n}`}
-                    aria-invalid={invalidName === `skill_${i}` ? true : undefined}
-                    onChange={(e) => update(i, { name: e.target.value })}
-                  />
-                  <LevelPicker
-                    label={`Nível da aptidão ${n}`}
-                    levels={levels}
-                    value={skill.level}
-                    onChange={(level) => update(i, { level })}
-                  />
+                <div className="mt-1.5">
+                  <LevelPicker label={`Nível de ${name}`} levels={levels} value={skill.level} onChange={(level) => update(skill.key, level)} />
                 </div>
               </div>
             );
           })}
         </div>
       ) : null}
-      {full ? null : (
+      {full ? (
+        <p className="text-xs text-ink-muted">Limite de {MAX_SKILLS} aptidões.</p>
+      ) : (
         <>
-          <Button ref={addRef} size="lg" className="self-start sm:h-9 sm:px-3.5" onClick={() => add("")}>
-            <Plus className="size-4" />
-            Adicionar aptidão
-          </Button>
-          {open.length ? (
-            <div className="flex flex-col gap-1.5">
-              <p id={suggestionsId} className="text-xs font-semibold text-ink/80">
-                Sugestões
-              </p>
-              <div role="group" aria-labelledby={suggestionsId} className="flex flex-wrap gap-2">
-                {open.map((name) => (
+          <div className="relative">
+            <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-subtle" />
+            <Input
+              ref={searchRef}
+              // O problema do grupo (do servidor) leva o foco para cá.
+              name="skills"
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter não envia a etapa: com uma aptidão só na busca, ela entra.
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                if (term && matches.length === 1) add(matches[0].key);
+              }}
+              placeholder="Buscar aptidão"
+              aria-label="Buscar aptidão"
+              aria-controls={resultsId}
+              aria-invalid={invalid || undefined}
+              autoComplete="off"
+              enterKeyHint="search"
+              className="pl-9"
+            />
+          </div>
+          <div id={resultsId} className="flex flex-col gap-1.5">
+            {shown.length ? (
+              <div role="group" aria-label="Aptidões para escolher" className="flex flex-wrap gap-2">
+                {shown.map((option) => (
                   <button
-                    key={name}
+                    key={option.key}
                     type="button"
-                    onClick={() => add(name)}
+                    onClick={() => add(option.key)}
                     className={clsx(
-                      "inline-flex min-h-11 items-center gap-1 rounded-full border px-3 py-1.5 text-sm transition-colors",
+                      "inline-flex min-h-11 items-center gap-1 rounded-full border px-3 py-1.5 text-left text-sm transition-colors",
                       FOCUS_RING,
                       UNCHOSEN,
                     )}
                   >
-                    <Plus aria-hidden className="size-3.5" />
+                    <Plus aria-hidden className="size-3.5 shrink-0" />
                     <span className="sr-only">Adicionar </span>
-                    {name}
+                    {option.label}
                   </button>
                 ))}
               </div>
-            </div>
-          ) : null}
+            ) : null}
+            <p role="status" className="text-xs text-ink-muted">
+              {term && !matches.length
+                ? `Nenhuma aptidão com “${query.trim()}”.`
+                : matches.length > SKILL_MATCHES
+                  ? `Mais ${matches.length - SKILL_MATCHES}: refine a busca.`
+                  : ""}
+            </p>
+          </div>
         </>
       )}
     </div>
@@ -1916,5 +2168,426 @@ function Group({
         <span className="text-xs text-ink-muted">{hint}</span>
       ) : null}
     </fieldset>
+  );
+}
+
+// --------------------------------------------------------------------------- documentos (depois do envio)
+
+/** Os grupos do bloco de documentos, na ordem da tela. */
+const FICHA_GROUPS: { kind: FichaKind; title: string; add: string }[] = [
+  { kind: "certification", title: "Certificações", add: "Adicionar certificação" },
+  { kind: "personal", title: "Documentos pessoais", add: "Adicionar documento" },
+  { kind: "resume", title: "Currículo", add: "Adicionar currículo" },
+];
+
+/** O prazo dos arquivos acabou (o texto do servidor, com ponto). */
+const FICHA_UPLOAD_GONE = "O prazo para enviar arquivos desta ficha acabou. Fale com a central pelo WhatsApp.";
+
+/** O arquivo escolhido num cartão e ainda não recebido, com o `client_upload_id` (o mesmo nas novas tentativas). */
+interface PickedFile {
+  file: File;
+  uploadId: string;
+}
+
+/**
+ * O erro de um envio ou de uma remoção, para a pessoa. `closed`: a ficha não recebe mais arquivos (o prazo acabou ou a
+ * ficha já foi analisada): o bloco trava.
+ */
+function fichaFileError(error: unknown): { message: string; closed: boolean } {
+  if (isOffline(error)) return { message: "Sem internet. Tente de novo.", closed: false };
+  if (error instanceof ApiError) {
+    if (error.status === 429) return { message: "Muitos envios. Espere um pouco e tente de novo.", closed: false };
+    if (error.status === 410) return { message: apiText(error, FICHA_UPLOAD_GONE), closed: true };
+    if (error.status === 409) {
+      return { message: apiText(error, "A ficha já foi analisada. Fale com a central pelo WhatsApp."), closed: true };
+    }
+    if (error.status < 500) return { message: apiText(error, errorMessage(error)), closed: false };
+  }
+  return { message: errorMessage(error), closed: false };
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+/** O problema de um cartão: a mensagem e o campo marcado (o título, a validade ou nenhum: o arquivo, o servidor). */
+interface DraftProblem {
+  message: string;
+  field: "title" | "expires_on" | null;
+}
+
+/** Campos com letra de 16 px e 44 px de altura no celular (abaixo disso o iPhone dá zoom); os de arquivo ficam ocultos. */
+const MOBILE_INPUTS =
+  "[&_input:not([type=file])]:h-11 [&_input]:text-base sm:[&_input:not([type=file])]:h-9 sm:[&_input]:text-sm";
+
+/**
+ * "Documentos (opcional)", no fim da ficha enviada: certificações, documentos pessoais e o currículo (um só), até 10
+ * arquivos e até o prazo do token (2 h). Cada cartão tem o título (com sugestões; não no currículo), a validade (só na
+ * certificação) e o arquivo, pela câmera ou escolhido: escolher já envia. Os arquivos recebidos e os cartões abertos (sem
+ * o arquivo) ficam na ficha enviada da aba, então voltam se a câmera fizer o navegador recarregar a página.
+ */
+function FichaDocuments({
+  uploadToken,
+  expiresAt,
+  documents,
+  drafts,
+  onChange,
+}: {
+  uploadToken: string;
+  expiresAt: string | null;
+  documents: FichaDocument[];
+  drafts: FichaDraft[];
+  /** Grava na ficha enviada os arquivos e os cartões, a partir do estado mais novo (os envios correm juntos). */
+  onChange: (update: (sent: SentState) => Partial<Pick<SentState, "documents" | "drafts">>) => void;
+}) {
+  const confirm = useConfirm();
+  const now = useNow(30_000);
+  const ids = useId();
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Por cartão: o arquivo que ainda não subiu, o envio em curso e o erro.
+  const [picked, setPicked] = useState<Record<string, PickedFile>>({});
+  const [sending, setSending] = useState<Record<string, true>>({});
+  const [errors, setErrors] = useState<Record<string, DraftProblem>>({});
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<{ id: string; message: string } | null>(null);
+  const [closedMessage, setClosedMessage] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  // Depois de somar, enviar ou tirar, para onde vai o foco (o elemento de antes sumiu da tela): o primeiro que existir.
+  const [focusTarget, setFocusTarget] = useState<{ selectors: string[] } | null>(null);
+  useEffect(() => {
+    if (!focusTarget) return;
+    for (const selector of focusTarget.selectors) {
+      const target = rootRef.current?.querySelector<HTMLElement>(selector);
+      if (target) {
+        target.focus();
+        return;
+      }
+    }
+  }, [focusTarget]);
+
+  const expired = expiresAt ? now >= Date.parse(expiresAt) : false;
+  const closed = closedMessage ?? (expired ? FICHA_UPLOAD_GONE : null);
+  const atLimit = documents.length + drafts.length >= DOCUMENT_LIMITS.perFicha;
+  const hasResume = documents.some((d) => d.kind === "resume") || drafts.some((d) => d.kind === "resume");
+  const canAdd = (kind: FichaKind) => !closed && !atLimit && (kind !== "resume" || !hasResume);
+  const today = todayISO();
+  // O foco volta ao "Adicionar" do grupo ou, sem ele (no limite, o currículo já enviado), ao título do grupo.
+  const groupFocus = (kind: FichaKind) => ({ selectors: [`[data-add="${kind}"]`, `[data-group-title="${kind}"]`] });
+  const deadline = expiresAt
+    ? dayKey(expiresAt) === dayKey(now)
+      ? `Envie até as ${formatTime(expiresAt)}.`
+      : `Envie até ${formatDateTime(expiresAt)}.`
+    : null;
+
+  const addDraft = (kind: FichaKind) => {
+    const id = newUploadId();
+    onChange((s) => ({ drafts: [...s.drafts, { id, kind, title: "", expires_on: "" }] }));
+    // O primeiro campo do cartão: o título (no currículo, "Tirar foto").
+    setFocusTarget({ selectors: [`[data-draft="${id}"] input`] });
+  };
+  const patchDraft = (id: string, patch: Partial<Pick<FichaDraft, "title" | "expires_on">>) => {
+    onChange((s) => ({ drafts: s.drafts.map((d) => (d.id === id ? { ...d, ...patch } : d)) }));
+    setErrors((e) => withoutKey(e, id));
+  };
+  const dropDraft = (draft: FichaDraft) => {
+    onChange((s) => ({ drafts: s.drafts.filter((d) => d.id !== draft.id) }));
+    setPicked((p) => withoutKey(p, draft.id));
+    setErrors((e) => withoutKey(e, draft.id));
+    setFocusTarget(groupFocus(draft.kind));
+  };
+
+  const send = async (draft: FichaDraft, chosen: PickedFile) => {
+    setPicked((p) => ({ ...p, [draft.id]: chosen }));
+    const titleProblem = draft.kind === "resume" ? null : documentTitleProblem(draft.title);
+    const expiryProblem = draft.kind === "certification" ? documentExpiryProblem(draft.expires_on, todayISO()) : null;
+    const problem: DraftProblem | null = titleProblem
+      ? { message: titleProblem, field: "title" }
+      : expiryProblem
+        ? { message: expiryProblem, field: "expires_on" }
+        : null;
+    if (problem) {
+      // O arquivo fica guardado no cartão: corrigido o campo, "Enviar" manda o mesmo.
+      setErrors((e) => ({ ...e, [draft.id]: problem }));
+      setFocusTarget({ selectors: [`[data-draft="${draft.id}"] [data-field="${problem.field}"]`] });
+      return;
+    }
+    setErrors((e) => withoutKey(e, draft.id));
+    setSending((s) => ({ ...s, [draft.id]: true }));
+    const body = new FormData();
+    body.append("token", uploadToken);
+    body.append("file", chosen.file, chosen.file.name);
+    body.append("kind", draft.kind);
+    body.append("title", draft.kind === "resume" ? DOCUMENT_KIND.resume : cleanDocumentTitle(draft.title));
+    if (draft.kind === "certification" && draft.expires_on) body.append("expires_on", draft.expires_on);
+    body.append("client_upload_id", chosen.uploadId);
+    try {
+      const doc = await request<FichaDocument>("/public/onboarding-documents", { method: "POST", form: body, auth: false });
+      // O foco estava no cartão (que some): vai para o "Adicionar" do grupo. Se a pessoa já está em outro, fica lá.
+      const card = rootRef.current?.querySelector(`[data-draft="${draft.id}"]`);
+      const active = document.activeElement;
+      const hadFocus = !active || active === document.body || Boolean(card?.contains(active));
+      onChange((s) => ({
+        documents: [...s.documents.filter((d) => d.id !== doc.id), doc],
+        drafts: s.drafts.filter((d) => d.id !== draft.id),
+      }));
+      setPicked((p) => withoutKey(p, draft.id));
+      setAnnouncement(`${DOCUMENT_SENT[doc.kind]}: ${doc.title}.`);
+      if (hadFocus) setFocusTarget(groupFocus(draft.kind));
+    } catch (error) {
+      const { message, closed: gone } = fichaFileError(error);
+      if (gone) setClosedMessage(message);
+      setErrors((e) => ({ ...e, [draft.id]: { message, field: null } }));
+    } finally {
+      setSending((s) => withoutKey(s, draft.id));
+    }
+  };
+
+  const pick = (draft: FichaDraft, file: File | undefined) => {
+    if (!file) return;
+    const problem = documentFileProblem(file);
+    if (problem) {
+      setPicked((p) => withoutKey(p, draft.id));
+      setErrors((e) => ({ ...e, [draft.id]: { message: problem, field: null } }));
+      return;
+    }
+    void send(draft, { file, uploadId: newUploadId() });
+  };
+
+  const removeDocument = async (doc: FichaDocument) => {
+    const ok = await confirm({ tone: "danger", title: `Remover ${doc.title}?`, description: "O arquivo sai da ficha.", confirmLabel: "Remover" });
+    if (!ok) return;
+    setRemoving(doc.id);
+    setRemoveError(null);
+    const removed = () => {
+      onChange((s) => ({ documents: s.documents.filter((d) => d.id !== doc.id) }));
+      setAnnouncement(`Arquivo removido: ${doc.title}.`);
+      setFocusTarget(groupFocus(doc.kind));
+    };
+    try {
+      await request<void>(`/public/onboarding-documents/${encodeURIComponent(doc.id)}/remove`, {
+        method: "POST",
+        body: { token: uploadToken },
+        auth: false,
+      });
+      removed();
+    } catch (error) {
+      // Já tinha saído (outra aba): sai da lista também.
+      if (error instanceof ApiError && error.status === 404) {
+        removed();
+        return;
+      }
+      const { message, closed: gone } = fichaFileError(error);
+      if (gone) setClosedMessage(message);
+      else setRemoveError({ id: doc.id, message });
+    } finally {
+      setRemoving(null);
+    }
+  };
+
+  const filePicker = (draft: FichaDraft, mode: "camera" | "file") => (
+    <label
+      className={clsx(
+        // 44 px de altura no celular.
+        buttonClassName("secondary", "lg"),
+        "cursor-pointer has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand/45 sm:h-9 sm:px-3.5",
+      )}
+    >
+      {mode === "camera" ? <Camera aria-hidden className="size-4" /> : <Paperclip aria-hidden className="size-4" />}
+      {mode === "camera" ? "Tirar foto" : "Escolher arquivo"}
+      <input
+        type="file"
+        // A câmera de trás no celular (no computador, os dois abrem os arquivos); o servidor confere pelo conteúdo.
+        accept={mode === "camera" ? "image/*" : DOCUMENT_ACCEPT}
+        capture={mode === "camera" ? "environment" : undefined}
+        className="sr-only"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          pick(draft, file);
+        }}
+      />
+    </label>
+  );
+
+  // Travado (prazo ou ficha analisada): só os grupos com arquivo, sem ações.
+  const groups = closed ? FICHA_GROUPS.filter((g) => documents.some((d) => d.kind === g.kind)) : FICHA_GROUPS;
+
+  return (
+    <Card className="mt-4 overflow-hidden">
+      <div ref={rootRef}>
+        <div className="border-b border-line px-5 py-4">
+          <h2 className="text-base font-bold tracking-[-0.01em] text-ink">Documentos (opcional)</h2>
+          {closed ? (
+            <p role="status" className="mt-0.5 text-sm text-ink-muted">
+              {closed}
+            </p>
+          ) : deadline ? (
+            <p className="mt-0.5 text-sm text-ink-muted">{deadline}</p>
+          ) : null}
+        </div>
+        {groups.length ? (
+          <div className={clsx("flex flex-col gap-5 px-5 py-5", MOBILE_INPUTS)}>
+            {groups.map((group) => {
+              const docs = documents.filter((d) => d.kind === group.kind);
+              const cards = closed ? [] : drafts.filter((d) => d.kind === group.kind);
+              const titleId = `${ids}-${group.kind}`;
+              return (
+                <section key={group.kind} aria-labelledby={titleId} className="flex flex-col gap-2">
+                  <h3 id={titleId} data-group-title={group.kind} tabIndex={-1} className="text-sm font-bold text-ink outline-none">
+                    {group.title}
+                  </h3>
+                  {docs.length ? (
+                    <ul className="flex flex-col gap-2">
+                      {docs.map((doc) => (
+                        <li key={doc.id} className="rounded-lg border border-line px-3 py-2">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <p className="min-w-0 flex-1 text-sm break-words text-ink-muted">
+                              <span className="font-semibold text-ink">{doc.title}</span> · {doc.file_name} · {formatBytes(doc.size)}
+                            </p>
+                            {closed ? null : (
+                              <Button
+                                size="lg"
+                                variant="ghost"
+                                className="-mr-2 px-3 sm:h-9"
+                                loading={removing === doc.id}
+                                disabled={removing !== null && removing !== doc.id}
+                                onClick={() => void removeDocument(doc)}
+                                aria-label={`Remover ${doc.title}`}
+                              >
+                                Remover
+                              </Button>
+                            )}
+                          </div>
+                          {removeError?.id === doc.id ? (
+                            <p role="alert" className="mt-1 text-xs font-medium text-red-600 dark:text-red-400">
+                              {removeError.message}
+                            </p>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {cards.map((draft) => {
+                    const busy = Boolean(sending[draft.id]);
+                    const chosen = picked[draft.id];
+                    const error = errors[draft.id] ?? null;
+                    const suggestions = draft.kind === "resume" ? [] : DOCUMENT_TITLE_SUGGESTIONS[draft.kind];
+                    return (
+                      <div key={draft.id} data-draft={draft.id} className="flex flex-col gap-3 rounded-lg border border-line p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-ink/80">{DOCUMENT_KIND[draft.kind]}</span>
+                          <button
+                            type="button"
+                            onClick={() => dropDraft(draft)}
+                            disabled={busy}
+                            className="-my-2.5 -mr-2.5 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-surface-2 hover:text-red-700 focus-visible:ring-2 focus-visible:ring-brand/45 focus-visible:outline-none disabled:opacity-50 dark:hover:text-red-400"
+                            aria-label={`Descartar ${DOCUMENT_KIND[draft.kind].toLowerCase()}`}
+                          >
+                            <X aria-hidden className="size-4" />
+                          </button>
+                        </div>
+                        {draft.kind !== "resume" ? (
+                          <div className="flex flex-col gap-2">
+                            <Field label="Título" required>
+                              <Input
+                                data-field="title"
+                                value={draft.title}
+                                onChange={(e) => patchDraft(draft.id, { title: e.target.value })}
+                                maxLength={DOCUMENT_LIMITS.titleMax}
+                                disabled={busy}
+                                autoComplete="off"
+                                aria-invalid={error?.field === "title" || undefined}
+                              />
+                            </Field>
+                            {!draft.title.trim() && !busy ? (
+                              <div role="group" aria-label="Sugestões de título" className="flex flex-wrap gap-2">
+                                {suggestions.map((suggestion) => (
+                                  <button
+                                    key={suggestion}
+                                    type="button"
+                                    onClick={() => patchDraft(draft.id, { title: suggestion })}
+                                    className={clsx(
+                                      "inline-flex min-h-11 items-center rounded-full border px-3 py-1.5 text-sm transition-colors sm:min-h-9",
+                                      FOCUS_RING,
+                                      UNCHOSEN,
+                                    )}
+                                  >
+                                    {suggestion}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        {draft.kind === "certification" ? (
+                          <Field label="Validade" className="sm:max-w-56">
+                            <Input
+                              data-field="expires_on"
+                              type="date"
+                              min={EXPIRY_FIRST_DAY}
+                              max={expiryLastDay(today)}
+                              value={draft.expires_on}
+                              onChange={(e) => patchDraft(draft.id, { expires_on: e.target.value })}
+                              disabled={busy}
+                              aria-invalid={error?.field === "expires_on" || undefined}
+                            />
+                          </Field>
+                        ) : null}
+                        {busy ? (
+                          <p role="status" className="flex items-center gap-2 text-sm text-ink-muted">
+                            <Loader2 aria-hidden className="size-4 animate-spin" />
+                            Enviando…
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {filePicker(draft, "camera")}
+                            {filePicker(draft, "file")}
+                            {chosen ? (
+                              <Button variant="primary" size="lg" className="sm:h-9 sm:px-3.5" onClick={() => void send(draft, chosen)}>
+                                Enviar
+                              </Button>
+                            ) : null}
+                          </div>
+                        )}
+                        {chosen && !busy ? (
+                          <p className="text-xs break-words text-ink-muted">
+                            {chosen.file.name} · {formatBytes(chosen.file.size)}
+                          </p>
+                        ) : null}
+                        {error ? (
+                          <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+                            {error.message}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {canAdd(group.kind) ? (
+                    <Button
+                      data-add={group.kind}
+                      size="lg"
+                      className="self-start sm:h-9 sm:px-3.5"
+                      onClick={() => addDraft(group.kind)}
+                    >
+                      <Plus aria-hidden className="size-4" />
+                      {group.add}
+                    </Button>
+                  ) : null}
+                </section>
+              );
+            })}
+            {!closed && atLimit ? (
+              <p className="text-xs text-ink-muted">Limite de {DOCUMENT_LIMITS.perFicha} arquivos na ficha.</p>
+            ) : null}
+          </div>
+        ) : null}
+        <p role="status" className="sr-only">
+          {announcement}
+        </p>
+      </div>
+    </Card>
   );
 }

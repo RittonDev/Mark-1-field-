@@ -102,6 +102,32 @@ Requisitos:
   no `.env` da raiz. Sem isso, o login falha com "Não foi possível falar com…".
 - O endereço padrão da API na web é o mesmo host da página, porta 8000 (dá para trocar em **Alterar**).
 
+## App instalável pelo navegador (PWA, homologação)
+
+Para os técnicos testarem sem loja, o mesmo app sai como **PWA**: `https://tecnico-homolog.maxxsystem.net` instala
+pelo Chrome no Android (**Instalar app**) e pelo Safari no iPhone (**Compartilhar › Adicionar à Tela de Início**). O
+guia em PDF para os técnicos explica os dois. A publicação (Coolify, gateway nginx, DNS) está em
+[../deploy/homolog/README.md](../deploy/homolog/README.md).
+
+- **Build:** `npx expo export --platform web` com `"web": { "output": "single" }` em `app.json` (uma página só; o
+  servidor manda qualquer rota para o `index.html`) e `EXPO_PUBLIC_API_URL` apontando para a `/api/v1` da mesma
+  origem (o gateway repassa). Com a variável, o login não deixa trocar o servidor.
+- **`public/`** (copiada para o `dist/`): `index.html` (modelo do export: `lang="pt-BR"`, manifesto, `theme-color`
+  claro/escuro, metas do iOS, `apple-touch-icon` e o registro do service worker), `manifest.json` (Maxx Field,
+  `standalone`, retrato), `icons/` (os ícones da marca, os mesmos da central, mais o de 180 px do iPhone) e `sw.js`.
+- **Service worker (`public/sw.js`):** guarda a casca do app para ele abrir sem internet depois da primeira visita:
+  o `index.html` (rede primeiro, cópia guardada sem internet) e os pacotes com hash, fontes e o wasm do SQLite (cache
+  primeiro). Na instalação, ele baixa a lista do build (`precache.json`, gerada no Dockerfile do gateway) para toda
+  tela abrir offline. A `/api` nunca passa pelo cache: os dados ficam no SQLite, como no aparelho. Cada build troca
+  a versão (`__BUILD_ID__`) e apaga o cache anterior. Ele só registra em `https` ou num teste em `*.localhost`; na
+  pré-visualização do Metro (porta 8081), não.
+- **Isolamento:** o SQLite web usa `SharedArrayBuffer`, então o domínio do técnico manda
+  `Cross-Origin-Opener-Policy: same-origin` e `Cross-Origin-Embedder-Policy: require-corp` (o Safari não aceita
+  `credentialless`). Tudo o que o app carrega é da mesma origem, então nada é bloqueado.
+- **O que fica de fora no PWA** (a tabela acima vale): GPS da jornada só com o app aberto na tela, sem lembretes da
+  visita e sem push; a câmera abre pelo seletor do navegador. O app completo continua sendo o nativo (Expo Go hoje,
+  APK/loja depois).
+
 ## O que o app faz
 
 - **O técnico é terceiro: só o básico.** A OS mostra cliente, local (nome e endereço da loja), data e
@@ -634,20 +660,23 @@ O elo do técnico aparece como uma medalha, a patente ([src/components/LevelBadg
 
 **Perfil › Configurações** ([src/app/configuracoes/index.tsx](src/app/configuracoes/index.tsx)): o cadastro do técnico
 nos três grupos de seções que a central usa na ficha do técnico, com os mesmos nomes (`TECH_SECTION_GROUPS` em
-`lib/constants.ts`, cópia da web; só as seções desta entrega, `CADASTRO_DELIVERY`; "Credenciais" aqui é a linha
-"Senha"), mais o grupo App. Cada linha tem o resumo à direita (o rótulo fica com a largura dele, até metade da linha,
-quebrando entre palavras, e o resumo fica com o resto, cortado com "…"; com a fonte do aparelho a partir de 1,3×, o
-resumo desce para baixo do rótulo; [src/components/MenuRow.tsx](src/components/MenuRow.tsx), o mesmo da lista do
-Perfil). Contratos em [docs/API.md](../docs/API.md), "Meu cadastro do técnico", "Perfil técnico" e "Cadastro V2
-(2026-11-25)". O antigo Meu cadastro foi dividido nas telas abaixo; `/meu-cadastro` só redireciona para
+`lib/constants.ts`, cópia da web; só as seções das entregas no ar, `CADASTRO_DELIVERY`, hoje 2: desde 26/11/2026, com
+Documentos, Currículo e Áreas de atuação; "Credenciais" aqui é a linha "Senha"), mais o grupo App. Cada linha tem o
+resumo à direita (o rótulo fica com a largura dele, até metade da linha, quebrando entre palavras, e o resumo fica com o
+resto, cortado com "…"; com a fonte do aparelho a partir de 1,3×, o resumo desce para baixo do rótulo;
+[src/components/MenuRow.tsx](src/components/MenuRow.tsx), o mesmo da lista do Perfil). Contratos em
+[docs/API.md](../docs/API.md), "Meu cadastro do técnico", "Perfil técnico", "Cadastro V2 (2026-11-25)" e "Gestão dos
+técnicos (2026-11-26)". O antigo Meu cadastro foi dividido nas telas abaixo; `/meu-cadastro` só redireciona para
 `/configuracoes`, e `/configuracoes/pix` (a antiga Chave PIX), para `/configuracoes/recebimento` (links antigos).
 
 - **Dados pessoais e cadastrais**: Foto do perfil (a foto à direita; enviando ou removendo, o andamento), Dados
   pessoais (o nome), Endereço ("Cidade Exemplo/SP" ou "Não informado"), Contato ("(11) 98888-7777"; "Sem celular" ou,
   com a troca de e-mail esperando o link, "E-mail pendente", em âmbar; com o envio de e-mail ligado e o login que recebe
   e-mail ainda sem validação, "E-mail não validado", neutro: sem validar, o "Esqueci minha senha" não chega a ele),
-  Senha (abre "Trocar senha") e Mini biografia (o texto numa linha, com os parágrafos juntados, ou "Não informada"; o
-  leitor de tela fala só o começo).
+  Senha (abre "Trocar senha"), Documentos (com certificação vencida, "1 vencida" ou "2 vencidas", senão a que vence
+  primeiro em até 30 dias, "Vence em 12 dias", as duas em âmbar; senão "3 documentos", "1 documento" ou "Nenhum"; o
+  currículo não conta) e Mini biografia (o texto numa linha, com os parágrafos juntados, ou "Não informada"; o leitor de
+  tela fala só o começo).
 - **Dados financeiros e empresariais**: Dados empresariais (o nome fantasia, senão a razão social, senão o CNPJ; nada,
   "Não informados") e Formas de recebimento (a preferencial mascarada, "PIX CPF •••.456.789-••" ou "Banco Exemplo
   ••••5678-9"; sem nenhuma, "Nenhuma" em âmbar; o leitor de tela fala só o tipo da chave ou o banco).
@@ -655,7 +684,9 @@ Perfil). Contratos em [docs/API.md](../docs/API.md), "Meu cadastro do técnico",
   até 05/12"; senão os turnos, por `availabilitySummary` em `lib/constants.ts`: os dias com os mesmos turnos, seguidos
   ou não, como "Seg a sex · manhã e tarde", "Seg, qua e sex · manhã" e "Seg a qua e sex · manhã"; os 28 turnos, "Todos
   os dias · todos os turnos"; dias com turnos diferentes, "6 dias · turnos variados"; nada, "Não informados"),
-  Transporte ("Carro, Moto · com CNH", "Nenhum · sem CNH" ou "Não informado"), Formação, Aptidões e Ferramental
+  Transporte ("Carro, Moto · com CNH", "Nenhum · sem CNH" ou "Não informado"), Currículo ("Enviado" ou "Não enviado";
+  enviando ou excluindo, o indicador com "Enviando…" ou "Excluindo…", como a Foto do perfil), Formação, Áreas de atuação
+  ("3 áreas"; sem nenhuma, "Nenhuma" em âmbar: é a área que leva às sugestões de técnico), Aptidões e Ferramental
   ("3 aptidões", "1 formação", "Nenhuma"). Com a API antiga, "Indisponível".
 - **App**: Aparência (folha com Sistema, "Acompanha o modo do celular", Claro e Escuro), Notificações ("Ligadas",
   "Desligadas", "Bloqueadas" em âmbar ou "Indisponíveis") e Sincronização (o mesmo resumo do Perfil).
@@ -664,9 +695,14 @@ Perfil). Contratos em [docs/API.md](../docs/API.md), "Meu cadastro do técnico",
   atualizar relê o cadastro e o resumo das notificações; voltar ao app (do navegador, do e-mail) com uma tela do
   cadastro aberta também relê, sem esconder a tela. Com a API de antes do cadastro V2 (`hasCadastroV2` em
   `lib/profile.ts`), Dados pessoais, Endereço, Contato, Mini biografia, Dados empresariais e Formas de recebimento dizem
-  "Indisponível"; Foto, Senha e o Perfil profissional seguem como antes.
+  "Indisponível"; Foto, Senha e o Perfil profissional seguem como antes. Com a API de antes da gestão (`hasCadastroE2`:
+  o cadastro sem `documents` ou sem `area_ids`), Documentos, Currículo e Áreas de atuação dizem "Indisponível" e as
+  Aptidões seguem pelo nome. O menu também envia, no Android, a foto do currículo tirada antes de o sistema fechar o app
+  com a câmera aberta (`useResumeRecovery`, como a da Foto do perfil).
 - Grupo, cargo, acesso ao app, situação na operação, serviços e jornada ficam com a central; o CPF, depois de
-  informado, só a central corrige.
+  informado, só a central corrige. Desde 26/11/2026, a central também muda o perfil profissional (com o veículo e a
+  indisponibilidade) e os documentos: o app relê sozinho (ver "Sem internet e o que fica no aparelho", abaixo). Os
+  anexos internos e as avaliações do cliente que a central guarda nunca chegam ao app.
 
 ### Cadastro: foto, dados pessoais, endereço, contato, mini biografia, empresa e formas de recebimento
 
@@ -804,15 +840,76 @@ gravam nada.
   (12 h), aparecem as iniciais.
 - O `expo-image-manipulator` é nativo e já vem no Expo Go; um development build feito antes dele precisa ser refeito.
 
-### Perfil profissional: dias e horários, transporte, formação, aptidões e ferramental
+### Documentos e currículo
+
+O que o técnico manda para a central: as certificações e os documentos pessoais (Configurações › Documentos, no grupo
+Dados pessoais e cadastrais) e o currículo (Configurações › Currículo, no Perfil profissional). A central vê na ficha do
+técnico, com as versões anteriores, e também envia, troca e exclui (o que ela muda aparece aqui como "enviado pela
+central"). As rotas `/me/profile/documents*` ([src/lib/documents.ts](src/lib/documents.ts)) saem na fila das gravações
+do cadastro (`writeProfile`), e cada uma guarda o `MyProfile` que volta (a lista vem em `MyProfile.documents`, sem
+link). As regras puras ficam em [src/lib/documentRules.ts](src/lib/documentRules.ts) (sonda `tests/documents.test.mjs`).
+Com a API de antes da gestão (`hasCadastroE2` falso), as três telas mostram "Indisponível no momento".
+
+- **Documentos** ([src/app/configuracoes/documentos.tsx](src/app/configuracoes/documentos.tsx)): os blocos
+  "Certificações" e "Documentos pessoais", na ordem do servidor (a certificação que vence primeiro em cima, sem validade
+  no fim; os documentos pelo título). Cada item tem o título em negrito, a validade no tom do problema (`documentDueText`:
+  "Vencida em 25/11/2026" em vermelho, "Vence em 12 dias" em âmbar, "Válida até 27/12/2026" neutro) e o arquivo ("PDF ·
+  enviado em 20/11/2026" ou "Foto · enviado pela central em 20/11/2026"). Tocar abre o formulário; "Adicionar
+  certificação" e "Adicionar documento" abrem o de incluir; a lixeira exclui, com a pergunta ("Excluir a
+  certificação?"), e um 404 relê o cadastro e conta como excluído. Uma exclusão por vez (`trackListWrite("documents")`),
+  também depois de sair e voltar. Vazio: "Nenhuma certificação." e "Nenhum documento.". Com 30 entre os dois blocos,
+  "Limite de 30 documentos e certificações. Exclua um para incluir outro." e os botões desligam. Sem rede, "Sem
+  internet: conecte o aparelho para enviar ou excluir.". O anexo interno nunca chega aqui. No fim, o link **Aviso de
+  privacidade**.
+- **Documento** ([src/app/configuracoes/documento.tsx](src/app/configuracoes/documento.tsx), `?grupo=certificacao` ou
+  `?grupo=pessoal` para incluir, `?id=` para editar; o título da tela é "Nova certificação", "Editar documento"…):
+  - **Título** (até 80), com as sugestões enquanto está vazio (`DOCUMENT_TITLE_SUGGESTIONS`: NR10, NR35, NR33 e NR12 na
+    certificação; RG, CNH, CPF e Comprovante de residência no documento pessoal);
+  - **Validade**, só na certificação e opcional, de 2000-01-01 a hoje + 20 anos, com o texto do vencimento no tom (no
+    iPhone, nas rodas de dia, mês e ano, porque a data costuma estar a anos de hoje);
+  - **Arquivo** ([src/components/settings/FileField.tsx](src/components/settings/FileField.tsx)): sem arquivo, "Escolher
+    arquivo" (o seletor do sistema, PDF ou foto) e, numa linha, "Tirar foto" e "Da galeria"; com arquivo, o cartão com
+    o nome, o tipo e o tamanho, "Abrir" (só o gravado: o link de 30 min é pedido na hora) e "Trocar".
+
+  Erros: "Informe o título.", "No máximo 80 caracteres.", "Confira a validade.", "Escolha o arquivo.", "Use PDF ou foto
+  (JPG, PNG ou WebP)." e "Arquivo maior que 10 MB.". Incluir manda o arquivo com os dados (`POST /me/profile/documents`);
+  editar com arquivo novo troca o arquivo (`…/replace`, só com o que mudou; "" tira a validade) e a central guarda o
+  anterior; só os dados vão no `PATCH`. O tipo nunca muda. Cada arquivo leva um `client_upload_id`, repetido nas
+  tentativas do mesmo arquivo: a resposta perdida não vira documento repetido. Sem rede, avisa e o formulário fica
+  preenchido. Pergunta antes de descartar ("Descartar a certificação?") e não sai durante o envio. Avisos: "Certificação
+  enviada", "Documento atualizado", "Documento excluído"…
+- **Currículo** ([src/app/configuracoes/curriculo.tsx](src/app/configuracoes/curriculo.tsx) e
+  [src/lib/resumeFlow.ts](src/lib/resumeFlow.ts)): um arquivo só (PDF ou foto, até 10 MB). Escolher o arquivo, tirar a
+  foto ou pegar da galeria já envia, com o título "Currículo", como a Foto do perfil; com um currículo gravado,
+  "Substituir" troca o arquivo e a central guarda o anterior. "Abrir" pede o link na hora; "Excluir" pergunta antes
+  ("Excluir o currículo?" / "Ele sai do seu cadastro."). O andamento ("Enviando currículo…", "Excluindo currículo…") é o
+  mesmo da linha do menu e continua se a tela sair (`useResumeTask`). No Android, a foto tirada antes de o sistema fechar
+  o app com a câmera aberta é enviada quando o Currículo ou o menu abrem (`useResumeRecovery`). Sem rede, avisa antes de
+  abrir o seletor. No fim, o link **Aviso de privacidade**.
+- **O arquivo no aparelho** ([src/lib/pickedFile.ts](src/lib/pickedFile.ts), com a política de
+  [src/lib/documentFile.ts](src/lib/documentFile.ts); na pré-visualização web, `pickedFile.web.ts` com
+  `<input type="file">`): o documento vem do seletor do sistema (`File.pickFileAsync` do expo-file-system, o caminho da
+  nota fiscal) e a foto, da câmera ou da galeria (`photoCapture`, alvo `{ kind: "document"; slot: "document" | "resume"
+  }`). O escolhido é copiado para uma pasta só dele no cache do app (`cache/documentos/<uuid>/`): o `content://` do
+  Android vira um arquivo que o envio lê, o tamanho é conferido ali e ele sobe com o nome do aparelho limpo ou
+  "documento-AAAA-MM-DD" / "curriculo-AAAA-MM-DD". O original nunca é apagado (no Android, apagar o `content://`
+  apagaria o arquivo do técnico); a cópia sai ao trocar o arquivo, ao fechar a tela e depois do envio, e as que sobraram
+  de uma tela que o sistema fechou saem na abertura seguinte. O tipo vale pela extensão (ou pelo que o sistema informa),
+  e o servidor confere de novo pelo conteúdo.
+
+### Perfil profissional: dias e horários, transporte, formação, áreas de atuação, aptidões e ferramental
 
 O que a central vê no grupo **Perfil profissional** da ficha do técnico e usa para escolher quem convidar (a
 disponibilidade é um sinal pequeno na sugestão de técnicos). Não pede senha. Cada parte vai inteira em
 `PATCH /me/profile`, e o servidor devolve a parte como gravou: turnos e meios na ordem, o "desde" de cada aptidão, o id
 de cada formação e de cada período e as listas na ordem dele. A ficha aprovada na homologação já entra com a
-disponibilidade, o veículo, a CNH e as aptidões. As telas não têm texto de explicação no topo: só os vazios, os limites
-e os avisos de rede. Código: `src/app/configuracoes/`, [src/lib/technicalProfile.ts](src/lib/technicalProfile.ts) (o
-estado das telas e os catálogos), [src/lib/autoSave.ts](src/lib/autoSave.ts) e as regras puras de
+disponibilidade, o veículo, a CNH, as aptidões e as áreas de atuação. Desde 26/11/2026, a central também muda cada
+parte (na ficha do técnico): quando foi ela que mudou a parte por último, a tela mostra "Atualizado pela central em
+20/11/2026" logo abaixo dos avisos do topo
+([src/components/settings/CentralStamp.tsx](src/components/settings/CentralStamp.tsx), `centralStampText`; pelo app
+ou pela ficha, nada aparece). As telas não têm texto de explicação no topo: só os vazios, os limites e os avisos de
+rede. Código: `src/app/configuracoes/`, [src/lib/technicalProfile.ts](src/lib/technicalProfile.ts) (o estado das telas
+e os catálogos), [src/lib/autoSave.ts](src/lib/autoSave.ts) e as regras puras de
 [src/lib/techProfileForm.ts](src/lib/techProfileForm.ts) e [src/lib/unavailability.ts](src/lib/unavailability.ts).
 
 - **Dias e horários** (`/configuracoes/disponibilidade`), em duas seções:
@@ -840,20 +937,36 @@ estado das telas e os catálogos), [src/lib/autoSave.ts](src/lib/autoSave.ts) e 
     ([src/components/settings/VehicleSheet.tsx](src/components/settings/VehicleSheet.tsx)), opcionais e gravados
     juntos; vazio limpa. Placa antiga ou Mercosul ("Placa inválida: confira as letras e os números."). São campos
     próprios, à parte dos meios: gravar os meios não apaga o veículo. Só com a API do cadastro V2.
+- **Áreas de atuação** (`/configuracoes/areas`, desde 26/11/2026): as áreas em que o técnico atende, do catálogo que a
+  central mantém (Configurações › Técnicos, na central), em ordem alfabética, com caixa de marcar; com mais de 15
+  áreas, aparece a busca "Buscar área". É o que leva às sugestões de técnico para cada OS. Até 20: no limite, "Limite
+  de 20 áreas de atuação. Desmarque uma para marcar outra." e as desmarcadas ficam desligadas. A lista é relida quando
+  o servidor ignora uma área marcada (a central a desativou com a tela aberta: ela some), quando ele recusa com 422 e,
+  uma vez, quando há área gravada que a lista da memória não tem (a central criou e marcou). Catálogo vazio: "Lista
+  vazia" / "A central ainda não cadastrou as áreas de atuação."; sem rede: "Sem internet" / "Conecte o aparelho para ver
+  as áreas de atuação."; sem a rota (404): "O servidor ainda não tem as áreas de atuação. Tente de novo mais tarde.".
 - **Ferramental**: o catálogo que a central mantém (Configurações › Técnicos, na central), em ordem alfabética, com
   caixa de marcar; com mais de 15 ferramentas, aparece a busca. Ferramenta desativada pela central some da lista e do
-  cadastro (fica guardada no servidor e volta se for reativada).
-- **Salvar ao tocar** (os turnos, os meios e a CNH e o Ferramental): sem botão. O toque muda a tela na hora, e os
-  toques de perto vão juntos num envio só, 0,6 s depois do último (uma linha no histórico da central), com "Salvando…"
-  e "Salvo" no cabeçalho (o TalkBack fala; o VoiceOver não). Um envio por vez: o que mudar durante o envio vai logo
+  cadastro (fica guardada no servidor e volta se for reativada). Como nas Áreas, a lista é relida uma vez quando há
+  ferramenta gravada que ela não tem (a central criou e marcou).
+- **Salvar ao tocar** (os turnos, os meios e a CNH, as Áreas de atuação e o Ferramental): sem botão. O toque muda a
+  tela na hora, e os toques de perto vão juntos num envio só, 0,6 s depois do último (uma linha no histórico da
+  central), com "Salvando…" e "Salvo" no cabeçalho (o TalkBack fala; o VoiceOver não). Um envio por vez: o que mudar durante o envio vai logo
   depois, com o valor final. Sem rede, vibra, avisa "Sem internet" e não muda nada; se o envio falhar, a tela volta ao
   que está gravado e mostra o erro. Sair da tela com o envio agendado manda na hora (o pedido continua com a tela
   fechada); o Sair ou outro técnico descarta o pendente em silêncio.
 - **Aptidões**: até 30, a mais nova primeiro, com o nível e o "desde" ("Avançado · desde 11/2026", o mês em que entrou
-  no perfil; quem guarda é o servidor). **Adicionar aptidão** abre a folha com o nome (texto livre ou uma das sugestões
-  da ficha da homologação: até 12, sem as que ele já tem) e o nível (Básico, Intermediário ou Avançado). Tocar numa
-  aptidão muda só o nível, que mantém o "desde" (para trocar o nome, exclui e inclui de novo); a lixeira exclui, com
-  confirmação.
+  no perfil; quem guarda é o servidor). Desde 26/11/2026, vêm do catálogo que a central mantém: **Adicionar aptidão**
+  abre a folha ([src/components/settings/SkillCatalogSheet.tsx](src/components/settings/SkillCatalogSheet.tsx)) com o
+  nível (Básico, Intermediário ou Avançado, um para todas), a busca "Buscar aptidão", quantas estão escolhidas ("1
+  escolhida", "3 escolhidas") e as aptidões da lista que ele ainda não tem; marca várias e toca "Adicionar" ("Adicionar
+  3"); para no limite de 30 ("Limite de 30 aptidões."). A que não está na lista, ele pede à central ("Peça a inclusão de
+  outra à central pelo WhatsApp."): o texto livre e as sugestões da ficha saíram. Tocar numa aptidão abre "Editar
+  aptidão" ([src/components/settings/SkillSheet.tsx](src/components/settings/SkillSheet.tsx)), só com o nível, que
+  mantém o "desde" (para trocar de aptidão, exclui e inclui outra); a lixeira exclui, com confirmação. O corpo vai com
+  `{skill_id, level}` (`skillsBody`); se o servidor deixa alguma escolhida de fora (a central a desativou), o aviso "Nem
+  todas foram incluídas"; com 422, a lista é relida. Folha sem itens: "Lista vazia" / "A central ainda não cadastrou as
+  aptidões." ou "Você já tem todas as aptidões da lista".
 - **Formação**: até 20, as em andamento primeiro e depois as mais recentes, com o curso, o nível (Ensino médio, Técnico,
   Graduação, Pós-graduação, Certificação ou Curso livre), a instituição e o período ("02/2022 a 12/2023", "desde 02/2024
   (em andamento)"). **Adicionar formação** e o lápis abrem a folha; o início e o fim saem de uma folha de meses (de
@@ -868,37 +981,57 @@ estado das telas e os catálogos), [src/lib/autoSave.ts](src/lib/autoSave.ts) e 
   tela para atualizar.") na folha, sem enviar nada. A folha mostra o erro do servidor no fim, não fecha enquanto salva
   e pergunta antes de descartar o que foi digitado; sem rede, avisa e fica preenchida. No limite, "Limite de 30
   aptidões. Exclua uma para incluir outra." (e o mesmo com 20 formações).
-- **Textos** (nome da aptidão, curso e instituição): conferidos como o servidor grava (`cleanText` e `foldName`): saem
-  os caracteres de controle e os invisíveis (espaço de largura zero, BOM, marcas de direção), tab, LF, VT, FF e CR
-  viram espaço, e os espaços se juntam. Nome só de invisíveis conta como vazio, e "Lin<U+200B>ux" repete "Linux".
-- **Catálogos**: o ferramental de `GET /technician-tools` (o técnico recebe só as ativas) e as sugestões de aptidão de
-  `GET /public/onboarding/catalog`, só na memória: valem 10 min (abrir a tela depois disso relê), puxar a tela relê na
-  hora, e a troca de sessão apaga.
-- **Servidor antigo** (o cadastro vem sem o perfil técnico): as cinco telas mostram "Indisponível no momento" / "O
-  servidor ainda não tem esta parte do cadastro. Tente de novo mais tarde." e as linhas de Configurações,
-  "Indisponível". Com o perfil técnico, mas sem a rota do ferramental (404): "O servidor ainda não tem o ferramental.
-  Tente de novo mais tarde.".
+- **Textos** (curso, instituição e o título dos documentos; o nome da aptidão vem do catálogo): conferidos como o
+  servidor grava (`cleanText` e `foldName`): saem os caracteres de controle e os invisíveis (espaço de largura zero,
+  BOM, marcas de direção), tab, LF, VT, FF e CR viram espaço, e os espaços se juntam. Texto só de invisíveis conta como
+  vazio, e "Lin<U+200B>ux" repete "Linux".
+- **Catálogos**: o ferramental, as aptidões e as áreas de atuação de `GET /technician-tools`, `/technician-skills` e
+  `/technician-areas` (o técnico recebe só os ativos; o app usa o id e o nome), só na memória: valem 10 min (abrir a
+  tela depois disso relê), puxar a tela relê na hora, e a troca de sessão apaga. As sugestões de aptidão de
+  `GET /public/onboarding/catalog` saíram do app.
+- **Servidor antigo** (o cadastro vem sem o perfil técnico): as telas do perfil profissional mostram "Indisponível no
+  momento" / "O servidor ainda não tem esta parte do cadastro. Tente de novo mais tarde." e as linhas de
+  Configurações, "Indisponível". Com o perfil técnico, mas sem a rota do ferramental (404): "O servidor ainda não tem o
+  ferramental. Tente de novo mais tarde.". Com o perfil técnico, mas sem a gestão (`hasCadastroE2` falso): Áreas de
+  atuação, Documentos e Currículo mostram "Indisponível no momento"; as Aptidões vêm só com o nome, mudar o nível e
+  excluir vão pelo nome (`{name, level}`) e a folha de incluir diz "O servidor ainda não tem a lista de aptidões. Tente
+  de novo mais tarde.".
 
 ### Sem internet e o que fica no aparelho
 
 - **Tudo pede internet**: ler o cadastro do servidor, salvar, marcar, trocar a foto, mexer nas formas de recebimento,
-  pedir o link do e-mail e buscar o CEP. Nada entra na fila offline: a senha não fica guardada e o aviso à central tem
-  de sair na hora. Sem rede e sem o cadastro na memória, as telas dizem "Sem internet" / "Conecte o aparelho para abrir
+  pedir o link do e-mail, buscar o CEP e enviar, trocar, editar, abrir ou excluir os documentos e o currículo. Nada
+  entra na fila offline: a senha não fica guardada, o aviso à central tem de sair na hora e documento é dado pessoal
+  (o servidor confere o tipo e o limite na hora). Sem rede e sem o cadastro na memória, as telas dizem "Sem internet" / "Conecte o aparelho para abrir
   e salvar seu cadastro."; com ele na memória, mostram os dados com "Sem internet: conecte o aparelho para salvar.". Se
   a releitura falhar por erro do servidor: "Não foi possível atualizar agora. Os dados podem estar desatualizados.".
 - **No aparelho**: nome, e-mail e celular no usuário da sessão (`mc_user`, SecureStore). CPF, RG, nascimento, endereço,
-  dados da empresa, veículo, chaves PIX, contas e o documento do titular, o perfil técnico (com a indisponibilidade), os
-  CEPs buscados e os catálogos ficam só na memória ([src/lib/profile.ts](src/lib/profile.ts),
-  [src/lib/cep.ts](src/lib/cep.ts) e [src/lib/technicalProfile.ts](src/lib/technicalProfile.ts)), nunca no SQLite, no
-  kv ou no SecureStore, e somem ao sair da conta. O cadastro é lido ao entrar (sem aviso se falhar), ao abrir cada tela
+  dados da empresa, veículo, chaves PIX, contas e o documento do titular, o perfil técnico (com a indisponibilidade e
+  as áreas de atuação), a lista de documentos (sem link: o link de cada arquivo é pedido na hora e vale 30 min), os CEPs
+  buscados e os catálogos (ferramental, aptidões e áreas de atuação) ficam só na memória
+  ([src/lib/profile.ts](src/lib/profile.ts), [src/lib/cep.ts](src/lib/cep.ts) e
+  [src/lib/technicalProfile.ts](src/lib/technicalProfile.ts)), nunca no SQLite, no kv ou no SecureStore, e somem ao sair
+  da conta. O arquivo escolhido para subir fica numa cópia no cache do app (`cache/documentos/<uuid>/`) só enquanto o
+  formulário está aberto ou o envio corre. O cadastro é lido ao entrar (sem aviso se falhar), ao abrir cada tela
   de Configurações, ao puxar essas telas e o Faturamento, ao voltar ao app com uma delas aberta e, na tela inicial e no
   Faturamento, quando falta ou passou de 6 h (o link da foto vale 12 h).
 - **Gravações em fila** ([src/lib/profile.ts](src/lib/profile.ts), `writeProfile`): salvar, enviar a foto e removê-la,
-  as formas de recebimento e o link do e-mail (enviar e cancelar a troca) saem uma por vez, e cada uma guarda o
-  `MyProfile` que voltou (a seguinte espera a anterior responder, e não sai se a sessão mudou na espera). Uma leitura
+  as formas de recebimento, o link do e-mail (enviar e cancelar a troca) e os documentos (enviar, substituir, editar e
+  excluir) saem uma por vez, e cada uma guarda o `MyProfile` que voltou (a seguinte espera a anterior responder, e não
+  sai se a sessão mudou na espera; nos documentos, a resposta sem corpo faz a fila reler o cadastro). Uma leitura
   durante a qual uma gravação saiu, voltou ou ficou no ar não desfaz a tela (fica o que a gravação devolveu). O servidor
-  também grava uma por vez por técnico: a gravação seguinte que a fila solta quando a anterior passou dos 20 s sem
-  resposta (ou a de outro aparelho) espera a anterior terminar no servidor e não apaga o que ela gravou.
+  também grava uma por vez por técnico, também quando a central grava junto: a gravação seguinte que a fila solta
+  quando a anterior passou dos 20 s sem resposta (ou a de outro aparelho, ou a da central) espera a anterior terminar
+  no servidor e não apaga o que ela gravou; central e app mudando a mesma parte quase juntos, vale a última gravação.
+- **A central mudou o cadastro** (desde 26/11/2026: o perfil profissional, os documentos e os outros dados que a ficha
+  da central edita): o tempo real manda só a este técnico o `me.profile_changed`, sem dados
+  ([src/lib/realtime.ts](src/lib/realtime.ts) repassa o evento, e [src/lib/sync.ts](src/lib/sync.ts) o trata antes da
+  regra das OS, sem rodada de sincronização e sem aviso: o técnico pode estar numa OS). Com o cadastro na memória, o
+  app relê `GET /me/profile` 0,4 s depois do último aviso (`profileChangedElsewhere`, em
+  [src/lib/profile.ts](src/lib/profile.ts)); a leitura que já estava no ar quando o aviso chegou pode ser de antes da
+  mudança, então a releitura espera ela e lê de novo. Sem erro na tela (fica o da memória) e nada depois do Sair. Sem o
+  cadastro na memória, nada: ele é lido ao abrir Configurações. As telas abertas seguem o cadastro novo, e a parte que a
+  central mudou por último ganha o carimbo "Atualizado pela central em …".
 
 ## Histórico de atendimentos
 
@@ -1091,7 +1224,7 @@ src/
     estatisticas.tsx   Estatísticas: o total, a chegada no horário e os quatro gráficos de 12 meses (/me/stats)
     elo.tsx            Meu elo: a medalha, risco, o que falta para a próxima faixa, números, o que pesou e "Como funciona"
     conta.tsx          Sincronização (a rota continua /conta): sincronização, fila, avisos recusados, rastreamento, notificações e aparelho (?secao=)
-    configuracoes/     Configurações: index.tsx (o menu: os 3 grupos de TECH_SECTION_GROUPS e o App); dados pessoais e cadastrais (foto, dados-pessoais, endereco, contato, biografia); financeiros e empresariais (empresa, recebimento; pix só redireciona para recebimento); perfil profissional (disponibilidade, que é Dias e horários, transporte, formacao, aptidoes, ferramental); notificacoes
+    configuracoes/     Configurações: index.tsx (o menu: os 3 grupos de TECH_SECTION_GROUPS e o App); dados pessoais e cadastrais (foto, dados-pessoais, endereco, contato, documentos e documento, que inclui e edita uma certificação ou um documento pessoal, biografia); financeiros e empresariais (empresa, recebimento; pix só redireciona para recebimento); perfil profissional (disponibilidade, que é Dias e horários, transporte, curriculo, formacao, areas, que é Áreas de atuação, aptidoes, ferramental); notificacoes
     meu-cadastro.tsx   só redireciona para /configuracoes (links antigos)
     termo-rastreamento.tsx  termo de ciência do rastreamento (LGPD)
     privacidade.tsx    Aviso de privacidade (LGPD), só leitura; abrir grava a versão vista pelo técnico
@@ -1113,7 +1246,7 @@ src/
     offer/OfferHero.tsx  topo da oferta: o desenho de mapa da área com o chip bairro · cidade
     RoundBackButton.tsx  voltar redondo das telas sem o cabeçalho nativo (a oferta)
     billing/           aba Faturamento: BillingView (a aba), BillingTotals, PixRow (a forma de recebimento preferencial), BillingMonthCard, StateIcon, SituationBox, OtherMonth ("Outro mês"), MonthEarnings (o mês) e HideValuesButton (o olho)
-    settings/          peças de Configurações: ChoiceChips, CheckCard, Checkbox, DayCard, SkillSheet, EducationSheet, MonthField, FormSheet, FixedFooter, OfflineNotice, ProfileGate, ProfileFormScreen, PasswordSheet (a folha da senha atual, com título e botão por ação), PasswordField (o campo Senha atual), PayoutMethodSheet (chave PIX e conta), PeriodSheet (indisponibilidade), VehicleSheet (veículo), EmailPendingBox (troca de e-mail esperando o link), CadastroUnavailable (o aviso com a API de antes do cadastro V2) e SavingStatus
+    settings/          peças de Configurações: ChoiceChips, CheckCard, Checkbox, DayCard, SkillSheet ("Editar aptidão": só o nível), SkillCatalogSheet ("Adicionar aptidão": várias do catálogo, com um nível), EducationSheet, MonthField, FormSheet, FixedFooter, OfflineNotice, ProfileGate, ProfileFormScreen, PasswordSheet (a folha da senha atual, com título e botão por ação), PasswordField (o campo Senha atual), PayoutMethodSheet (chave PIX e conta), PeriodSheet (indisponibilidade), VehicleSheet (veículo), EmailPendingBox (troca de e-mail esperando o link), FileField (o arquivo do documento e do currículo: escolher, tirar foto, da galeria, abrir e trocar), CentralStamp ("Atualizado pela central em …"), CadastroUnavailable (o aviso com a API de antes do cadastro V2 ou da gestão) e SavingStatus
   theme/theme.ts       paleta Maxx Field, claro/escuro, preferência do técnico (viz1 e vizGrid: os gráficos)
   theme/fonts.ts       Manrope (pesos 400–700) e o mapeamento de fontWeight para a família
   lib/
@@ -1121,16 +1254,20 @@ src/
     account.ts         /auth/me e troca de senha
     auth.ts            login, Sair e o pedido do "Esqueci minha senha" (requestPasswordReset)
     forgotPassword.ts  Esqueci minha senha: textos, o que o pedido deu (forgotOutcome) e o e-mail que o login entrega à tela pela memória (puro, com sonda)
-    profile.ts         o cadastro só na memória (GET/PATCH /me/profile, com o perfil técnico; hasCadastroV2), as gravações em fila (writeProfile: o PATCH, a foto, as formas de recebimento e o link do e-mail) e a foto reduzida no aparelho (expo-image-manipulator)
+    profile.ts         o cadastro só na memória (GET/PATCH /me/profile, com o perfil técnico e os documentos; hasCadastroV2 e hasCadastroE2), as gravações em fila (writeProfile: o PATCH, a foto, as formas de recebimento, o link do e-mail e os documentos), a releitura quando a central muda o cadastro (profileChangedElsewhere, pelo me.profile_changed) e a foto reduzida no aparelho (expo-image-manipulator)
     profileForm.ts useProfileForm.ts  telas do cadastro em Configurações (Dados pessoais, Endereço e CEP, Contato e e-mail, Mini biografia, Dados empresariais e o veículo): as regras e os resumos (puro, com sonda) e o estado do formulário, com a pergunta antes de enviar ("Confira o CPF")
     cep.ts             busca de CEP do Endereço (GET /public/cep, logado): achou e não achou na memória até a troca de sessão; nunca lança
     payoutMethods.ts   formas de recebimento: as rotas /me/profile/payout-methods, com a senha, na fila das gravações
     payoutForm.ts banks.ts  a folha da chave PIX e da conta, a próxima preferencial, os textos e quando reler a lista depois de uma falha (payoutListStale) (puro, com sonda); os 29 bancos sugeridos, com o código de compensação (conferir na lista do STR do Banco Central)
     unavailability.ts  indisponibilidade: a folha do período, o corpo do PATCH e o resumo de Dias e horários (puro, com sonda)
     avatarFlow.ts      Foto do perfil: tirar, escolher, remover, o andamento e a recuperação no Android
-    technicalProfile.ts  perfil profissional: o estado das telas, a trava das listas (Aptidões, Formação, Formas de recebimento e Indisponibilidade), o aviso UNAVAILABLE e os catálogos na memória (ferramental e sugestões de aptidão)
-    techProfileForm.ts  regras do perfil técnico e o redutor do salvar ao tocar (puro, com sonda)
-    autoSave.ts        salvar ao tocar dos turnos (Dias e horários), do Transporte e do Ferramental (0,6 s, um envio por vez)
+    documents.ts       documentos e currículo: as rotas /me/profile/documents (enviar, substituir, editar, excluir e o link de 30 min), na fila das gravações do cadastro
+    documentRules.ts   regras dos documentos e do currículo: o tipo e o tamanho do arquivo, o formulário, os campos do envio e da troca, o PATCH só do que mudou, os blocos e os resumos das linhas do menu (puro, com sonda)
+    documentFile.ts pickedFile.ts  o arquivo do documento e do currículo: o seletor do sistema, a câmera ou a galeria, a cópia em cache/documentos/<uuid>/ e a limpeza; pickedFile.web.ts com <input type="file">
+    resumeFlow.ts      Currículo: escolher já envia, excluir, o andamento (a tela e a linha do menu) e a recuperação da foto no Android
+    technicalProfile.ts  perfil profissional e as telas da gestão: o estado das telas (com o que cada uma pede a mais do cadastro, como hasCadastroE2), a trava das listas (Aptidões, Formação, Formas de recebimento, Indisponibilidade e Documentos), o aviso UNAVAILABLE e os catálogos na memória (ferramental, aptidões e áreas de atuação)
+    techProfileForm.ts  regras do perfil técnico (as aptidões do catálogo, a busca, o corpo pelo id ou pelo nome e o carimbo da central) e o redutor do salvar ao tocar (puro, com sonda)
+    autoSave.ts        salvar ao tocar dos turnos (Dias e horários), do Transporte, das Áreas de atuação e do Ferramental (0,6 s, um envio por vez)
     logout.ts          o Sair do Perfil: confirmação, "Enviar e sair" e o andamento
     navigation.ts      openSync (a Sincronização com ?secao=) e openTicketAnywhere (a OS do aparelho ou da central)
     syncSummary.ts     o resumo da linha Sincronização (Perfil e Configurações)
@@ -1153,12 +1290,12 @@ src/
     visitReminders.ts  lembretes da visita (1 dia, 1h40 e 10 min antes): plano e textos, sem import nativo
     onsiteAlerts.ts    notificações locais do tempo na loja
     backgroundSync.ts  sincronização fora da tela (jornada e tarefa periódica); .web.ts sem efeito
-    sync.ts            motor de sync, fila, fotos, gatilhos
+    sync.ts            motor de sync, fila, fotos, gatilhos (o me.profile_changed só relê o cadastro, sem rodada)
     offers.ts          ofertas de OS: lista guardada, prazo pelo relógio do servidor, "Escopo lido" (com a hora que vai no aceite) e avisos
     invoices.ts        notas fiscais: /me/invoices (lista guardada por competência, envio, exclusão, abrir arquivo) e a versão que relê o Faturamento
     invoiceFile.ts     arquivo da nota: seletor do sistema ou foto, cópia no cache; .web.ts com <input type="file">
     level.ts           Meu elo: o elo guardado (kv my_level), leitura nas telas, comemoração da subida (com a medalha) e datas
-    realtime.ts        WebSocket
+    realtime.ts        WebSocket (os eventos das OS e o me.profile_changed, só deste técnico)
     sla.ts             porta de backend/app/services/sla.py::compute_sla_status
     device.ts          POST/DELETE /devices (o servidor diz se o push chega: live ou simulated)
 tests/                 sondas das regras puras (node:test); resolve-ts.mjs registra o gancho que resolve "./masks" para "./masks.ts"; stubs/ tem os dublês (SecureStore, API, React, Expo) da sonda que roda session.ts e profile.ts de verdade
@@ -1170,7 +1307,10 @@ Saíram nesta versão: `components/EarningsView.tsx` (virou `components/billing/
 `billing/PixRow.tsx`) e o formulário de `app/meu-cadastro.tsx` (virou `app/configuracoes/`). No cadastro V2
 (25/11/2026), a tela Chave PIX (`app/configuracoes/pix.tsx`) virou só um redirecionamento para Formas de recebimento
 (`recebimento.tsx`), e saíram de `profileForm.ts` as regras dela (`PIX_SECTION`, `reviewPix`, `pixSummary`, `NO_PIX`) e
-o `NAME_SECTION` (Dados pessoais agora é o `PERSONAL_SECTION`, com o nome, o CPF, o RG e o nascimento).
+o `NAME_SECTION` (Dados pessoais agora é o `PERSONAL_SECTION`, com o nome, o CPF, o RG e o nascimento). Na gestão
+(26/11/2026), as aptidões passaram a vir do catálogo da central: saíram de `techProfileForm.ts` o `skillProblem` e o
+`suggestionsFor` e de `technicalProfile.ts` o `useSkillSuggestions` e o `reloadSkillSuggestions` (as sugestões da
+ficha), no lugar de `useSkillCatalog`, `skillsAdd`, `skillKey` e `skillsBody`.
 
 ## Verificações
 

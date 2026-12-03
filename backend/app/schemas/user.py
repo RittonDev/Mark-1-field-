@@ -84,7 +84,9 @@ class UserUpdate(BaseModel):
 class AssignableUser(BaseModel):
     """Quem pode ser escolhido na OS (só com acesso ao app), com a carga atual. Técnico Inativo ou
     Bloqueado vem com a situação e o motivo (a web mostra e não deixa escolher); os períodos de
-    indisponibilidade que não terminaram vêm para a web avisar quando a visita cai num deles."""
+    indisponibilidade que não terminaram vêm para a web avisar quando a visita cai num deles. Com
+    `?all=true` vêm também os sem acesso ao app (`app_access` falso): corrigir quem atendeu uma OS
+    resolvida ou fechada."""
 
     id: uuid.UUID
     name: str
@@ -96,6 +98,8 @@ class AssignableUser(BaseModel):
     # Só fora de Ativo.
     operational_reason: str | None = None
     unavailability: list[UnavailabilityPeriodOut] = []
+    # O acesso ao app (users.is_active).
+    app_access: bool = True
 
 
 class TeamOut(ORMModel):

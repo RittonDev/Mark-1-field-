@@ -9,9 +9,13 @@ import { PriorityBadge, StatusBadge } from "@/components/badges";
 import { CompanyProfileCard } from "@/components/CompanyProfileCard";
 import { FieldRulesCard } from "@/components/FieldRulesCard";
 import { NoAccess } from "@/components/NoAccess";
+import { IntegrationCard } from "@/components/settings/IntegrationCard";
+import { LevelRulesCard } from "@/components/settings/LevelRulesCard";
+import { LevelRulesHistory } from "@/components/settings/LevelRulesHistory";
+import { OsCatalogCard } from "@/components/settings/OsCatalogCard";
 import { ActiveState, FieldError, fold, RowEditButton, useLeaveGuard } from "@/components/settings/shared";
 import { TagRulesCard } from "@/components/settings/TagRulesCard";
-import { ToolCatalogCard } from "@/components/settings/ToolCatalogCard";
+import { TechCatalogCard } from "@/components/settings/TechCatalogCard";
 import { useToast } from "@/components/Toaster";
 import { UnproductiveReasonsCard } from "@/components/UnproductiveReasonsCard";
 import { ViolationReasonsCard } from "@/components/ViolationReasonsCard";
@@ -49,11 +53,14 @@ const SECTIONS = [
   { id: "empresa", label: "Empresa" },
   { id: "campo", label: "Campo" },
   { id: "tecnicos", label: "Técnicos" },
+  { id: "elo", label: "Elo" },
   { id: "sla", label: "SLA" },
   { id: "categorias", label: "Categorias" },
   { id: "etiquetas", label: "Etiquetas" },
   { id: "motivos", label: "Motivos" },
   { id: "status", label: "Status" },
+  { id: "atendimento", label: "Atendimento" },
+  { id: "integracao", label: "Integração" },
 ];
 
 /** Número inteiro digitado (vazio, com vírgula ou ponto vira NaN). */
@@ -688,7 +695,7 @@ export default function SettingsPage() {
     <div className="mx-auto max-w-6xl">
       <PageHeader
         title="Configurações"
-        description="Dados da empresa, regras de campo, ferramental dos técnicos, SLA, categorias, etiquetas automáticas, motivos e fluxo de status."
+        description="Dados da empresa, regras de campo, catálogos dos técnicos, elo, SLA, categorias, etiquetas automáticas, motivos e fluxo de status."
       />
       {!canEdit ? (
         <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-ink-muted shadow-elev-1">
@@ -709,8 +716,15 @@ export default function SettingsPage() {
           <FieldRulesCard readOnly={!canEdit} />
           <KmRateNote />
         </section>
-        <section id="tecnicos" className="scroll-mt-28">
-          <ToolCatalogCard readOnly={!canEdit} />
+        <section id="tecnicos" className="flex scroll-mt-28 flex-col gap-4">
+          <TechCatalogCard kind="areas" readOnly={!canEdit} />
+          <TechCatalogCard kind="skills" readOnly={!canEdit} />
+          <TechCatalogCard kind="tools" readOnly={!canEdit} />
+        </section>
+        {/* Elo por pontos: quem altera e aprova vem da API (can_edit: supervisor ou administrador com Editar). */}
+        <section id="elo" className="flex scroll-mt-28 flex-col gap-4">
+          <LevelRulesCard />
+          <LevelRulesHistory />
         </section>
         <section id="sla" className="scroll-mt-28">
           <SlaCard editable={isAdmin} />
@@ -727,6 +741,14 @@ export default function SettingsPage() {
         </section>
         <section id="status" className="scroll-mt-28">
           <StatusFlowCard />
+        </section>
+        {/* Cadastros da integração (o id vai na OS pela API) e a própria API, que só o administrador altera. */}
+        <section id="atendimento" className="flex scroll-mt-28 flex-col gap-4">
+          <OsCatalogCard kind="agreements" readOnly={!canEdit} />
+          <OsCatalogCard kind="taskTypes" readOnly={!canEdit} />
+        </section>
+        <section id="integracao" className="scroll-mt-28">
+          <IntegrationCard isAdmin={isAdmin} />
         </section>
       </div>
     </div>

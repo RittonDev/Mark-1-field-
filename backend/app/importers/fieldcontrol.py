@@ -63,6 +63,7 @@ from app.models import (
     QuoteItemCatalog,
     ServiceType,
     Ticket,
+    TicketActivityBackfill,
     TicketAttachment,
     TicketComment,
     TicketEvent,
@@ -666,6 +667,24 @@ class Report:
 
 
 WIPE_SQL = [
+    # O livro de pontos do elo é imutável (o gatilho recusa DELETE) e as FKs dele são RESTRICT:
+    # sai primeiro, por TRUNCATE (não dispara gatilho de linha).
+    ("technician_level_entries", "TRUNCATE technician_level_entries"),
+    # A abertura do elo e as atividades das OS (o registro antes das atividades, pelo RESTRICT;
+    # tudo antes de tickets e users).
+    ("level_opening_records", "DELETE FROM level_opening_records"),
+    ("level_opening_reviews", "DELETE FROM level_opening_reviews"),
+    ("level_openings", "DELETE FROM level_openings"),
+    ("ticket_activities", "DELETE FROM ticket_activities"),
+    ("ticket_activity_backfill", "DELETE FROM ticket_activity_backfill"),
+    # O elo volta a inativo (regras e aprovações ficam; quem reimporta ativa de novo), com a versão
+    # seguinte: o cartão de Configurações › Elo recria o formulário.
+    (
+        "level.rules",
+        "UPDATE system_settings SET value = value || jsonb_build_object("
+        "'activated_at', null, 'activated_by', null, "
+        "'version', (value->>'version')::int + 1) WHERE key = 'level.rules'",
+    ),
     ("ticket_part_requests", "DELETE FROM ticket_part_requests"),
     ("quotes", "DELETE FROM quotes"),
     ("ticket_expenses", "DELETE FROM ticket_expenses"),
@@ -694,11 +713,12 @@ WIPE_SQL = [
 
 
 async def wipe_demo(db: AsyncSession) -> dict[str, int]:
-    """Apaga os dados de demonstração (mantém admins, equipes, categorias e configurações)."""
+    """Apaga os dados de demonstração (mantém admins, equipes, categorias e configurações). O
+    TRUNCATE não conta linhas (o asyncpg dá −1): fica 0."""
     out: dict[str, int] = {}
     for table, sql in WIPE_SQL:
         result = await db.execute(text(sql))
-        out[table] = result.rowcount or 0  # type: ignore[attr-defined]
+        out[table] = max(result.rowcount or 0, 0)  # type: ignore[attr-defined]
     return out
 
 
@@ -1324,6 +1344,13 @@ class Importer:
 
         async def flush(rows: dict[str, list[dict[str, Any]]]) -> None:
             await self.bulk(Ticket, rows["tickets"])
+            # A marca do histórico (Elo, Etapa 2): as atividades destas OS são montadas pelos
+            # eventos (services/ticket_activities_history.py), no lote ou na 1ª escrita. A OS
+            # pulada por já existir não é marcada.
+            marks = [{"ticket_id": row["id"]} for row in rows["tickets"]]
+            if marks:
+                await self.bulk(TicketActivityBackfill, marks)
+                self.report.add("tickets", "activities_marked", len(marks))
             await self.bulk(TicketEvent, rows["events"])
             await self.bulk(TicketWorklog, rows["worklogs"])
             await self.bulk(TicketAttachment, rows["attachments"])

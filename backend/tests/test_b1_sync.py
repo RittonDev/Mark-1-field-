@@ -1,25 +1,39 @@
-"""Sincronização do app do técnico: lote robusto, idempotência, resposta enxuta, revogação,
-paginação do pull e registro do aparelho para o push."""
+"""Sincronização do app do técnico: lote robusto, idempotência, resposta enxuta, impasse que devolve
+o lote inteiro (503), revogação, paginação do pull e registro do aparelho para o push."""
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.api.routes import sync as sync_routes
 from app.core.config import settings
 from app.core.enums import DevicePlatform
+from app.main import CONCURRENT_WRITE
 from app.models import DeviceToken, SyncOperation
 from app.services import parts, sync
+from app.services import tickets as tickets_svc
 from tests.conftest import World, requires_db
 from tests.test_api import create, transition
+from tests.test_offers import capture
 
 pytestmark = requires_db
 
 API = settings.API_PREFIX
+
+
+class _DriverError(Exception):
+    """O erro do driver como o adaptador do asyncpg entrega: com o SQLSTATE em `sqlstate`."""
+
+    def __init__(self, message: str, sqlstate: str) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
 
 
 def op(ticket_id: str, kind: str, payload: dict, **extra: object) -> dict:
@@ -94,6 +108,81 @@ async def test_failed_operation_keeps_the_events_of_the_ones_applied(
     assert res["results"][1]["error"] == sync.UNEXPECTED
     assert {r["ticket"]["status"] for r in res["results"]} == {"en_route"}
     assert res["results"][0]["ticket"]["unproductive_count"] == 0
+
+
+async def test_deadlock_sends_the_whole_batch_back(
+    client: AsyncClient,
+    world: World,
+    engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Impasse (40P01) ou falha de serialização (40001) com outra gravação numa operação: o push
+    inteiro responde 503 CONCURRENT_WRITE e nada fica gravado (nem a operação anterior do mesmo
+    lote, com a atividade dela, nem o registro das operações, nem aviso em tempo real). Como
+    "rejected", o app descartaria a ação; com o 503, mantém a fila (SERVER_DOWN em
+    mobile/src/lib/sync.ts) e reenvia o lote, que entra inteiro. Outro erro do banco continua
+    recusando só aquela operação."""
+    th = world.tech.headers
+    one = await create(client, world, assignee_id=str(world.tech.user.id))
+    two = await create(client, world, title="Outra", assignee_id=str(world.tech.user.id))
+    real = tickets_svc.transition_ticket
+    collision = {"sqlstate": "40P01"}
+    applied: list[str] = []
+
+    async def collide(db: Any, ticket: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(ticket.id) == two["id"]:
+            error = _DriverError("outra gravação ao mesmo tempo", collision["sqlstate"])
+            raise OperationalError("UPDATE tickets", {}, error)
+        done = await real(db, ticket, *args, **kwargs)
+        applied.append(str(ticket.id))
+        return done
+
+    monkeypatch.setattr(tickets_svc, "transition_ticket", collide)
+    published = capture(monkeypatch)
+    caplog.set_level(logging.INFO)
+    batch = [op(t["id"], "transition", {"to_status": "en_route"}) for t in (one, two)]
+    for sqlstate in ("40P01", "40001"):
+        collision["sqlstate"] = sqlstate
+        applied.clear()
+        caplog.clear()
+        r = await client.post(f"{API}/sync/push", json={"operations": batch}, headers=th)
+        assert (r.status_code, r.json()) == (503, {"detail": CONCURRENT_WRITE}), sqlstate
+        assert applied == [one["id"]]  # a 1ª entrou antes do impasse e saiu junto
+        assert published == []
+        # Nada de "Falha ao aplicar a operação": não virou recusa.
+        assert not any(rec.name == sync.__name__ for rec in caplog.records)
+        warnings = [rec.getMessage() for rec in caplog.records if rec.name == "maxxchamados"]
+        assert warnings == [
+            f"Gravação desfeita pelo banco (SQLSTATE {sqlstate}) em POST {API}/sync/push"
+        ]
+        async with engine.connect() as conn:
+            assert await conn.scalar(select(func.count()).select_from(SyncOperation)) == 0
+            statuses = (await conn.execute(text("SELECT DISTINCT status FROM tickets"))).all()
+            assert [row[0] for row in statuses] == ["assigned"]
+            moved = await conn.scalar(
+                text(
+                    "SELECT (SELECT count(*) FROM ticket_events WHERE to_value = 'en_route')"
+                    " + (SELECT count(*) FROM ticket_activities WHERE en_route_at IS NOT NULL)"
+                )
+            )
+            assert moved == 0
+
+    # O app reenvia o mesmo lote (a fila ficou): sem o impasse, as duas entram (nada "duplicate").
+    monkeypatch.setattr(tickets_svc, "transition_ticket", real)
+    res = await push(client, th, *batch)
+    assert [x["status"] for x in res["results"]] == ["applied", "applied"]
+    assert {x["ticket"]["status"] for x in res["results"]} == {"en_route"}
+
+    # Outro erro do banco (comando cancelado, 57014): só a operação dele volta recusada.
+    monkeypatch.setattr(tickets_svc, "transition_ticket", collide)
+    collision["sqlstate"] = "57014"
+    res = await push(
+        client, th, *(op(t["id"], "transition", {"to_status": "in_progress"}) for t in (one, two))
+    )
+    assert [x["status"] for x in res["results"]] == ["applied", "rejected"]
+    assert res["results"][1]["error"] == sync.UNEXPECTED
+    assert [x["ticket"]["status"] for x in res["results"]] == ["in_progress", "en_route"]
 
 
 async def test_operation_recorded_by_another_send_is_duplicate(

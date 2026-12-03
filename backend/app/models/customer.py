@@ -1,11 +1,15 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import Boolean, Float, ForeignKey, String, Text
+from sqlalchemy import Boolean, Float, ForeignKey, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, Timestamps, UUIDPrimaryKey
+
+# Um local principal por cliente (índice único parcial; a migração f4a6c8e0b2d5 tem cópias).
+PRIMARY_INDEX = "uq_locations_primary"
+PRIMARY_WHERE = "is_primary"
 
 
 class Customer(UUIDPrimaryKey, Timestamps, Base):
@@ -41,6 +45,9 @@ class Location(UUIDPrimaryKey, Timestamps, Base):
     """Local de atendimento (site / filial / andar) com coordenadas para o técnico de campo."""
 
     __tablename__ = "locations"
+    __table_args__ = (
+        Index(PRIMARY_INDEX, "customer_id", unique=True, postgresql_where=text(PRIMARY_WHERE)),
+    )
 
     customer_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("customers.id", ondelete="CASCADE"), index=True
@@ -65,5 +72,8 @@ class Location(UUIDPrimaryKey, Timestamps, Base):
     contacts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default="[]")
     # Origem (Field Control): id, data de cadastro, territórios.
     legacy: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Local principal do cliente (um por cliente): a integração usa quando a OS vem sem local.
+    # Marcar um desmarca o anterior na mesma transação (services/location_primary.py).
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     customer: Mapped[Customer] = relationship(lazy="selectin")

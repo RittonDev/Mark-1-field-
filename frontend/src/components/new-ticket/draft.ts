@@ -31,6 +31,11 @@ export interface NewTicketForm {
   requester_name: string;
   requester_contact: string;
   visit_note: string;
+  /**
+   * Prazo da OS ("AAAA-MM-DD"), em "Mais detalhes". Opcional: o rascunho guardado antes do campo volta sem ele (a
+   * versão do rascunho não muda; leia com draftDeadline).
+   */
+  deadline_at?: string;
 }
 
 export interface NewTicketDraft {
@@ -144,8 +149,21 @@ export function isFilled(d: NewTicketDraft): boolean {
       d.serviceType ||
       !d.tagsAuto ||
       d.formIds.length ||
-      d.helperIds.length,
+      d.helperIds.length ||
+      draftDeadline(d),
   );
+}
+
+/**
+ * O Prazo do rascunho no formato do campo de data ("AAAA-MM-DD"); o rascunho de antes do campo (sem ele) ou com um
+ * valor que não é data dá vazio.
+ */
+export function draftDeadline(d: NewTicketDraft): string {
+  const value: unknown = (d.form as Partial<NewTicketForm>).deadline_at;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+  const [y, m, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(y, m - 1, day));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === day ? value : "";
 }
 
 /** "0123 · LOJA CENTRO": o código (quando há) e o nome da localização. */

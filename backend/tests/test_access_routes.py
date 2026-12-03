@@ -120,6 +120,14 @@ GUARDED: dict[tuple[str, str], tuple[tuple[str, ...], str] | tuple[tuple[str, ..
     ("POST", "/technicians/{user_id}/operational-status"): (("base.technicians",), E),
     ("POST", "/technicians/{user_id}/email-verification"): (("base.technicians",), E),
     ("POST", "/technicians/{user_id}/password-reset-link"): (("base.technicians",), E),
+    # Gestão (Entrega 2): documentos e avaliações na ficha (o anexo interno pede Editar também
+    # para ler, no serviço).
+    ("GET", "/technicians/{user_id}/documents"): (("base.technicians",), V),
+    ("POST", "/technicians/{user_id}/documents"): (("base.technicians",), E),
+    ("POST", "/technicians/{user_id}/documents/{document_id}/replace"): (("base.technicians",), E),
+    ("PATCH", "/technicians/{user_id}/documents/{document_id}"): (("base.technicians",), E),
+    ("DELETE", "/technicians/{user_id}/documents/{document_id}"): (("base.technicians",), E),
+    ("GET", "/technicians/{user_id}/ratings"): (("base.technicians",), V),
     ("GET", "/onboarding/invites"): (("base.onboarding",), V),
     ("GET", "/onboarding/applications"): (("base.onboarding",), V),
     ("GET", "/onboarding/applications/pending-count"): (("base.onboarding",), V),
@@ -165,9 +173,37 @@ GUARDED: dict[tuple[str, str], tuple[tuple[str, ...], str] | tuple[tuple[str, ..
     ("PUT", "/settings/expenses"): (("setup.settings",), E),
     ("PUT", "/settings/field"): (("setup.settings",), E),
     ("PUT", "/ticket-tag-rules"): (("setup.settings",), E),
-    # Ferramental dos técnicos (Configurações › Técnicos): incluir, renomear e desativar.
+    # Elo por pontos (Etapa 1): Configurações › Elo. Lê quem tem Configurações; grava e aprova
+    # Configurações em Editar, só administrador ou supervisor.
+    ("GET", "/level-rules"): (("setup.settings",), V),
+    ("GET", "/level-rules/history"): (("setup.settings",), V),
+    ("PUT", "/level-rules"): (("setup.settings",), E, MANAGER),
+    ("POST", "/level-rules/approve"): (("setup.settings",), E, MANAGER),
+    # Elo por pontos (Etapa 2): abertura pelo histórico. Lê quem tem Configurações e Técnicos
+    # (este no serviço); prepara com Configurações em Editar; revisa e ativa com Configurações em
+    # Editar e Técnicos (no serviço); só administrador ou supervisor.
+    ("GET", "/level-opening"): (("setup.settings",), V),
+    ("GET", "/level-opening/records"): (("setup.settings",), V),
+    ("POST", "/level-opening/prepare"): (("setup.settings",), E, MANAGER),
+    ("POST", "/level-opening/reviews"): (("setup.settings",), E, MANAGER),
+    ("POST", "/level-opening/activate"): (("setup.settings",), E, MANAGER),
+    # Catálogos de Configurações › Técnicos (Ferramental, Áreas de atuação e Aptidões): incluir,
+    # renomear, desativar e excluir só o que nunca foi usado.
     ("POST", "/technician-tools"): (("setup.settings",), E),
     ("PATCH", "/technician-tools/{tool_id}"): (("setup.settings",), E),
+    ("DELETE", "/technician-tools/{tool_id}"): (("setup.settings",), E),
+    ("POST", "/technician-areas"): (("setup.settings",), E),
+    ("PATCH", "/technician-areas/{area_id}"): (("setup.settings",), E),
+    ("DELETE", "/technician-areas/{area_id}"): (("setup.settings",), E),
+    ("POST", "/technician-skills"): (("setup.settings",), E),
+    ("PATCH", "/technician-skills/{skill_id}"): (("setup.settings",), E),
+    ("DELETE", "/technician-skills/{skill_id}"): (("setup.settings",), E),
+    # Integração no formato do Field Control: acordos de atendimento e tipos de atividade
+    # (incluir, renomear e desativar).
+    ("POST", "/service-agreements"): (("setup.settings",), E),
+    ("PATCH", "/service-agreements/{agreement_id}"): (("setup.settings",), E),
+    ("POST", "/task-types"): (("setup.settings",), E),
+    ("PATCH", "/task-types/{task_type_id}"): (("setup.settings",), E),
 }
 
 # Consultas compartilhadas: toda a gestão (nunca por tela).
@@ -197,6 +233,9 @@ SHARED = {
     ("GET", "/settings/expenses"),
     ("GET", "/portal/inbox-count"),
     ("GET", "/access/catalog"),
+    # Acordos de atendimento e tipos de atividade (o editor da OS e Configurações leem).
+    ("GET", "/service-agreements"),
+    ("GET", "/task-types"),
 }
 
 # Núcleo da gestão (sem tela): o gate da gestão mais a visibilidade de filas.
@@ -213,6 +252,8 @@ CORE = {
     ("GET", "/tickets/{ticket_id}/comments"),
     ("POST", "/tickets/{ticket_id}/comments"),
     ("GET", "/tickets/{ticket_id}/events"),
+    # Atividades (visitas) da OS, aba do editor (Elo por pontos, Etapa 2).
+    ("GET", "/tickets/{ticket_id}/activities"),
     ("DELETE", "/attachments/{attachment_id}"),
     ("GET", "/tickets/{ticket_id}/forms/suggestions"),
     ("POST", "/tickets/{ticket_id}/forms"),
@@ -222,6 +263,10 @@ CORE = {
     ("PATCH", "/part-requests/{request_id}"),
     ("POST", "/tickets/{ticket_id}/report-link/rotate"),
     ("DELETE", "/tickets/{ticket_id}/report-link"),
+    # Avaliação do cliente registrada pela central na OS concluída (a fila vale).
+    ("GET", "/tickets/{ticket_id}/ratings"),
+    ("PUT", "/tickets/{ticket_id}/ratings/{technician_id}"),
+    ("DELETE", "/tickets/{ticket_id}/ratings/{technician_id}"),
     # Cadastro operacional que o analista mantém pela API desde antes (fora da matriz).
     ("POST", "/unproductive-reasons"),
     ("PATCH", "/unproductive-reasons/{reason_id}"),
@@ -258,8 +303,10 @@ OTHER: dict[tuple[str, str], str] = {
     # Equipe (gestão e técnico)
     ("GET", "/settings/field"): "SU",
     ("GET", "/unproductive-reasons"): "SU",
-    # O catálogo do ferramental: o técnico recebe só as ativas (o app marca no perfil técnico).
+    # Os catálogos do perfil técnico: o técnico recebe só os ativos (o app escolhe neles).
     ("GET", "/technician-tools"): "SU",
+    ("GET", "/technician-areas"): "SU",
+    ("GET", "/technician-skills"): "SU",
     ("POST", "/tickets/{ticket_id}/take"): "SU",
     ("GET", "/tickets/{ticket_id}/worklogs"): "SU",
     ("POST", "/tickets/{ticket_id}/worklogs"): "SU",
@@ -276,6 +323,11 @@ OTHER: dict[tuple[str, str], str] = {
     ("PATCH", "/access/profiles/{profile_id}"): "ADMIN",
     ("POST", "/access/profiles/{profile_id}/reset"): "ADMIN",
     ("DELETE", "/access/profiles/{profile_id}"): "ADMIN",
+    # API de integração no formato do Field Control: liga/desliga e as chaves.
+    ("GET", "/integration"): "ADMIN",
+    ("PUT", "/integration"): "ADMIN",
+    ("POST", "/integration/keys"): "ADMIN",
+    ("POST", "/integration/keys/{key_id}/revoke"): "ADMIN",
     # App do técnico
     ("POST", "/tracking/consent"): "TECHNICIAN",
     ("DELETE", "/tracking/consent"): "TECHNICIAN",
@@ -299,6 +351,12 @@ OTHER: dict[tuple[str, str], str] = {
     ("PUT", "/me/profile/payout-methods/{method_id}"): "TECHNICIAN",
     ("POST", "/me/profile/payout-methods/{method_id}/preferred"): "TECHNICIAN",
     ("POST", "/me/profile/payout-methods/{method_id}/remove"): "TECHNICIAN",
+    # Documentos do próprio técnico (nunca o anexo interno) e o link de 30 min de cada um.
+    ("POST", "/me/profile/documents"): "TECHNICIAN",
+    ("POST", "/me/profile/documents/{document_id}/replace"): "TECHNICIAN",
+    ("PATCH", "/me/profile/documents/{document_id}"): "TECHNICIAN",
+    ("DELETE", "/me/profile/documents/{document_id}"): "TECHNICIAN",
+    ("GET", "/me/profile/documents/{document_id}/link"): "TECHNICIAN",
     # Notas fiscais (o próprio técnico, na aba Faturamento)
     ("GET", "/me/invoices"): "TECHNICIAN",
     ("GET", "/me/invoices/payouts"): "TECHNICIAN",
@@ -323,6 +381,11 @@ OTHER: dict[tuple[str, str], str] = {
     ("GET", "/public/onboarding/catalog"): "PUB",
     ("GET", "/public/onboarding/{token}"): "PUB",
     ("POST", "/public/onboarding/{token}"): "PUB",
+    # Os arquivos da ficha já enviada (o upload_token de 2 h vem no corpo) e o download dos
+    # documentos por link assinado.
+    ("POST", "/public/onboarding-documents"): "PUB",
+    ("POST", "/public/onboarding-documents/{document_id}/remove"): "PUB",
+    ("GET", "/technician-documents/{file_id}/download"): "PUB",
     ("GET", "/onboarding/applications/{application_id}/photo"): "PUB",
     ("GET", "/public/quotes/{token}"): "PUB",
     ("POST", "/public/quotes/{token}/approve"): "PUB",
@@ -338,6 +401,9 @@ OTHER: dict[tuple[str, str], str] = {
     ("POST", "/auth/password-reset/check"): "PUB",
     ("POST", "/auth/password-reset"): "PUB",
     ("POST", "/auth/verify-email"): "PUB",
+    # Integração no formato do Field Control: sem login, com a chave no X-Api-Key (a dependência
+    # integration_caller; tests/test_integration_orders.py confere).
+    ("POST", "/orders"): "PUB",
     ("WS", "/ws"): "WS",
 }
 
@@ -441,10 +507,15 @@ def test_other_routes_keep_their_role_rules() -> None:
         assert found[key][0] == kind, (key, found[key])
 
 
+# "Elo: confirmar ocorrências" ganha as rotas nas Etapas 3 e 4 (abandono e retorno).
+NO_ROUTE_YET = {"base.level_confirm"}
+
+
 def test_every_screen_has_a_route() -> None:
     """Cada tela do catálogo protege ao menos uma rota (as só de leitura não têm "Editar")."""
     used = {item for spec in GUARDED.values() for item in spec[0]}
-    assert used == set(permissions.ITEM_KEYS)
+    assert not (used & NO_ROUTE_YET), "a tela já tem rota: tire de NO_ROUTE_YET"
+    assert used | NO_ROUTE_YET == set(permissions.ITEM_KEYS)
     for (_method, _path), (items, level, *_) in GUARDED.items():
         if level == E:
             assert all(permissions.ITEM_BY_KEY[i].levels[-1] == E for i in items)

@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { TECH_PROFILE_LIMITS } from "../src/lib/constants.ts";
 import {
+  areasLimitText,
   AUTO_SAVE_START,
   autoSaveStep,
   canCopyToWorkdays,
@@ -22,22 +24,24 @@ import {
   educationWithout,
   filterTools,
   foldName,
+  isListLimit,
   markNone,
   monthGrid,
   noneMarked,
+  overLimit,
   sameSavedTransport,
   sameSet,
   sameSlots,
   sameTransport,
   SKILL_MSG,
+  skillKey,
   skillLine,
-  skillProblem,
   skillsBody,
+  skillsLimitText,
   skillSpoken,
   skillsWith,
   skillsWithout,
   sortTools,
-  suggestionsFor,
   thisMonth,
   toggleId,
   toggleMode,
@@ -84,41 +88,78 @@ describe("nomes", () => {
   });
 });
 
+// O limite das Áreas de atuação e das Aptidões (P1 + T1 da revisão da Entrega 2): vale para as ativas e trava só o
+// incluir; a lista acima dele (itens reativados na central) grava enquanto não cresce, e o aviso diz quantos tirar.
+describe("limite das áreas e das aptidões", () => {
+  it("overLimit: 0 abaixo; 1 no limite; acima, quantos tirar para incluir outro", () => {
+    assert.equal(overLimit(0, 20), 0);
+    assert.equal(overLimit(19, 20), 0);
+    assert.equal(overLimit(20, 20), 1);
+    assert.equal(overLimit(22, 20), 3);
+    assert.equal(overLimit(31, 30), 2);
+  });
+
+  it("areasLimitText: null abaixo de 20; no limite, desmarque uma; acima, o número", () => {
+    assert.equal(TECH_PROFILE_LIMITS.areas, 20);
+    assert.equal(areasLimitText(0), null);
+    assert.equal(areasLimitText(19), null);
+    assert.equal(areasLimitText(20), "Limite de 20 áreas de atuação. Desmarque uma para marcar outra.");
+    assert.equal(areasLimitText(22), "Limite de 20 áreas de atuação. Desmarque 3 para marcar outra.");
+  });
+
+  it("skillsLimitText: null abaixo de 30; no limite, exclua uma; acima, o número", () => {
+    assert.equal(TECH_PROFILE_LIMITS.skills, 30);
+    assert.equal(skillsLimitText(29), null);
+    assert.equal(skillsLimitText(30), "Limite de 30 aptidões. Exclua uma para incluir outra.");
+    assert.equal(skillsLimitText(31), "Limite de 30 aptidões. Exclua 2 para incluir outra.");
+  });
+
+  it("acima do limite, excluir e mudar o nível mandam a lista sem crescer (o servidor aceita)", () => {
+    const mine = Array.from({ length: 31 }, (_, i) => ({
+      skill_id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      name: `Aptidão ${i + 1}`,
+      level: "basico",
+      since: "2026-11-19",
+    }));
+    const without = skillsWithout(mine, skillKey(mine[0]), true);
+    assert.equal(without.length, 30);
+    const changed = skillsWith(mine, skillKey(mine[5]), "avancado", true);
+    assert.equal(changed.length, 31);
+    assert.deepEqual(changed[5], { skill_id: mine[5].skill_id, level: "avancado" });
+  });
+
+  it("isListLimit: AREAS_LIMIT e SKILLS_LIMIT relêem o cadastro; os outros códigos, não", () => {
+    assert.equal(isListLimit("AREAS_LIMIT"), true);
+    assert.equal(isListLimit("SKILLS_LIMIT"), true);
+    for (const code of ["AREA_NOT_FOUND", "SKILL_NOT_FOUND", "SKILL_REPEATED", "SKILL_UNKNOWN_NAME", "", null, undefined]) {
+      assert.equal(isListLimit(code), false, String(code));
+    }
+  });
+});
+
+// As aptidões do catálogo (id, folha "Adicionar aptidão", busca, carimbo): tests/skill-catalog.test.mjs. Aqui, o formato
+// pelo nome (o servidor de antes da gestão) e o que vale para os dois.
 describe("aptidões", () => {
-  const mine = [{ name: "Impressoras HP" }, { name: "Linux" }];
-
-  it("skillProblem: nome repetido sem diferença de maiúsculas, acentos e espaços", () => {
-    assert.deepEqual(skillProblem({ name: "impressoras  hp", level: "basico" }, mine), { name: SKILL_MSG.repeated });
-    assert.equal(SKILL_MSG.repeated, "Você já tem esta aptidão.");
-  });
-
-  it("skillProblem: nome curto e nível faltando", () => {
-    assert.deepEqual(skillProblem({ name: "A", level: "avancado" }, mine), { name: "Informe a aptidão." });
-    assert.deepEqual(skillProblem({ name: "   ", level: null }, mine), { name: "Informe a aptidão.", level: "Escolha o nível." });
-    assert.deepEqual(skillProblem({ name: "Redes", level: null }, mine), { level: "Escolha o nível." });
-  });
-
-  it("skillProblem: válido (na edição, a própria aptidão fica fora de `others`)", () => {
-    assert.deepEqual(skillProblem({ name: "Active Directory", level: "intermediario" }, mine), {});
-    assert.deepEqual(skillProblem({ name: "Linux", level: "avancado" }, [{ name: "Impressoras HP" }]), {});
-  });
-
-  it("skillProblem e skillsBody com invisíveis: só invisíveis é vazio, com um invisível no meio é repetida (como o servidor)", () => {
-    assert.deepEqual(skillProblem({ name: "\u200B\u200B\u200B", level: "basico" }, mine), { name: SKILL_MSG.name });
-    assert.deepEqual(skillProblem({ name: "Lin\u200Bux", level: "basico" }, mine), { name: SKILL_MSG.repeated });
-    assert.deepEqual(skillsBody([{ name: "\u202ELin\u200Bux", level: "basico" }]), [{ name: "Linux", level: "basico" }]);
-  });
-
-  it("skillsBody leva só nome (limpo) e nível, sem o `since`", () => {
-    const body = skillsBody([
-      { name: " Redes  de dados ", level: "basico", since: "2026-11-19" },
-      { name: "Linux", level: "avancado", since: "2025-01-10" },
-    ]);
+  it("skillsBody pelo nome (servidor de antes da gestão): nome limpo, sem invisíveis, e nível; nunca o `since`", () => {
+    const body = skillsBody(
+      [
+        { name: " Redes  de dados ", level: "basico", since: "2026-11-19" },
+        { name: "‮Lin​ux", level: "avancado", since: "2025-01-10" },
+      ],
+      false,
+    );
     assert.deepEqual(body, [
       { name: "Redes de dados", level: "basico" },
       { name: "Linux", level: "avancado" },
     ]);
     assert.ok(body.every((item) => !("since" in item) && !("added_at" in item)));
+  });
+
+  it("skillsBody pelo catálogo: só o id e o nível (o nome é do catálogo)", () => {
+    const id = "00000000-0000-4000-8000-000000000009";
+    assert.deepEqual(skillsBody([{ skill_id: id, name: "Linux", level: "avancado", since: "2025-01-10" }], true), [
+      { skill_id: id, level: "avancado" },
+    ]);
   });
 
   const SKILLS = [
@@ -127,40 +168,30 @@ describe("aptidões", () => {
     { name: "Redes", level: "basico", since: "2025-01-10" },
   ];
 
-  it("skillsWithout: tira pelo nome sem acento e maiúsculas, sem o `since`; a que já saiu não muda nada", () => {
-    assert.deepEqual(skillsWithout(SKILLS, "impressoras  hp"), [
+  it("skillsWithout pela chave do nome (sem acento e maiúsculas), sem o `since`; a que já saiu não muda nada", () => {
+    assert.equal(skillKey({ name: "impressoras  HP" }), "nome:impressoras hp");
+    assert.deepEqual(skillsWithout(SKILLS, skillKey({ name: "impressoras  hp" }), false), [
       { name: "Linux", level: "intermediario" },
       { name: "Redes", level: "basico" },
     ]);
-    assert.deepEqual(skillsWithout(SKILLS, "Fibra óptica"), skillsBody(SKILLS));
+    assert.deepEqual(skillsWithout(SKILLS, skillKey({ name: "Fibra óptica" }), false), skillsBody(SKILLS, false));
   });
 
-  it("skillsWith: inclui no fim; na edição muda só o nível, com o nome gravado; null se a editada já saiu", () => {
-    assert.deepEqual(skillsWith(SKILLS, { name: " Fibra  óptica ", level: "basico" }), [
-      { name: "Impressoras HP", level: "avancado" },
-      { name: "Linux", level: "intermediario" },
-      { name: "Redes", level: "basico" },
-      { name: "Fibra óptica", level: "basico" },
-    ]);
-    assert.deepEqual(skillsWith(SKILLS, { name: "LINUX", level: "avancado" }, "linux"), [
+  it("skillsWith muda só o nível, com o nome gravado; null se a editada já saiu", () => {
+    assert.deepEqual(skillsWith(SKILLS, skillKey({ name: "LINUX" }), "avancado", false), [
       { name: "Impressoras HP", level: "avancado" },
       { name: "Linux", level: "avancado" },
       { name: "Redes", level: "basico" },
     ]);
-    assert.equal(skillsWith(SKILLS.slice(0, 1), { name: "Linux", level: "avancado" }, "Linux"), null);
+    assert.equal(skillsWith(SKILLS.slice(0, 1), skillKey({ name: "Linux" }), "avancado", false), null);
     assert.equal(SKILL_MSG.gone, "Esta aptidão foi excluída.");
   });
 
-  it("suggestionsFor: no máximo 12, sem as que o técnico já tem, filtrando pelo texto", () => {
-    const catalog = Array.from({ length: 16 }, (_, i) => `Sugestão ${i + 1}`);
-    assert.equal(suggestionsFor("", catalog, []).length, 12);
-    assert.deepEqual(suggestionsFor("", catalog, [], 3), ["Sugestão 1", "Sugestão 2", "Sugestão 3"]);
-
-    const printers = ["Impressoras HP", "Impressoras Brother", "Linux", "Câmeras Hikvision", "impressoras hp"];
-    assert.deepEqual(suggestionsFor("impress", printers, []), ["Impressoras HP", "Impressoras Brother"]);
-    assert.deepEqual(suggestionsFor("", printers, ["IMPRESSORAS HP", "linux"]), ["Impressoras Brother", "Câmeras Hikvision"]);
-    assert.deepEqual(suggestionsFor("CAMERAS", printers, []), ["Câmeras Hikvision"]);
-    assert.deepEqual(suggestionsFor("xyz", printers, []), []);
+  it("o texto livre saiu: nada de skillProblem, suggestionsFor nem das mensagens do nome", async () => {
+    const lib = await import("../src/lib/techProfileForm.ts");
+    assert.equal(lib.skillProblem, undefined);
+    assert.equal(lib.suggestionsFor, undefined);
+    assert.deepEqual(Object.keys(SKILL_MSG).sort(), ["gone", "level", "pick"]);
   });
 
   it("a linha e o que o leitor de tela fala", () => {
@@ -271,16 +302,19 @@ describe("listas: o corpo montado quando a gravação sai da fila (saveProfileWi
   const apply = (stored, body) =>
     body.map((item) => ({ ...item, since: stored.find((old) => foldName(old.name) === foldName(item.name))?.since ?? "2026-11-20" }));
 
+  const PRINTERS = skillKey({ name: "Impressoras HP" });
+  const LINUX = skillKey({ name: "Linux" });
+
   it("duas exclusões em fila terminam sem as duas: cada corpo sai do que a anterior gravou", () => {
     let stored = SKILLS;
-    for (const build of [(list) => skillsWithout(list, "Impressoras HP"), (list) => skillsWithout(list, "Linux")]) {
+    for (const build of [(list) => skillsWithout(list, PRINTERS, false), (list) => skillsWithout(list, LINUX, false)]) {
       stored = apply(stored, build(stored));
     }
     assert.deepEqual(stored, [{ name: "Redes", level: "basico", since: "2025-01-10" }]);
 
     // O defeito corrigido: com os dois corpos montados da mesma lista, a 2ª exclusão devolvia a 1ª, com o "desde" do dia.
     let early = SKILLS;
-    for (const body of [skillsWithout(SKILLS, "Impressoras HP"), skillsWithout(SKILLS, "Linux")]) early = apply(early, body);
+    for (const body of [skillsWithout(SKILLS, PRINTERS, false), skillsWithout(SKILLS, LINUX, false)]) early = apply(early, body);
     assert.deepEqual(
       early.map((item) => `${item.name}@${item.since}`),
       ["Impressoras HP@2026-11-20", "Redes@2025-01-10"],
@@ -288,8 +322,8 @@ describe("listas: o corpo montado quando a gravação sai da fila (saveProfileWi
   });
 
   it("mudar o nível de uma aptidão que a gravação anterior excluiu não monta corpo (a folha mostra o erro)", () => {
-    const afterRemoval = apply(SKILLS, skillsWithout(SKILLS, "Linux"));
-    assert.equal(skillsWith(afterRemoval, { name: "Linux", level: "avancado" }, "Linux"), null);
+    const afterRemoval = apply(SKILLS, skillsWithout(SKILLS, LINUX, false));
+    assert.equal(skillsWith(afterRemoval, LINUX, "avancado", false), null);
   });
 });
 

@@ -1,12 +1,16 @@
 """Homologação de técnicos: convites, ficha pública e análise (aprovar, reprovar, reabrir).
 
 - Ficha: ao enviar, o link de validação do e-mail vai para a fila (reason "signup"); a gestão
-  reenvia enquanto ela está em análise.
+  reenvia enquanto ela está em análise. As áreas de atuação e as aptidões vêm dos catálogos de
+  Configurações › Técnicos (services/technician_catalogs.py): a ficha guarda os ids (a aberta antes
+  da Entrega 2 manda os códigos e os nomes, trocados pelos ids no envio) e o envio marca o 1º uso.
+  Os arquivos (certificações, documentos pessoais e currículo) vão depois do envio, com o token de
+  2 h da resposta (services/technician_documents.py).
 - Aprovar é um passo só: cria o técnico com tudo o que a ficha coletou (dados pessoais, endereço em
-  partes, empresa, veículo, áreas, a validação do e-mail e o perfil técnico), grava a linha
-  "Aprovado na homologação" no histórico do cadastro (via ficha) e põe a boas-vindas na fila. A
-  ficha de antes (endereço numa linha, sem o número) tem o endereço separado com a regra da
-  migração (personal.split_address_line).
+  partes, empresa, veículo, a validação do e-mail e o perfil técnico com as áreas), passa os
+  arquivos da ficha para ele, grava a linha "Aprovado na homologação" no histórico do cadastro (via
+  ficha, um item por arquivo) e põe a boas-vindas na fila. A ficha de antes (endereço numa linha,
+  sem o número) tem o endereço separado com a regra da migração (personal.split_address_line).
 - Reprovar guarda o motivo e apaga a senha da ficha. A reprovada pode ser reaberta (com motivo) e
   analisada de novo. Aprovada sem senha: com o e-mail validado, a boas-vindas leva o link para
   criar a senha; sem a validação, não (o link entregaria a conta a quem tem o endereço digitado
@@ -15,14 +19,15 @@
 
 LGPD: a ficha reprovada (ou pendente sem análise) não fica guardada para sempre. Depois de
 ONBOARDING_RETENTION_DAYS contados da última análise (a pendente, do envio ou da reabertura) a
-rotina periódica apaga a ficha e a foto, com os links e os e-mails dela (`purge_expired`), e a
-gestão apaga na hora quando o próprio técnico pede (`delete_application`).
+rotina periódica apaga a ficha, a foto e os arquivos, com os links e os e-mails dela
+(`purge_expired`), e a gestão apaga na hora quando o próprio técnico pede (`delete_application`).
 """
 
 import hashlib
 import re
 import secrets
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -35,21 +40,34 @@ from app.core.config import settings
 from app.core.documents import is_valid_cnpj, is_valid_cpf, normalize_document
 from app.core.enums import ApplicationStatus, EmailTemplate, OperationalStatus, UserRole
 from app.core.security import hash_password_async
+from app.core.text import fold
 from app.db.base import utcnow
 from app.models import EmailOutbox, OnboardingInvite, Team, TechnicianApplication, User
 from app.models.user_change import VIA_FICHA
 from app.schemas import personal
 from app.schemas.account import EmailQueuedStatus
+from app.schemas.common import Ref
 from app.schemas.onboarding import (
     PRIVACY_VERSION,
     ApplicationApprove,
     ApplicationIn,
+    ApplicationSkillOut,
+    ApplicationSummary,
     InviteCreate,
     InviteState,
 )
-from app.services import cities, mail, storage, tech_profile, user_history
+from app.services import (
+    cities,
+    mail,
+    storage,
+    tech_profile,
+    technician_catalogs,
+    technician_documents,
+    user_history,
+)
 from app.services.errors import CodedError, NotFound, WorkflowError
 from app.services.realtime import bus
+from app.services.technician_catalogs import CatalogInfo
 
 MAX_PHOTO_BYTES = 2 * 1024 * 1024
 LINK_KIND = "onboarding"
@@ -258,6 +276,10 @@ def _add_review(
 async def submit(
     db: AsyncSession, invite: OnboardingInvite, data: ApplicationIn
 ) -> TechnicianApplication:
+    """Grava a ficha (o commit é da rota). As áreas e as aptidões pelo catálogo: o id ou, na ficha
+    aberta antes da Entrega 2, o código e o nome (technician_catalogs.resolve_areas e
+    resolve_skills: desconhecida ou desativada recusa, e a área é obrigatória com o catálogo tendo
+    alguma ativa); depois, o 1º uso delas fica marcado."""
     if company_email(data.email):
         raise WorkflowError(COMPANY_EMAIL)
     if await email_taken(db, data.email):
@@ -268,6 +290,8 @@ async def submit(
         raise WorkflowError(
             "Já existe um cadastro com este CPF. Se você já enviou a ficha, aguarde a análise."
         )
+    areas = await technician_catalogs.resolve_areas(db, data.service_areas, [], ficha=True)
+    skills = await technician_catalogs.resolve_skills(db, data.skills, [], today=None)
     # Valida a foto antes do bcrypt e de gravar qualquer arquivo.
     photo = _decode_photo(data.photo) if data.photo else None
     password_hash = await hash_password_async(data.password)
@@ -298,8 +322,8 @@ async def submit(
         company_name=data.company_name,
         company_trade_name=data.company_trade_name,
         years_experience=data.years_experience,
-        service_areas=data.service_areas,
-        skills=[s.model_dump() for s in data.skills],
+        service_areas=areas,
+        skills=skills,
         certifications=(data.certifications or "").strip() or None,
         tools=(data.tools or "").strip() or None,
         has_vehicle=data.has_vehicle,
@@ -319,7 +343,71 @@ async def submit(
     db.add(application)
     invite.use_count += 1
     await db.flush()
+    await _mark_used(db, areas, skills)
     return application
+
+
+def _skill_ids(items: Any) -> list[Any]:
+    """Os `skill_id` de uma lista de aptidões guardada (o item estragado fica de fora)."""
+    if not isinstance(items, list):
+        return []
+    return [item.get("skill_id") for item in items if isinstance(item, Mapping)]
+
+
+async def _mark_used(db: AsyncSession, areas: Any, skills: Any) -> None:
+    """O 1º uso das áreas e das aptidões que a ficha (ou o técnico aprovado) gravou: com ele, o
+    item não sai mais do catálogo (desativa)."""
+    await technician_catalogs.mark_used(db, "area", areas if isinstance(areas, list) else [])
+    await technician_catalogs.mark_used(db, "skill", _skill_ids(skills))
+
+
+def _area_ids(application: TechnicianApplication) -> list[Any]:
+    areas = application.service_areas
+    return list(areas) if isinstance(areas, list) else []
+
+
+def summary(
+    application: TechnicianApplication, areas: Mapping[str, CatalogInfo]
+) -> ApplicationSummary:
+    """A ficha na lista da Homologação, com as áreas gravadas (também as desativadas) pelo nome
+    atual do catálogo (`areas`: technician_catalogs.catalog, uma leitura para a lista toda)."""
+    out = ApplicationSummary.model_validate(application)
+    out.areas = technician_catalogs.refs(_area_ids(application), areas, inactive=True)
+    return out
+
+
+def application_skills(raw: Any, info: Mapping[str, CatalogInfo]) -> list[ApplicationSkillOut]:
+    """As aptidões da ficha ([{skill_id, level}]) com o nome atual do catálogo, também as
+    desativadas (é o que o candidato escolheu), sem repetir, em ordem alfabética. Item estragado
+    ou sem a aptidão no catálogo não sai."""
+    seen: set[str] = set()
+    out: list[ApplicationSkillOut] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            key = str(uuid.UUID(str(item.get("skill_id"))))
+        except ValueError:
+            continue
+        found, level = info.get(key), item.get("level")
+        if found is None or key in seen or not isinstance(level, str):
+            continue
+        seen.add(key)
+        out.append(ApplicationSkillOut(skill_id=uuid.UUID(key), name=found.name, level=level))
+    return sorted(out, key=lambda skill: (fold(skill.name), skill.name, str(skill.skill_id)))
+
+
+async def catalog_parts(
+    db: AsyncSession, application: TechnicianApplication
+) -> tuple[list[Ref], list[ApplicationSkillOut]]:
+    """As áreas (Ref, também as desativadas) e as aptidões da ficha pelo nome atual do catálogo:
+    o detalhe da Homologação (duas leituras, só dos ids da ficha)."""
+    areas = await technician_catalogs.picked(db, "area", _area_ids(application))
+    skills = await technician_catalogs.picked(db, "skill", _skill_ids(application.skills))
+    return (
+        technician_catalogs.refs(_area_ids(application), areas, inactive=True),
+        application_skills(application.skills, skills),
+    )
 
 
 async def queue_verification(
@@ -411,11 +499,13 @@ async def approve(
     tudo o que a ficha coletou: contato, a senha (sem ela, uma aleatória e a troca obrigatória: com
     o e-mail validado, a boas-vindas leva o link para criar a dele; sem a validação, a central
     manda a provisória), a foto, a cidade na grafia padrão, o endereço em partes (ficha_address),
-    CPF, nascimento, RG, empresa, veículo, mini biografia, as áreas, a validação do e-mail e o
-    perfil técnico (disponibilidade, transporte e CNH, aptidões; tech_profile.from_ficha, via
-    "ficha"). Ferramentas e certificações (texto livre) ficam só na ficha. O histórico do cadastro
-    começa com "Aprovado na homologação (HOM-…)" (via ficha, ator = quem aprovou) e a boas-vindas
-    vai para a fila (o commit, o `deliver_soon` e os avisos são da rota)."""
+    CPF, nascimento, RG, empresa, veículo, mini biografia, a validação do e-mail e o perfil técnico
+    (disponibilidade, transporte e CNH, aptidões e áreas de atuação, pelos ids do catálogo;
+    tech_profile.from_ficha, via "ficha"). Os arquivos da ficha passam a ser do técnico, sem copiar
+    (technician_documents.attach_to_user). Ferramentas e certificações (texto livre) ficam só na
+    ficha. O histórico do cadastro começa com "Aprovado na homologação (HOM-…)", com um item por
+    arquivo (via ficha, ator = quem aprovou), e a boas-vindas vai para a fila (o commit, o
+    `deliver_soon` e os avisos são da rota)."""
     _ensure_pending(application)
     if await db.scalar(select(User.id).where(func.lower(User.email) == application.email)):
         raise WorkflowError(USER_EMAIL_TAKEN)
@@ -464,7 +554,6 @@ async def approve(
         company_trade_name=application.company_trade_name if company_document else None,
         vehicle_model=application.vehicle_model,
         vehicle_plate=application.vehicle_plate,
-        service_areas=list(application.service_areas or []),
         email_verified_at=application.email_verified_at,
         operational_status=OperationalStatus.ACTIVE,
         **tech_profile.from_ficha(application),
@@ -479,12 +568,15 @@ async def approve(
     application.password_hash = None  # a senha passa a existir só no usuário
     _add_review(application, "approved", actor, note, now)
     await db.flush()
+    documents = await technician_documents.attach_to_user(db, application, user)
+    await _mark_used(db, user.service_areas, user.skills)
     changes = [
         {
             "field": "application",
             "from": None,
             "to": APPROVED_LINE.format(protocol=protocol(application)),
-        }
+        },
+        *documents,
     ]
     user_history.record(db, user, changes, via=VIA_FICHA, actor=actor)
     welcome, status = await mail.enqueue(
@@ -558,29 +650,24 @@ async def reopen(
 # ------------------------------------------------------------------- LGPD
 
 
-async def _drop(db: AsyncSession, application: TechnicianApplication) -> str | None:
-    """Apaga a ficha. Devolve a foto a tirar do disco depois do commit (None quando não há foto
-    ou ela é a de algum usuário, ex.: ficha aprovada)."""
-    key = application.photo_key
+async def _drop(db: AsyncSession, application: TechnicianApplication) -> list[str]:
+    """Apaga a ficha com os documentos só dela (antes da ficha: a FK SET NULL os deixaria sem
+    dono). Devolve as chaves a tirar do disco depois do commit (technician_documents.remove_files):
+    os arquivos dos documentos e a foto, menos a que é de algum usuário (ex.: ficha aprovada)."""
+    keys = list(await technician_documents.drop_for_application(db, application.id))
+    photo = application.photo_key
     await db.delete(application)
     await db.flush()
-    if key and await db.scalar(select(User.id).where(User.avatar_key == key)) is None:
-        return key
-    return None
+    if photo and await db.scalar(select(User.id).where(User.avatar_key == photo)) is None:
+        keys.append(photo)
+    return keys
 
 
-def remove_photos(keys: list[str | None]) -> None:
-    """Depois do commit: as fotos das fichas apagadas saem do disco (se a gravação falhar, a
-    ficha e a foto ficam juntas)."""
-    for key in keys:
-        if key:
-            storage.delete(key)
-
-
-async def delete_application(db: AsyncSession, application: TechnicianApplication) -> str | None:
-    """Pedido do titular (LGPD, art. 18): apaga a ficha pendente ou reprovada. Devolve a foto a
-    tirar do disco depois do commit (`remove_photos`). A aprovada virou o cadastro do técnico e
-    sai pela ficha dele, não por aqui."""
+async def delete_application(db: AsyncSession, application: TechnicianApplication) -> list[str]:
+    """Pedido do titular (LGPD, art. 18): apaga a ficha pendente ou reprovada, com a foto e os
+    arquivos. Devolve as chaves a tirar do disco depois do commit
+    (technician_documents.remove_files). A aprovada virou o cadastro do técnico e sai pela ficha
+    dele, não por aqui."""
     if application.status == ApplicationStatus.APPROVED:
         raise WorkflowError("Ficha aprovada faz parte do cadastro do técnico e não é apagada aqui")
     return await _drop(db, application)
@@ -589,8 +676,9 @@ async def delete_application(db: AsyncSession, application: TechnicianApplicatio
 async def purge_expired(db: AsyncSession) -> int:
     """Rotina periódica: ficha pendente sem análise além do prazo (contado do envio ou da
     reabertura) vira reprovada ("Expirada sem análise", sem a senha, anotada em `reviews`);
-    reprovada além do prazo (contado da última análise) é apagada com a foto, os links e os
-    e-mails dela. Grava (a foto só sai do disco com a exclusão gravada) e devolve quantas mudaram.
+    reprovada além do prazo (contado da última análise) é apagada com a foto, os arquivos, os
+    links e os e-mails dela. Grava (os arquivos só saem do disco com a exclusão gravada) e devolve
+    quantas mudaram.
     """
     cutoff = utcnow() - timedelta(days=settings.ONBOARDING_RETENTION_DAYS)
     since = func.coalesce(TechnicianApplication.reopened_at, TechnicianApplication.created_at)
@@ -621,7 +709,9 @@ async def purge_expired(db: AsyncSession) -> int:
             )
         )
     )
-    keys = [await _drop(db, application) for application in old]
+    keys: list[str] = []
+    for application in old:
+        keys.extend(await _drop(db, application))
     await db.commit()
-    remove_photos(keys)
+    technician_documents.remove_files(keys)
     return len(stale) + len(old)

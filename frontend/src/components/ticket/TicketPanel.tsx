@@ -41,6 +41,8 @@ const LIST_KEYS = new Set([
   "repairs",
   "reports",
   "technicians",
+  // Configurações › Elo › Abertura do elo: corrigir o técnico ou cancelar a OS muda a simulação.
+  "level-opening",
 ]);
 
 export type TicketPanel = { open: (ticketId: UUID) => void; close: () => void };

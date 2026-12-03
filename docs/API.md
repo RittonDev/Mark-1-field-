@@ -9,7 +9,9 @@ Autenticação: `Authorization: Bearer <access_token>`. Erros seguem `{"detail":
 Os erros em que a tela reage por um código trazem também `code` (`{"detail", "code"}`): os do acesso
 (`MODULE_FORBIDDEN`...), das ofertas (`OFFER_*`), do conflito de agenda e, desde 25/11/2026, os de `CodedError`
 (`services/errors.py`, com o status dele: `LINK_GONE`, `MAIL_DISABLED`, `CEP_NOT_FOUND`, `PAYOUT_METHOD_DUPLICATE`...;
-ver [Cadastro V2](#cadastro-v2-2026-11-25)).
+ver [Cadastro V2](#cadastro-v2-2026-11-25); desde 26/11/2026, também `CATALOG_IN_USE`, `AREA_NOT_FOUND`,
+`SKILL_NOT_FOUND`, `DOCUMENT_NOT_FOUND`, `RATING_NOT_CONCLUDED`...: ver
+[Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)).
 
 Valor que o banco recusa (SQLSTATE da classe 22, "data exception": texto maior que a coluna, U+0000 num texto que vai
 ao banco como está) responde 422 em qualquer rota, com um aviso no log (o SQLSTATE, sem traceback):
@@ -46,10 +48,12 @@ quem fala com a loja é a central), reincidência e dados migrados (`services/ti
 lançou custos também sai. Anexos: só fotos, fotos dos formulários, assinatura e o que ele mesmo enviou
 (documentos do escritório ficam fora). Horas: não aponta (só a gestão) e vê só as dele. Comentários: nem lê nem escreve (403; no sync, `comments` vem vazio e a
 operação `comment` é recusada). Rotas de cadastro, usuários, grupos, painel, relatórios de SLA,
-atividades do dia, catálogo (exceto motivos de violação e de visita improdutiva e o ferramental,
-`GET /technician-tools`, que ele recebe só com as ferramentas ativas), listagem de OS e histórico da OS respondem 403
-para ele (`NoTechnicianUser` / `TicketManagerUser`). No WebSocket ele
-recebe só que a OS mudou (tipo, OS, status, versão e, na equipe da visita, `added_ids`).
+atividades do dia, catálogo (exceto motivos de violação e de visita improdutiva e os catálogos do perfil técnico,
+`GET /technician-tools`, `/technician-areas` e `/technician-skills`, que ele recebe só com os itens ativos), listagem de
+OS e histórico da OS respondem 403 para ele (`NoTechnicianUser` / `TicketManagerUser`). A avaliação do cliente e os
+anexos internos (desde 26/11/2026) também não chegam a ele. No WebSocket ele
+recebe só que a OS mudou (tipo, OS, status, versão e, na equipe da visita, `added_ids`) e, desde 26/11/2026, o
+`me.profile_changed` (a central mudou o cadastro dele: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)).
 
 ## Status da OS
 
@@ -104,10 +108,12 @@ Origem: `web`, `mobile`, `email`, `phone`, `whatsapp`, `monitoring`.
 
 ### Usuários e grupos
 - `GET /users?role=&team_id=&q=&active=` → `UserOut[]`
-- `GET /users/assignable?team_id=` → `[{id,name,role,team_id,team_name,open_tickets,operational_status,operational_reason,unavailability}]`
+- `GET /users/assignable?team_id=&all=` → `[{id,name,role,team_id,team_name,open_tickets,operational_status,operational_reason,unavailability,app_access}]`
   (analistas, técnicos e supervisores ativos, com carga; o técnico, só com o acesso ao app liberado; desde 25/11/2026, ele vem com a situação na
   operação, o motivo só fora de Ativo, e os períodos de indisponibilidade que não terminaram: a web trava Inativo e
-  Bloqueado e avisa a indisponibilidade; ver [Cadastro V2](#cadastro-v2-2026-11-25))
+  Bloqueado e avisa a indisponibilidade; ver [Cadastro V2](#cadastro-v2-2026-11-25)). Desde 01/12/2026, `app_access`
+  (= `is_active`) e `all=true`: vêm também os técnicos e a gestão sem acesso ao app (`app_access` falso), para corrigir
+  quem atendeu uma OS resolvida ou fechada (ver [Atividades da OS](#atividades-da-os-2026-12-01))
 - `POST /users` (admin) `UserCreate` → `UserOut`
 - `GET /users/{id}` · `PATCH /users/{id}` (admin) `UserUpdate` (desativar o técnico ou tirar dele o papel
   `technician` fecha as ofertas de OS em aberto dele: ver [Ofertas de OS](#ofertas-de-os-2026-11-18); desativar ou
@@ -127,6 +133,12 @@ Modelo inspirado no Field Control: o eixo da operação é o **local** (filial c
   `GET ?order=tickets&limit=8`: as lojas com mais OS primeiro, contando só as OS que a pessoa vê, e o empate pelo nome;
   sem `order`, por nome)
   - `LocationOut = {id, customer_id, customer:{id,name}, name, code, document, address_line, district, city, state, zip_code, latitude, longitude, contact_name, contact_phone, notes, is_active, open_tickets, total_tickets, last_ticket_at, contacts, legacy}`
+  - Desde 01/12/2026, `LocationOut` ganha `is_primary` (o **local principal** do cliente, padrão `false`), e o `POST
+    /customers/{id}/locations` e o `PATCH /locations/{id}` aceitam `is_primary: bool` opcional (`null` → 422). Um por
+    cliente: marcar um local desmarca o anterior do mesmo cliente na mesma transação (o cliente fica travado até gravar;
+    o índice único parcial `uq_locations_primary` fica de reserva, 409 "Este cliente já tem outro local principal. Tente
+    de novo"). Desmarcar deixa o cliente sem principal. A [integração](#integração-no-formato-do-field-control-2026-12-01)
+    usa o principal quando a OS vem sem local.
 - **Métricas derivadas:** `open_tickets`, `total_tickets` e `last_ticket_at` são calculadas a partir das OS, no escopo que o usuário pode ver. Não são digitadas.
 - **CPF/CNPJ** (`document`): aceita com ou sem pontuação e valida os dígitos verificadores, inclusive o **CNPJ alfanumérico** (Receita, jul/2026). Guardado sem pontuação e em maiúsculas. Inválido → 422.
 - `GET /assets?customer_id=&location_id=&asset_type=&q=` → `AssetOut[]` · `POST /assets` · `GET/PATCH /assets/{id}`
@@ -134,7 +146,8 @@ Modelo inspirado no Field Control: o eixo da operação é o **local** (filial c
 ### Catálogo e SLA
 - `GET /categories` → `CategoryOut[]` (`{id,name,full_name,description,parent_id,default_team_id,default_team,is_active}`; `full_name` = "Impressoras > Atolamento de papel")
 - `POST /categories` · `PATCH /categories/{id}` (admin/supervisor)
-- `GET /sla-policies` → `[{priority,response_minutes,resolution_minutes}]`
+- `GET /sla-policies` → `[{priority,response_minutes,resolution_minutes,id}]` (o `id` é o `deadlineContract.id` da
+  integração, `POST /orders`; nulo na prioridade que ainda usa o padrão, sem meta salva)
 - `PUT /sla-policies/{priority}` (admin) `{response_minutes, resolution_minutes}`
 
 ### Tipos de serviço (duração estimada × real)
@@ -204,12 +217,18 @@ Equivale ao "Tipo de OS" do Field Control. Sem `customer_id`, o tipo vale para t
     e da categoria"). Posto à mão, respondido ou de modelo desativado nunca sai (só uma pessoa tira). A exigência de
     assinatura acompanha e entra no `changes` do `updated`; o `ticket.updated` leva `"forms"` em `fields` quando algum
     formulário entrou ou saiu. Depois da chegada, em OS pausada, reaberta, concluída ou cancelada, nada muda sozinho.
-- `POST /tickets/{id}/assign` `{assignee_id|null, team_id?, note?, expected_version?}` → `TicketDetail`
+- `POST /tickets/{id}/assign` `{assignee_id|null, team_id?, note?, expected_version?}` → `TicketDetail`. Desde
+  01/12/2026, com a OS resolvida ou fechada, trocar o técnico é corrigir quem atendeu: o novo responsável só precisa ser
+  da equipe (técnico de qualquer situação e acesso, ou da gestão), o evento `assigned` leva `data.correction: true` e
+  ninguém recebe push; a atividade concluída passa para ele. Com a OS aberta ou cancelada, como antes (o técnico sem
+  acesso ao app ou fora de Ativo é recusado). O mesmo vale para `assignee_id` no `PATCH`.
 - `POST /tickets/{id}/take` → `TicketDetail` (atribui ao usuário logado); se a OS não tem analista responsável, ele passa a ser
 - `POST /tickets/{id}/claim` → `TicketDetail` (puxa para a fila do usuário logado: vira o `owner`; o técnico não muda)
 - `POST /tickets/{id}/transition` `{to_status, note?, resolution_notes?, scheduled_start?, scheduled_end?, latitude?, longitude?, expected_version?}` → `TicketDetail`
 - `GET /tickets/{id}/comments` → `CommentOut[]` · `POST` `{body, is_internal}` → `CommentOut`
 - `GET /tickets/{id}/events` → `EventOut[]` (histórico, mais recente primeiro)
+- `GET /tickets/{id}/activities` (gestão, desde 01/12/2026) → `TicketActivityOut[]`: as atividades (visitas) da OS, em
+  ordem de `seq`; ver [Atividades da OS](#atividades-da-os-2026-12-01)
 - `GET /tickets/{id}/worklogs` → `WorklogOut[]` · `POST` `{description, started_at, ended_at?|minutes?, latitude?, longitude?}`
 - `GET /tickets/{id}/attachments` → `AttachmentOut[]` · `POST` multipart `file` + `kind` (`file|photo|signature`)
   - O comprovante de um custo extra (`receipt_attachment_id`) é custo: a gestão sem Custos extras não o recebe na
@@ -233,6 +252,20 @@ sem valor, para toda a gestão; o técnico recebe null. Sem rotina de vencimento
 `accepted_offer`: `{accepted_at, scope_read_at|null}` da oferta aceita pelo responsável atual (a mais recente, se ele
 aceitou mais de uma vez; a mesma consulta do `open_offers`), sem valor, para toda a gestão; null sem ela, e o técnico
 recebe null. Ver [Ofertas de OS](#ofertas-de-os-2026-11-18).)
+
+**Desde 01/12/2026** ([integração no formato do Field Control](#integração-no-formato-do-field-control-2026-12-01)):
+- `TicketCreate` e `TicketUpdate` ganham `deadline_at: "AAAA-MM-DD" | null`, o **"Prazo"** da OS (uma data, separada dos
+  prazos de resposta e solução do SLA). No `POST /tickets`, opcional (sem ele, a OS nasce sem prazo); no `PATCH`,
+  omitido mantém e `null` apaga, como os outros campos, e a troca entra no `changes` do evento `updated`
+  (`{"deadline_at": ["2026-12-20", "2026-12-24"]}`). Data inválida: 422 com o rótulo "Prazo".
+- `TicketDetail` ganha `deadline_at`, `external_id` (o id externo da integração, até 100, único quando preenchido),
+  `latitude` e `longitude` (as coordenadas que vieram na OS; as do local continuam no local),
+  `service_agreement: {id, name} | null` (acordo de atendimento), `task_type: {id, name} | null` (tipo de atividade) e
+  `request_ticket: {id, code} | null` (a solicitação do portal vinculada pela integração; nada muda nela). O técnico
+  recebe `null` em `deadline_at`, `external_id`, `service_agreement` e `request_ticket` (as coordenadas e o tipo de
+  atividade vêm).
+- `source` ganha o valor `integration` (rótulo "Integração" no `/meta`): a OS aberta pela integração.
+- Nada mais muda no `POST /tickets` nem no `PATCH /tickets/{id}`.
 
 `CommentOut = {id, ticket_id, author:UserRef|null, body, is_internal, created_at}`
 `EventOut = {id, ticket_id, actor:UserRef|null, event_type, from_value, to_value, note, data, created_at}` — `event_type` ∈ `created, updated, status_changed, assigned, comment_added, worklog_added, attachment_added`
@@ -281,6 +314,10 @@ Tela própria da operação, como no Field Control (aquela em que, segundo o lev
 Ver `docs/MOBILE_SYNC.md`.
 - `GET /sync/pull?since=<iso>` → `{server_time, tickets:TicketDetail[], comments, worklogs, revoked_ticket_ids}`
 - `POST /sync/push` `{operations:[{client_op_id, type:"transition"|"comment"|"worklog"|"update"|"form_answers"|"unproductive"|"part_request", ticket_id, payload, client_timestamp?}]}` → `{server_time, results:[{client_op_id, status:"applied"|"duplicate"|"rejected"|"conflict", error?, ticket?}]}`
+  - Desde 01/12/2026, uma operação do lote que bate num impasse com outra gravação (40P01 ou 40001) derruba o lote
+    inteiro: 503 `{"detail": "Outra gravação ao mesmo tempo. Tente de novo"}` e nada do lote fica gravado; o app reenvia
+    o lote inteiro (ver [Atividades da OS](#atividades-da-os-2026-12-01), **Montagem e ganchos**). Antes a operação
+    voltava `rejected`.
 - `POST /devices` `{platform:"ios"|"android"|"web", token, app_version?}` → `200 {push:"live"|"simulated"}` (`live`: o provedor entrega push a essa plataforma e o app não repete o aviso com notificação própria; hoje sempre `simulated`, o push ainda não está ligado) · `DELETE /devices/{token}` → 204 (404 para token de outro usuário)
 
 ### Rastreamento do técnico (jornada e GPS)
@@ -317,25 +354,32 @@ não duplica (reenvio seguro do lote). Histórico apagado após `TRACKING_RETENT
   responsável já tem OS ativa sobreposta. Reenviar com `allow_conflict: true` confirma. A ação do técnico (sync offline) não é barrada.
 
 ### Homologação de técnicos
-Público (sem login, pelo link): `GET /public/onboarding/catalog` (áreas, disponibilidade, níveis, sugestões de skill,
-versão do aviso de privacidade; o app usa as `skill_suggestions` nas sugestões das Aptidões) ·
+Público (sem login, pelo link): `GET /public/onboarding/catalog` (áreas de atuação e, desde 26/11/2026, `skills`, os
+ativos dos catálogos de Configurações › Técnicos com `key` = id; disponibilidade, níveis, veículos, versão do aviso de
+privacidade; `skill_suggestions`, os nomes das aptidões, ficam só para o app e a ficha de antes) ·
 `GET /public/onboarding/{token}` → `{valid, expires_at}` ·
 `POST /public/onboarding/{token}` (ficha + `password` + `privacy_consent: true` + `photo` em data URL) →
-`{protocol, email_verification}` (desde 25/11/2026, a ficha traz também telefone secundário, RG, o endereço em partes,
-mini biografia, empresa e veículo, e o link de validação do e-mail vai para a fila: ver
-[Cadastro V2](#cadastro-v2-2026-11-25));
+`{protocol, email_verification, upload_token, upload_expires_at}` (desde 25/11/2026, a ficha traz também telefone
+secundário, RG, o endereço em partes, mini biografia, empresa e veículo, e o link de validação do e-mail vai para a
+fila: ver [Cadastro V2](#cadastro-v2-2026-11-25); desde 26/11/2026, as áreas e as aptidões vêm do catálogo e o
+`upload_token`, de 2 h, envia os arquivos depois, por `POST /public/onboarding-documents`: ver
+[Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26));
 410 se o link expirou, foi cancelado ou já usado; 422 com CPF/UF/e-mail inválido ou e-mail ou CPF já cadastrado. E-mail de
 domínio da empresa (`ENTRA_ALLOWED_DOMAINS`, o domínio exato): 422 "Use um e-mail que não seja da empresa", antes da
-checagem de e-mail já usado, e o link não é gasto. Cada código de `service_areas` e de `availability` tem até 32
-caracteres (os de hoje têm até 16): maior, 422 "No máximo 32 caracteres", sem o valor na resposta, e o link não é gasto;
-o código desconhecido dentro do limite continua na mensagem ("Área desconhecida: …", "Disponibilidade desconhecida: …").
+checagem de e-mail já usado, e o link não é gasto. Cada código de `availability` tem até 32 caracteres (os de hoje têm
+até 16): maior, 422 "No máximo 32 caracteres", sem o valor na resposta, e o link não é gasto; o código desconhecido
+dentro do limite continua na mensagem ("Disponibilidade desconhecida: …"). Desde 26/11/2026, cada área
+(`service_areas`, 0 a 20) é o id do catálogo ou o código antigo, até 40 caracteres; desconhecida ou desativada, 422
+`AREA_NOT_FOUND` (saiu o "Área desconhecida: …").
 Gestão: `GET|POST /onboarding/invites` (`{label?, reusable, days_valid}`; o `token` só aparece na criação) ·
 `DELETE /onboarding/invites/{id}` · `GET /onboarding/applications?status=` · `GET /onboarding/applications/pending-count` ·
 `GET /onboarding/applications/{id}` (com `photo_url` assinado; desde 25/11/2026, também `has_password`, `reviews`,
-`reopened_by` e `purge_at`) · `POST .../{id}/approve` (num passo, corpo opcional `{team_id?, job_title?, note?}`; a web
+`reopened_by` e `purge_at`; desde 26/11/2026, `areas`, as aptidões com `skill_id` e `documents`, e a lista também traz
+`areas`) · `POST .../{id}/approve` (num passo, corpo opcional `{team_id?, job_title?, note?}`; a web
 manda `{}`) → `ApplicationApproved {technician: UserOut, welcome: EmailQueued, password_link}` (o técnico entra com o
 e-mail e a senha da ficha e com tudo o que ela coletou, o perfil técnico já vem com a disponibilidade, o transporte e
-as aptidões da ficha, ver [Perfil técnico](#perfil-técnico-2026-11-19), e a boas-vindas vai para a fila; sem senha na
+as aptidões da ficha, ver [Perfil técnico](#perfil-técnico-2026-11-19), e, desde 26/11/2026, com as áreas de atuação e
+os arquivos da ficha; a boas-vindas vai para a fila; sem senha na
 ficha, ela leva o link de criar a senha só com o e-mail validado, `password_link`) ·
 `POST .../{id}/reject {reason}` · `POST .../{id}/reopen {reason}` (a reprovada volta para análise) ·
 `POST .../{id}/email-verification` (reenvia a validação do e-mail da ficha). As regras de 25/11/2026 estão em
@@ -343,17 +387,19 @@ ficha, ela leva o link de criar a senha só com o e-mail validado, `password_lin
 
 ### Técnicos (gestão do acesso)
 Analistas e gestores, e só sobre usuários técnicos: `GET /technicians?q=&team_id=&active=&state=&city=&tool_id=&day=&period=`
-(com jornada, OS abertas, foto, as áreas de atuação, do cadastro desde 25/11/2026 (antes, da ficha aprovada), e o
-resumo do perfil técnico; `q` busca por palavras em
-nome, e-mail e telefone; `on_shift` é a jornada aberta e dentro do limite de 14 h, a mesma regra do mapa: a esquecida
-aberta não fica "em jornada"; `tool_id`, `day` e `period` filtram pelo perfil técnico, ver
+(com jornada, OS abertas, foto, as áreas de atuação, do cadastro desde 25/11/2026 (antes, da ficha aprovada; desde
+26/11/2026, `area_ids`, os ids do catálogo, no lugar de `service_areas`), o resumo do perfil técnico e, desde
+26/11/2026, a certificação vencendo e a média das avaliações; a web pede só `q` e `limit=5000` e filtra na tela; `q`
+busca por palavras em nome, e-mail e telefone; `on_shift` é a jornada aberta e dentro do limite de 14 h, a mesma
+regra do mapa: a esquecida aberta não fica "em jornada"; `tool_id`, `day` e `period` filtram pelo perfil técnico, ver
 [Perfil técnico](#perfil-técnico-2026-11-19); paginada por `limit`, 1 a 5000, padrão 2000, e `offset`, com o total
 do filtro no cabeçalho `X-Total-Count`) · `POST /technicians` →
 `{technician, temporary_password}` · `PATCH /technicians/{id}` (nome, e-mail, telefone, grupo, cargo, `is_active`;
 desativar encerra as sessões, fecha as ofertas de OS em aberto dele e invalida os links de nova senha; e a ficha
 completa: endereço, jornada e serviços, ver "Fichas completas"; desde 25/11/2026, também CPF, RG, nascimento, telefone
 secundário, mini biografia, número, complemento e empresa, e trocar o e-mail troca o login na hora e manda a
-validação, ver [Cadastro V2](#cadastro-v2-2026-11-25)) ·
+validação, ver [Cadastro V2](#cadastro-v2-2026-11-25); desde 26/11/2026, também o perfil profissional, com as regras
+do app e o carimbo `central`, ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)) ·
 `POST /technicians/{id}/reset-password` → `{technician, temporary_password}` (encerra as sessões e invalida os links
 de nova senha) ·
 `POST|DELETE /technicians/{id}/photo` (JPG/PNG/WebP até 2 MB, tipo conferido pelo conteúdo; a anterior sai do disco
@@ -373,7 +419,11 @@ copiadas na migração), e a lista traz o resumo do perfil técnico; `GET /techn
 um técnico trazem também o detalhe (ferramentas, formação e a data de cada parte): ver
 [Perfil técnico](#perfil-técnico-2026-11-19). `TechnicianOut.level` (o selo do elo) e as rotas
 `/technicians/{id}/level` e `/technicians/{id}/stats`: ver [Elo dos técnicos](#elo-dos-técnicos-2026-11-18) e
-[Perfil do técnico: estatísticas e histórico](#perfil-do-técnico-estatísticas-e-histórico-2026-11-19).
+[Perfil do técnico: estatísticas e histórico](#perfil-do-técnico-estatísticas-e-histórico-2026-11-19). Desde 26/11/2026:
+os documentos (`GET|POST /technicians/{id}/documents`, `POST …/{document_id}/replace`, `PATCH`/`DELETE …/{document_id}`),
+as avaliações do cliente (`GET /technicians/{id}/ratings`) e os campos `area_ids`, `areas` (só no detalhe),
+`certification_due`, `rating_average` e `rating_count` de `TechnicianOut` (sai `service_areas`): ver
+[Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
 
 ### Importação de locais
 `POST /locations/import?dry_run=true|false&customer_id=` (CSV/XLSX) → `{rows, created, updated, errors, customers_created}`.
@@ -418,8 +468,14 @@ accuracy_m, speed_mps, heading, battery_pct, is_mock}` (o ponto mais novo do lot
 (ficha nova na homologação), `onboarding.updated` `{application_id, name, data: {action}}` (desde 25/11/2026: a ficha
 teve o e-mail validado, foi reaberta, aprovada ou reprovada; só com Homologação) e `profile.changed` `{user_id, name,
 actor_id, actor_name, occurred_at, data: {fields, via, after_reset?}}` (cadastro do técnico alterado no app, pela
-central, pela aprovação da ficha ou pelo link do e-mail, inclusive o perfil técnico; só com Técnicos ou Pagamentos: ver
-[Meu cadastro do técnico](#meu-cadastro-do-técnico-2026-11-18) e [Cadastro V2](#cadastro-v2-2026-11-25)).
+central, pela aprovação da ficha ou pelo link do e-mail, inclusive o perfil técnico e, desde 26/11/2026, os documentos,
+os anexos internos, as avaliações do cliente e os favoritos; só com Técnicos ou Pagamentos: ver
+[Meu cadastro do técnico](#meu-cadastro-do-técnico-2026-11-18) e [Cadastro V2](#cadastro-v2-2026-11-25)). A avaliação do
+cliente na OS (desde 26/11/2026) sai como `ticket.updated` com `data.fields: ["ratings"]`, só para a gestão e sem push.
+
+Só para o técnico (desde 26/11/2026): `me.profile_changed` `{type, occurred_at, data: {}}`, sem dados nem quem fez,
+quando a central, a aprovação da ficha ou o link do e-mail muda algo que o app mostra; o app relê `GET /me/profile`. Ver
+[Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
 O cliente pode mandar `{"type":"ping"}` e recebe `{"type":"pong"}`.
 Ao receber um evento, recarregue a OS/lista (o evento não carrega o objeto inteiro).
 
@@ -787,7 +843,7 @@ python -m app.importers.fieldcontrol /tmp/fc_export --wipe-demo --report /tmp/fc
 ```
 
 - `--dry-run`: tudo numa transação desfeita no fim (mostra as contagens).
-- `--wipe-demo`: apaga antes os dados de demonstração. Saem OS e tudo que pende delas, orçamentos, projetos, assistência externa, homologação, clientes, locais, tipos de serviço, formulários, catálogo de preços e usuários que não são admin. Ficam equipes, categorias e configurações.
+- `--wipe-demo`: apaga antes os dados de demonstração. Saem OS e tudo que pende delas, orçamentos, projetos, assistência externa, homologação, clientes, locais, tipos de serviço, formulários, catálogo de preços e usuários que não são admin. Ficam equipes, categorias e configurações. O livro de pontos do elo sai primeiro (TRUNCATE) e, desde 01/12/2026, logo depois a abertura do elo (`level_opening_records`, `level_opening_reviews`, `level_openings`) e as atividades das OS com as marcas do histórico (`ticket_activities`, `ticket_activity_backfill`), antes das OS e dos usuários; o elo por pontos volta a inativo (`activated_at` e `activated_by` nulos em `level.rules`, com a versão seguinte; as regras e as aprovações ficam, e quem reimporta ativa de novo).
 - `--stale-days 120`: OS em aberto sem atividade há mais tempo entram canceladas, com a nota "Encerrada na migração: sem atividade desde dd/mm/aaaa" em `legacy.migration_note`.
 - `--report`: relatório em JSON (contagens por entidade, itens pulados e motivo, tempos), sem dados pessoais.
 
@@ -874,7 +930,9 @@ colaboradores.
   cidade), somado a agenda livre, skill, equipe do projeto e carga. Só técnicos com acesso ao app e, desde 25/11/2026,
   **Ativos** na operação e sem período de indisponibilidade nos dias da visita (OS sem horário: hoje); as áreas de
   atuação são as do cadastro (`users.service_areas`; vazias, as da ficha aprovada): ver
-  [Cadastro V2](#cadastro-v2-2026-11-25).
+  [Cadastro V2](#cadastro-v2-2026-11-25). Desde 26/11/2026, as áreas são ids do catálogo, comparadas pelo código das 10
+  áreas de antes, sem a reserva da ficha, e o motivo "Atende …" leva o nome atual da área: ver
+  [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
   `home_city`/`home_state` trazem a região efetiva (a base, senão o endereço). Os favoritos da cidade da loja
   ganham pontos e vaga garantida (ver "Técnicos favoritos por cidade"). Com horário na OS, a disponibilidade que o
   técnico informou no app soma ou tira poucos pontos (`availability`, `availability_gaps` e o motivo "Fora da
@@ -917,6 +975,11 @@ Até 3 técnicos por cidade pela regra automática, mais os que a central fixar.
   ranking.
 - `set_by`/`set_at`: quem gravou a decisão por último e quando. Desfazer apaga a decisão e só deixa o registro no log.
   Técnico apagado leva as decisões junto.
+- Desde 26/11/2026, cada decisão também vai ao histórico do cadastro do técnico (campo `favorites`, via central, com a
+  nota do pedido em `note`: "fixado em Cidade Exemplo-SP", "tirado da lista de Cidade Exemplo-SP", "voltou para a regra
+  em Cidade Exemplo-SP", "nota alterada em Cidade Exemplo-SP"; nada mudou, nenhuma linha) e ao `profile.changed` da
+  gestão. A ficha do técnico, seção
+  Favoritos, fixa, tira, troca a nota e inclui cidade: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
 
 **Rotas** (técnico e solicitante recebem 403):
 - `GET /technicians/favorites?state=&technician_id=` → `FavoritesOut {window_days, min_visits, top, max_pinned,
@@ -1577,12 +1640,16 @@ histórico do cadastro. Motivo da senha e do histórico: uma conta invadida não
 - O técnico, pelo app: nome, celular, telefone secundário, RG, nascimento, mini biografia, veículo, indisponibilidade,
   cidade/UF, região, endereço (logradouro, número, complemento, bairro) e CEP sem senha; o CPF uma vez (enquanto está
   vazio); e-mail, dados da empresa e formas de recebimento (incluir, editar, tornar preferencial, excluir) com a senha
-  atual; a foto; e o perfil técnico (ferramental, disponibilidade, transporte e CNH, aptidões e formação), sem senha e
-  sem a trava da senha provisória.
+  atual; a foto; e o perfil técnico (ferramental, disponibilidade, transporte e CNH, aptidões e formação e, desde
+  26/11/2026, as áreas de atuação), sem senha e sem a trava da senha provisória. Desde 26/11/2026, também os próprios
+  documentos pessoais, certificações e o currículo, por rotas próprias (ver
+  [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)).
 - Só a central (Técnicos ou Usuários): grupo, cargo, acesso ao app, situação na operação, papel, serviços que faz,
   jornada, senha provisória e a correção do CPF. A central também muda os dados pessoais, o endereço e a empresa (sem
-  senha), mas só vê o perfil técnico e o veículo (`PATCH /technicians/{id}` ignora esses campos). Os textos livres de
-  ferramentas e de certificações continuam só na ficha da homologação (não viram lista).
+  senha). Até 25/11/2026 ela só via o perfil técnico e o veículo (`PATCH /technicians/{id}` ignorava esses campos);
+  desde 26/11/2026 ela também os muda, com as regras do app e o carimbo `central`, e o app recebe `me.profile_changed`
+  (ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)). Os textos livres de ferramentas e de certificações
+  continuam só na ficha da homologação (não viram lista).
 - Formas de recebimento: só o técnico cadastra e muda. A central vê (Pagamentos em Visualizar) e só remove (Pagamentos
   em Editar); `PATCH /technicians/{id}` ignora esses campos.
 
@@ -1596,7 +1663,8 @@ histórico do cadastro. Motivo da senha e do histórico: uma conta invadida não
   `rg_number`, `rg_issuer`, `rg_state`, `birth_date`, `address_number`, `address_complement`, `bio`,
   `company_document`, `company_name`, `company_trade_name`, `vehicle_model`, `vehicle_plate`, `payout_methods` e
   `unavailability`; `pix` fica só para o app de antes (a forma preferencial quando ela é PIX). Ver
-  [Cadastro V2](#cadastro-v2-2026-11-25).
+  [Cadastro V2](#cadastro-v2-2026-11-25). Desde 26/11/2026, também `area_ids` e `documents` (sem link), e as aptidões
+  com `skill_id`: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
 - As rotas do e-mail (`POST /me/profile/email/verification`, `DELETE /me/profile/email/pending`) e das formas de
   recebimento (`POST /me/profile/payout-methods`, `PUT …/{method_id}`, `POST …/{method_id}/preferred` e
   `POST …/{method_id}/remove`), todas respondendo o `MyProfile`: ver [Cadastro V2](#cadastro-v2-2026-11-25).
@@ -1617,8 +1685,9 @@ histórico do cadastro. Motivo da senha e do histórico: uma conta invadida não
   - `pix`: desde 25/11/2026, 422 "Atualize o app: a chave PIX agora fica em Configurações › Formas de recebimento" (a
     chave virou forma de recebimento, com rotas próprias; até 24/11/2026 era `{key_type, key, holder_name}`, e null
     tirava a chave);
-  - `tool_ids`, `availability`, `transport`, `skills` e `education`: o perfil técnico, cada parte inteira e sem senha
-    (ver [Perfil técnico](#perfil-técnico-2026-11-19));
+  - `tool_ids`, `availability`, `transport`, `skills` e `education` e, desde 26/11/2026, `area_ids`: o perfil técnico,
+    cada parte inteira e sem senha (ver [Perfil técnico](#perfil-técnico-2026-11-19) e
+    [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26));
   - `current_password` (até 256).
 - Ordem do `PATCH`:
   1. Conta só o que muda de verdade (o mesmo celular ou a mesma cidade escritos de outro jeito não contam). Sem nada
@@ -1692,7 +1761,9 @@ operação), com o texto pronto para a tela:
 - perfil técnico: `tools`, `availability`, `skills` e `education` com o que **saiu** em `from` e o que **entrou** em
   `to`, e `transport` de → para (ver [Perfil técnico](#perfil-técnico-2026-11-19));
 - os campos do cadastro V2 (dados pessoais, empresa, veículo, e-mail pendente e validado, situação, formas de
-  recebimento, indisponibilidade, `application`, `password_link`): ver [Cadastro V2](#cadastro-v2-2026-11-25).
+  recebimento, indisponibilidade, `application`, `password_link`): ver [Cadastro V2](#cadastro-v2-2026-11-25);
+- desde 26/11/2026, `areas` (como `tools`), `documents`, `internal_attachments` (sem Técnicos Editar, "***"), `favorites`
+  e `ratings`, os quatro com a frase em `to`: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
 
 E-mail e celular ficam em claro (a central desfaz uma troca indevida); chave PIX e conta, nunca. Gravam o histórico: o
 `PATCH /me/profile`, o cancelamento da troca de e-mail, as rotas das formas de recebimento, a foto e o
@@ -1702,7 +1773,9 @@ E-mail e celular ficam em claro (a central desfaz uma troca indevida); chave PIX
 /technicians/{id}/photo`, `DELETE /technicians/{id}/payout-methods/{method_id}` e o `PATCH /users/{id}` de técnico (via
 central, com o autor); a aprovação da ficha (via ficha, autor: quem aprovou; a linha "Aprovado na homologação", e o
 perfil técnico que vem da ficha entra sem linha própria); e o link do e-mail (via link: a senha nova e o e-mail
-validado). A importação por planilha e a do Field Control não entram.
+validado). A importação por planilha e a do Field Control não entram. Desde 26/11/2026, gravam também as rotas de
+documentos (app e central), a avaliação do cliente e os favoritos (via central), e a aprovação põe na linha um item
+`documents` por arquivo da ficha.
 
 Na web (cadastro do técnico), a senha aparece como "Senha redefinida (provisória)", "Senha definida pela central",
 "Senha criada no app" ou "Senha trocada no app" (e as duas pelo link do e-mail).
@@ -1772,11 +1845,15 @@ não começa com "technician." (a web mandaria o evento para o mapa).
   técnico na seção do que mudou (Formas de recebimento só com Pagamentos). Com `after_reset`, o título termina em "logo
   depois de a senha ser redefinida por {by}" e o aviso fica vermelho, também na troca só de e-mail.
 - `fields` traz também as partes do perfil técnico (`tools`, `availability`, `transport`, `skills`, `education`): ver
-  [Perfil técnico](#perfil-técnico-2026-11-19).
+  [Perfil técnico](#perfil-técnico-2026-11-19). Desde 26/11/2026, também `areas`, `documents`, `internal_attachments`,
+  `ratings` e `favorites` (sem aviso no sino: só atualizam as telas).
+- Desde 26/11/2026, quando a mudança não vem do app (via central, ficha ou link) e mexe em algo que o app mostra, sai
+  também `me.profile_changed`, só para o técnico e sem dados: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
 
-**Aviso de privacidade.** `PRIVACY_VERSION` = "2026-11-26", o dia da publicação do cadastro V2 (era "2026-11-20"; o
-`GET /public/onboarding/catalog` devolve a versão nova e a ficha grava a do servidor no aceite). Na publicação, vale a
-data do dia, igual nos três lugares.
+**Aviso de privacidade.** `PRIVACY_VERSION` = "2026-12-02", o dia da publicação da Entrega 2 (antes, "2026-11-26",
+o dia da publicação do cadastro V2, e "2026-11-20"; o `GET /public/onboarding/catalog` devolve a versão nova e a ficha
+grava a do servidor no aceite). Na publicação, vale a data do dia, igual nos três lugares (publicada noutro dia que não
+26/11/2026, a Entrega 2 sai com a data desse dia).
 - O texto (`PRIVACY_NOTICE`) e a versão (`PRIVACY_VERSION`) ficam em `frontend/src/lib/constants.ts` e
   `mobile/src/lib/constants.ts`, cópias idênticas; `frontend/src/lib/onboarding.ts` só reexporta. Mudar o texto pede
   mudar a versão nos dois lados (as duas cópias e `backend/app/schemas/onboarding.py`), no mesmo dia.
@@ -1800,12 +1877,15 @@ data do dia, igual nos três lugares.
   e a consulta de CEP, que leva só o CEP; a instituição financeira no pagamento), **E-mails** (só mensagens do
   cadastro, automáticas e sem resposta), Localização (GPS), Notas fiscais, Elo, Por quanto tempo (a ficha reprovada
   fica 180 dias contados da última análise e pode ser reaberta nesse prazo; o registro dos e-mails, 180 dias) e Seus
-  direitos (o CPF, depois de informado, só a central corrige). O texto final pede a revisão do dono ou do jurídico antes
-  de publicar.
+  direitos (o CPF, depois de informado, só a central corrige); e, desde a "2026-12-02", os documentos enviados na
+  ficha ou no app, ou pela central (documentos pessoais, certificações com a validade e o currículo), o perfil técnico também pela
+  central, a seção **Avaliações e anexos internos** (só da equipe, fora do app e do Elo) e a retenção dos arquivos e das
+  versões: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26). O texto final pede a revisão do dono ou do
+  jurídico antes de publicar.
 - No app (Perfil › Aviso de privacidade), a tela mostra o mesmo texto, só para leitura, com "Atualizado em
   {PRIVACY_DATE}": não grava ciência nem pede aceite de novo. Na versão nova, o cartão de Hoje avisa "Agora ele inclui
-  RG, veículo, empresa e formas de recebimento." (na "2026-11-20": "Agora ele fala do seu perfil técnico e dos registros
-  das ofertas de OS.").
+  documentos, currículo e avaliações." (na "2026-11-26": "Agora ele inclui RG, veículo, empresa e formas de
+  recebimento."; na "2026-11-20": "Agora ele fala do seu perfil técnico e dos registros das ofertas de OS.").
 
 ## Perfil técnico (2026-11-19)
 
@@ -1818,6 +1898,13 @@ itens e o catálogo), `schemas/my_profile.py` (as listas inteiras), `services/my
 `api/routes/catalog.py` (seção "ferramental dos técnicos"), `services/technicians.py`, `services/suggestions.py` e
 `services/onboarding.py`.
 
+**Desde 26/11/2026** ([Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)): a central também edita o perfil técnico
+(`PATCH /technicians/{id}`, com as regras daqui e o carimbo `central`); as **Áreas de atuação** viram a sexta parte
+(`area_ids`, carimbo `areas`, do catálogo de Configurações › Técnicos); as aptidões vêm do catálogo **Aptidões** (gravadas
+`{skill_id, level, since}`; a entrada é `{skill_id, level}` ou, do app de antes, `{name, level}`; o "desde" fica pelo
+id); o Ferramental passa a excluir o que nunca foi usado, o `GET` traz `applications` e `in_use` e o 409 ganha o código
+`CATALOG_NAME_TAKEN`. O resto desta seção vale com essas trocas, marcadas onde mudam.
+
 **Dados** (migração `f5a7c9e1b3d6`, depois de `e4b6d8f0a2c3`).
 - `users` ganha colunas, todas NOT NULL com default (a importação do Field Control e os INSERT em lote não passam por
   elas):
@@ -1828,12 +1915,13 @@ itens e o catálogo), `schemas/my_profile.py` (as listas inteiras), `services/my
   | `availability` | `[]` | turnos `"dia:turno"` (`"sat:afternoon"`), sem repetir, na ordem da grade |
   | `transport_modes` | `[]` | meios de transporte, na ordem da lista |
   | `has_driver_license` | `false` | CNH (só vale com a parte `transport` informada) |
-  | `skills` | `[]` | `[{name, level, since}]`, já ordenadas |
+  | `skills` | `[]` | `[{name, level, since}]`, já ordenadas (desde 26/11/2026, `[{skill_id, level, since}]`) |
   | `education` | `[]` | `[{id, course, level, institution, start, end}]`, já ordenadas |
   | `tech_profile_stamps` | `{}` | `{parte: {at, via}}`, só das partes já informadas |
 
 - Tabela `tool_catalog` (modelo `TechnicianTool`, em `models/catalog.py`): `id`, `name` (até 80, único exato:
-  `uq_tool_catalog_name`), `is_active` (padrão true), `created_at` e `updated_at`. Começa com 20 ferramentas de TI de
+  `uq_tool_catalog_name`), `is_active` (padrão true), `created_at` e `updated_at` (desde 26/11/2026, também `name_key`,
+  único, e `used_at`). Começa com 20 ferramentas de TI de
   campo (`DEFAULT_TOOLS`): Alicate de corte, Alicate de crimpar, Alicate de inserção (punch down), Caneta óptica (VFL),
   Escada, Etiquetadora, Ferro de solda, Furadeira, HD externo, Jogo de chaves Phillips e fenda, Kit de limpeza,
   Lanterna, Localizador de cabos, Máquina de fusão de fibra óptica, Multímetro, Notebook com cabo console,
@@ -1878,12 +1966,14 @@ itens e o catálogo), `schemas/my_profile.py` (as listas inteiras), `services/my
 - `tool_ids`: só as ferramentas **ativas** do catálogo, na ordem do nome;
 - `availability`: na ordem da grade;
 - `transport: {modes, driver_license} | null` (null: nunca informou);
-- `skills: [{name, level, since}]`, com `since` "AAAA-MM-DD" (o dia, em Brasília, em que a aptidão entrou no perfil): o
+- `skills: [{skill_id, name, level, since}]` (até 25/11/2026, `{name, level, since}`; desde 26/11/2026, só as ativas do
+  catálogo, com o nome atual dele), com `since` "AAAA-MM-DD" (o dia, em Brasília, em que a aptidão entrou no perfil): o
   "desde" mais novo primeiro, depois o nome;
 - `education: [{id, course, level, institution, start, end}]`, meses "AAAA-MM", `end` null em andamento: os em
   andamento primeiro, depois o fim e o início mais novos, depois o curso;
-- `tech_profile_updated: {tools, availability, transport, skills, education}`, cada uma `{at, via: "app" | "ficha"} |
-  null` (null: nunca informada).
+- desde 26/11/2026, `area_ids`: as áreas de atuação ativas do catálogo, na ordem do nome;
+- `tech_profile_updated: {tools, availability, transport, skills, education}` (desde 26/11/2026, + `areas`), cada uma
+  `{at, via: "app" | "ficha" | "central"} | null` (null: nunca informada; `central` desde 26/11/2026).
 
 ```json
 {
@@ -1891,7 +1981,8 @@ itens e o catálogo), `schemas/my_profile.py` (as listas inteiras), `services/my
   "tool_ids": ["5b1e…", "9c40…"],
   "availability": ["mon:morning", "mon:afternoon", "sat:morning"],
   "transport": {"modes": ["car"], "driver_license": true},
-  "skills": [{"name": "Windows 10/11", "level": "intermediario", "since": "2026-11-12"}],
+  "skills": [{"skill_id": "3c1a…", "name": "Windows 10/11", "level": "intermediario", "since": "2026-11-12"}],
+  "area_ids": ["7d2e…"],
   "education": [{"id": "1f0c…", "course": "Técnico em redes", "level": "technical",
                  "institution": "Escola Exemplo", "start": "2024-02", "end": null}],
   "tech_profile_updated": {
@@ -1899,12 +1990,14 @@ itens e o catálogo), `schemas/my_profile.py` (as listas inteiras), `services/my
     "availability": {"at": "2026-11-12T10:00:00Z", "via": "ficha"},
     "transport": {"at": "2026-11-12T10:00:00Z", "via": "ficha"},
     "skills": {"at": "2026-11-12T10:00:00Z", "via": "ficha"},
-    "education": null
+    "education": null,
+    "areas": {"at": "2026-11-26T15:30:00Z", "via": "central"}
   }
 }
 ```
 
-**`PATCH /me/profile`** com `tool_ids`, `availability`, `transport`, `skills` ou `education` (`MyProfileUpdate`):
+**`PATCH /me/profile`** com `tool_ids`, `availability`, `transport`, `skills` ou `education` (desde 26/11/2026, também
+`area_ids`) (`MyProfileUpdate`):
 - Nenhuma parte pede `current_password`, e a senha provisória não trava (só e-mail, dados da empresa e formas de
   recebimento; até 24/11/2026, e-mail e PIX).
 - Cada parte vem **inteira** e substitui a gravada: `[]` ou null limpa (menos `transport`). Só conta o que veio no
@@ -1920,7 +2013,8 @@ itens e o catálogo), `schemas/my_profile.py` (as listas inteiras), `services/my
 | `tool_ids` (ids de `GET /technician-tools`, até 200) | repetidos contam uma vez; id **desativado** é ignorado; os desativados já gravados ficam guardados (voltam se a central reativar) | o conjunto final (os enviados ativos mais os guardados desativados) é outro |
 | `availability` (até 28) | sem repetir, na ordem da grade | o conjunto é outro; `[]` sem a parte informada não muda nada |
 | `transport` (`{modes, driver_license}`, até 6 meios) | meios sem repetir, na ordem da lista | a parte nunca foi informada, ou (meios, CNH) mudou. `{modes: [], driver_license: false}` na 1ª vez é informação ("Nenhum · sem CNH"; no app, o "Nenhum" no fim dos meios) |
-| `skills` (`[{name, level}]`, até 30) | nome limpo; o servidor põe o `since`: o de uma aptidão gravada com o mesmo nome (sem acento e sem maiúsculas) fica, e a nova ganha hoje (dia de Brasília) | o conjunto de (nome, nível) é outro: trocar só a grafia ("linux" → "Linux") grava, e o "desde" fica |
+| `skills` (desde 26/11/2026, `[{skill_id, level}]` ou, do app de antes, `[{name, level}]`, casado pelo nome sem acento e sem maiúsculas; até 30 ativas, com até 60 no corpo: a regra dos limites em [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)) | o servidor põe o `since`: o da aptidão gravada de mesmo id fica, e a nova ganha hoje (dia de Brasília); desativada enviada é ignorada e as desativadas guardadas ficam (até 25/11/2026: pelo nome limpo, e o `since` ficava pelo nome) | o conjunto de (`skill_id`, nível) é outro |
+| `area_ids` (desde 26/11/2026; ids de `GET /technician-areas`; até 40 no corpo) | repetidos contam uma vez; desativada enviada é ignorada; as desativadas guardadas ficam; até 20 ativas (a mesma regra dos limites) | o conjunto é outro |
 | `education` (`[{id?, course, level, institution, start, end?}]`, até 20) | textos limpos; `end` vazio = null; item com o `id` de um curso gravado mantém o id; sem `id` (ou com um desconhecido), reaproveita o id de um gravado igual (curso, nível, instituição, início e fim) que nenhum outro item citou, senão ganha um novo | o conjunto de (id, curso, nível, instituição, início, fim) é outro |
 
 Reordenar não é mudança. As comparações são as mesmas do histórico do cadastro (`tech_profile.wanted` e
@@ -1931,7 +2025,8 @@ quando o histórico tem mudança, e uma comparação diferente devolveria 200 se
 {"tool_ids": ["5b1e…", "9c40…"]}
 {"availability": ["mon:morning", "mon:afternoon", "sat:morning"]}
 {"transport": {"modes": ["car", "motorcycle"], "driver_license": true}}
-{"skills": [{"name": "Windows 10/11", "level": "avancado"}, {"name": "Fibra óptica", "level": "basico"}]}
+{"skills": [{"skill_id": "3c1a…", "level": "avancado"}, {"skill_id": "8f42…", "level": "basico"}]}
+{"area_ids": ["7d2e…", "a91b…"]}
 {"education": [{"id": null, "course": "Técnico em redes", "level": "technical", "institution": "Escola Exemplo",
                 "start": "2024-02", "end": null}]}
 ```
@@ -1943,7 +2038,7 @@ quando o histórico tem mudança, e uma comparação diferente devolveria 200 se
 |---|---|---|
 | id que não existe no catálogo | `{"detail": "Ferramenta não encontrada. Atualize a lista."}` | — |
 | id que não é UUID | "Identificador inválido" | Ferramental |
-| mais de 200 ferramentas, 28 turnos, 6 meios, 30 aptidões ou 20 cursos | "No máximo N itens" | Ferramental, Disponibilidade, Meios de transporte, Aptidões, Formação |
+| mais de 200 ferramentas, 28 turnos, 6 meios, 60 aptidões (até 25/11/2026, 30; desde 26/11/2026 o limite de 30 ativas é do serviço, `SKILLS_LIMIT`) ou 20 cursos | "No máximo N itens" | Ferramental, Disponibilidade, Meios de transporte, Aptidões, Formação |
 | turno fora da grade | "Turno desconhecido: sat:lunch" (o primeiro da lista) | Disponibilidade |
 | turno com mais de 16 caracteres (recusado antes, sem o valor na resposta) | "No máximo 16 caracteres" | Disponibilidade |
 | `transport: null` | "Informe os meios de transporte" | Transporte |
@@ -1952,7 +2047,8 @@ quando o histórico tem mudança, e uma comparação diferente devolveria 200 se
 | nome da aptidão com menos de 2 caracteres, depois de limpo | "Informe o nome da aptidão" | Nome |
 | nome da aptidão com mais de 80 | "No máximo 80 caracteres" | Nome |
 | nível fora da lista | "Escolha uma das opções: basico, intermediario ou avancado" (na formação, os 6 códigos) | Nível |
-| aptidão repetida (sem acento e sem maiúsculas) | "Aptidão repetida: Linux" (o nome do item que repete, limpo) | Aptidões |
+| aptidão repetida (desde 26/11/2026, pelo id ou pelo nome, no serviço: `{"detail", "code": "SKILL_REPEATED"}`) | "Aptidão repetida: Linux" (o nome do catálogo) | — |
+| `skill_id` e `name` juntos, ou nenhum dos dois (desde 26/11/2026) | "Escolha a aptidão" | — |
 | curso / instituição com menos de 2 | "Informe o curso" / "Informe a instituição" | Curso / Instituição |
 | curso ou instituição com mais de 120 | "No máximo 120 caracteres" | Curso / Instituição |
 | mês fora de AAAA-MM (mês de 01 a 12) | "Mês inválido: use AAAA-MM" | Início / Fim |
@@ -1962,60 +2058,77 @@ quando o histórico tem mudança, e uma comparação diferente devolveria 200 se
 | o mesmo `id` duas vezes, ou o mesmo curso, instituição (sem acento e sem maiúsculas), nível e início | "Formação repetida: Técnico em redes" | Formação |
 | chave a mais num item (`since`, `added_at`…) ou no `transport` | "Campo não aceito" | — |
 
-**Ferramental: o catálogo** (`api/routes/catalog.py`, seção "ferramental dos técnicos").
+Desde 26/11/2026, as áreas e as aptidões do catálogo dão também os 422 com código `AREA_NOT_FOUND`, `AREAS_LIMIT`,
+`SKILLS_LIMIT`, `SKILL_NOT_FOUND` e `SKILL_UNKNOWN_NAME` (ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)).
+
+**Ferramental: o catálogo** (`api/routes/catalog.py`, seção "ferramental dos técnicos"; desde 26/11/2026, a mesma regra
+das Áreas de atuação e das Aptidões, em `services/technician_catalogs.py`).
 
 | Rota | Quem | Entrada | Resposta | Erros |
 |---|---|---|---|---|
-| `GET /technician-tools?active=` | a gestão e o técnico (`StaffUser`) | `active` (só a gestão: true as ativas, false as inativas; sem ele, todas) | 200 `TechnicianTool[] = [{id, name, is_active, technicians}]`, em ordem alfabética (sem acento e sem maiúsculas) | 401; 403 (cliente) |
-| `POST /technician-tools` | Configurações em Editar (`setup.settings`) | `{name}` (limpo, 2 a 80) | 201 `TechnicianTool`, já ativa, com `technicians: 0` | 422 "Informe o nome da ferramenta" / "No máximo 80 caracteres" (`label` "Nome"); 409 "Já existe uma ferramenta com este nome"; 422 "O catálogo aceita até 200 ferramentas" (ativas e inativas); 403 `MODULE_FORBIDDEN` |
+| `GET /technician-tools?active=` | a gestão e o técnico (`StaffUser`) | `active` (só a gestão: true as ativas, false as inativas; sem ele, todas) | 200 `TechnicianTool[] = [{id, name, is_active, technicians}]` (desde 26/11/2026, + `applications`, sempre 0, e `in_use`), em ordem alfabética (sem acento e sem maiúsculas) | 401; 403 (cliente) |
+| `POST /technician-tools` | Configurações em Editar (`setup.settings`) | `{name}` (limpo, 2 a 80) | 201 `TechnicianTool`, já ativa, com `technicians: 0` | 422 "Informe o nome da ferramenta" (desde 26/11/2026, `{"detail"}`) / "No máximo 80 caracteres" (`label` "Nome"); 409 "Já existe uma ferramenta com este nome" (desde 26/11/2026, com o `code` `CATALOG_NAME_TAKEN`); 422 "O catálogo aceita até 200 ferramentas" (até 25/11/2026, ativas e inativas; desde 26/11/2026, "O catálogo aceita até 200 ferramentas ativas": só as ativas contam, e reativar também confere); 403 `MODULE_FORBIDDEN` |
 | `PATCH /technician-tools/{tool_id}` | Configurações em Editar | `{name?, is_active?}` (null é ignorado; chave a mais: "Campo não aceito") | 200 `TechnicianTool` | 404 "Ferramenta não encontrada"; 409 nome repetido (a própria não conta); 422 nome; 403 `MODULE_FORBIDDEN` |
+| `DELETE /technician-tools/{tool_id}` (desde 26/11/2026) | Configurações em Editar | — | 204 | 409 `CATALOG_IN_USE` "Esta ferramenta já foi usada: desative para tirar das escolhas"; 404 "Ferramenta não encontrada" |
 
 - O técnico recebe só as ativas, com `technicians: null`, e o `active` é ignorado para ele. A gestão recebe em
   `technicians` quantos técnicos (papel técnico, ativos ou não) marcaram cada uma: a mesma regra do filtro `tool_id` de
   `GET /technicians`, cuja lista padrão mostra todas as situações (o número bate com o que o link abre).
-- Cadastrar e renomear travam o catálogo até o fim da transação (`_lock_tool_catalog`, `pg_advisory_xact_lock`) e só
-  então conferem o nome repetido sem acento e sem maiúsculas ("Multimetro" = "Multímetro") e, no cadastro, o limite de
-  200: dois pedidos juntos com "Multímetro" e "multimetro" dão 201 e 409, e o catálogo com 199 recebe só mais uma. Só
-  ativar ou desativar não trava. O índice único (`uq_tool_catalog_name`) fica de reserva para o nome exato, com a mesma
+- Cadastrar e renomear travam o catálogo até o fim da transação (`pg_advisory_xact_lock`; desde 26/11/2026, a trava
+  por tabela de `technician_catalogs`) e só então conferem o nome repetido sem acento e sem maiúsculas ("Multimetro" =
+  "Multímetro"; desde 26/11/2026, pelo `name_key`) e, no cadastro, o limite de 200: dois pedidos juntos com "Multímetro"
+  e "multimetro" dão 201 e 409, e o catálogo com 199 recebe só mais uma. Só ativar ou desativar não trava (desde
+  26/11/2026, só desativar: reativar trava e confere o limite, que passou a contar só as ativas). Os índices
+  únicos (`uq_tool_catalog_name` e, desde 26/11/2026, `uq_tool_catalog_name_key`) ficam de reserva, com a mesma
   mensagem.
-- Sem excluir e sem ordem manual. Renomear muda para todos (o técnico guarda o id). Desativar não mexe nos técnicos: a
-  ferramenta some do app, da ficha (`tool_ids`/`tools` só trazem as ativas) e do filtro da web (que lista só as
-  ativas), e volta para quem tinha marcado quando reativada. O `tool_id` de uma desativada, mandado direto na API (ou
+- Sem ordem manual. Até 25/11/2026, sem excluir; desde 26/11/2026, exclui só a ferramenta nunca usada (`in_use` falso;
+  com uso, 409 `CATALOG_IN_USE`: desative). Renomear muda para todos (o técnico guarda o id). Desativar não mexe nos
+  técnicos: a ferramenta some do app, da ficha (`tool_ids`/`tools` só trazem as ativas) e do filtro da web (que lista
+  só as ativas), e volta para quem tinha marcado quando reativada. O `tool_id` de uma desativada, mandado direto na API (ou
   num link `?ferramenta=` antigo), ainda acha quem a tem guardada.
 - Sem evento em tempo real: outra aba da central vê a mudança na próxima busca (até 1 min), e o app busca o catálogo
   ao abrir o Ferramental e guarda na memória por 10 min (puxar a tela busca de novo).
-- Ferramenta que sumiu do banco (a API não exclui; só apagando direto no banco) fica guardada nos técnicos como as
-  desativadas, e o histórico do cadastro a mostra como "Ferramenta removida".
+- Ferramenta que sumiu do banco (a API só exclui a nunca usada; fora disso, só apagando direto no banco) fica guardada
+  nos técnicos como as desativadas, e o histórico do cadastro a mostra como "Ferramenta removida".
 - Na web, Configurações › seção **Técnicos** › cartão **Ferramental**: a lista com Ferramenta, Técnicos ("{n}
   técnicos" abre `/tecnicos?ferramenta={id}`), Situação e Editar, a busca a partir de 13 ferramentas, "Nova ferramenta"
   e o diálogo com "Nome" e "Ativa". Com Configurações só em Visualizar, a lista fica sem os botões. Contra uma API sem
-  estas rotas (404), o cartão mostra "O servidor ainda não tem o ferramental. Tente de novo mais tarde.".
+  estas rotas (404), o cartão mostrava "O servidor ainda não tem o ferramental. Tente de novo mais tarde.". Desde
+  26/11/2026, o mesmo cartão (`TechCatalogCard`) serve também às Áreas de atuação e às Aptidões, com o Excluir da
+  ferramenta nunca usada, e a rota que falta dá "Indisponível no momento. Tente de novo mais tarde.", com "Tentar de
+  novo": ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
 
 **Central** (Técnicos, ver).
 - `TechnicianOut`, na lista e no detalhe: `tool_ids` (só as ativas, na ordem do nome), `availability`, `transport`
   (null: nunca informou), `skills` (agora do perfil técnico, com o `since`), `education_count` e
   `tech_profile_updated_at` (a parte mudada por último; null: nada informado). `application_id` continua da ficha
   aprovada; `service_areas`, desde 25/11/2026, vem do cadastro (`users.service_areas`, copiadas da ficha na aprovação e
-  na migração; vazias, as da ficha aprovada).
+  na migração; vazias, as da ficha aprovada). Desde 26/11/2026, `service_areas` saiu: `area_ids` (as ativas) e, no
+  detalhe, `areas`; `skills` traz o `skill_id` (ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)).
 - Só no detalhe (`GET /technicians/{id}` e as respostas de um técnico: `PATCH`, foto, redefinição de senha e criação;
   null na lista): `tools: Ref[]` (as ativas, em ordem alfabética), `education` e `tech_profile_updated` (as cinco
-  datas).
+  datas; desde 26/11/2026, seis, com `areas`).
 - `GET /technicians` filtra por `tool_id` (quem marcou a ferramenta; id inválido: 422 "Identificador inválido"), `day`
   (`mon` a `sun`) e `period` (`morning`, `afternoon`, `evening`, `night`), cada um opcional: os dois juntos, aquele
   turno daquele dia; só o dia, qualquer turno dele; só o turno, em qualquer dia. Quem nunca informou a disponibilidade
   não entra quando há `day` ou `period`. Valor fora da lista: 422 "Escolha uma das opções: …" (`label` "Dia" /
   "Turno"). Os filtros entram no `X-Total-Count`.
-- `PATCH /technicians/{id}` não edita o perfil técnico (ignora esses campos, como qualquer campo desconhecido).
-- Custo: +1 consulta (o catálogo, até 200 linhas) por chamada, e só quando algum técnico da página marcou ferramenta.
+- Até 25/11/2026, `PATCH /technicians/{id}` não editava o perfil técnico (ignorava esses campos, como qualquer campo
+  desconhecido). Desde 26/11/2026 edita (Técnicos E), com as regras e as mensagens daqui, o carimbo `central` e a trava
+  do app: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26).
+- Custo: +1 consulta (o catálogo, até 200 linhas) por chamada, e só quando algum técnico da página marcou ferramenta
+  (desde 26/11/2026, o mesmo para os catálogos de aptidões e de áreas, mais a certificação vencendo e as avaliações).
 - Na web (Técnicos), desde 25/11/2026 a ficha é a página `/tecnicos/{id}`, e o perfil técnico fica nas seções do grupo
   **Perfil profissional** (Dias e horários, Transporte, Formação, Aptidões e Ferramental; até 24/11/2026, a aba
   **Perfil técnico** do diálogo). Cada parte aparece com a data ("Informado pelo técnico em 19/11/2026", "Da ficha da
   homologação, 12/11/2026" ou "Não informado"): a grade de 7 dias × 4 turnos ("{n} de 28 turnos"), o ferramental, o
   transporte com "Com CNH" ou "Sem CNH" (e o veículo), as aptidões com o nível e "desde 11/2026", a formação com o
-  período e as áreas da homologação com o link para a ficha. A lista ganha os filtros "Ferramenta", "Disponível no dia"
-  e "Disponível no turno" (com dia ou turno, o aviso "Só quem informou a disponibilidade no app."; os filtros ficam na
-  URL, como `?ferramenta={id}`) e, no CSV, as colunas `ferramental`, `disponibilidade`, `transporte`, `cnh`, `aptidoes`
-  e `perfil_tecnico_atualizado_em`.
+  período e as áreas da homologação com o link para a ficha (desde 26/11/2026, as seis seções são editáveis com Técnicos
+  E, com "Informado pela central em …", e a seção Áreas de atuação toma o lugar das áreas da homologação). A lista
+  ganha os filtros "Ferramenta", "Disponível no dia" e "Disponível no turno" (com dia ou turno, o aviso "Só quem
+  informou a disponibilidade no app."; os filtros ficam na URL, como `?ferramenta={id}`) e, no CSV, as colunas
+  `ferramental`, `disponibilidade`, `transporte`, `cnh`, `aptidoes` e `perfil_tecnico_atualizado_em` (desde 26/11/2026,
+  os filtros e as colunas novas da lista: ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)).
   Os nomes do ferramental vêm do catálogo (a lista só traz os ids): enquanto ele carrega, o Exportar fica desligado;
   com erro, avisa "Não deu para carregar o ferramental", busca de novo e não baixa.
 
@@ -2024,7 +2137,8 @@ quando o histórico tem mudança, e uma comparação diferente devolveria 200 se
   em `to` (null: nada), e não o de → para:
   - `tools`: os nomes, em ordem alfabética, separados por ", ";
   - `availability`: os turnos em texto curto (`slots_text`);
-  - `skills`: "Linux (Básico)", em ordem alfabética, separados por ", ";
+  - `skills`: "Linux (Básico)", em ordem alfabética, separados por ", " (desde 26/11/2026, pelo nome atual do catálogo;
+    `areas`, do mesmo jeito que `tools`);
   - `education`: "Técnico em redes · Escola Exemplo · Técnico · desde 02/2024 (em andamento)", pelo início, separados
     por "; ";
   - lista com mais de 10 itens: os 10 primeiros e " e mais N" (a disponibilidade já sai curta, sem esse corte).
@@ -2042,7 +2156,8 @@ quando o histórico tem mudança, e uma comparação diferente devolveria 200 se
   [Meu cadastro do técnico](#meu-cadastro-do-técnico-2026-11-18)).
 
 **Tempo real.** O `profile.changed` de sempre (só para quem tem Técnicos ou Pagamentos), com as partes em `data.fields`
-(`"tools"`, `"availability"`, `"transport"`, `"skills"`, `"education"`) e `via: "app"`. **Sem aviso no sino** para
+(`"tools"`, `"availability"`, `"transport"`, `"skills"`, `"education"` e, desde 26/11/2026, `"areas"`) e `via: "app"`
+(desde 26/11/2026, também `central`, e o técnico recebe `me.profile_changed`). **Sem aviso no sino** para
 essas partes. Com um evento só de partes do perfil técnico, a web relê a base técnica (`["technicians"]`: a lista, a
 ficha aberta e o histórico), as sugestões quando mudou a disponibilidade e as contagens do catálogo quando mudou o
 ferramental; os outros eventos continuam relendo tudo o que depende do cadastro.
@@ -2055,11 +2170,13 @@ mapa da migração; o resto do que a ficha coletou, desde 25/11/2026: ver [Cadas
 |---|---|
 | Disponibilidade | a união dos códigos: `dias_uteis_manha`, `dias_uteis_tarde` e `dias_uteis_noite` → de segunda a sexta naquele turno; `sabado` e `domingo_feriado` → manhã, tarde e noite do dia; `plantao` → os 28 turnos. Código desconhecido é ignorado, e o feriado (sem equivalente) se perde |
 | Transporte | com veículo, `carro` → `car` e `moto` → `motorcycle` (`outro` ou sem tipo: nenhum meio); a CNH da ficha. Só conta como informado com algum meio ou com CNH |
-| Aptidões | as de nível válido, com o nome limpo (de 2 a 80), sem repetir o nome (fica a primeira), até 30; `since` = o dia (Brasília) em que a ficha chegou |
+| Aptidões | as de nível válido, com o nome limpo (de 2 a 80), sem repetir o nome (fica a primeira), até 30; `since` = o dia (Brasília) em que a ficha chegou (desde 26/11/2026, pelo `skill_id` da ficha: `{skill_id, level, since}`) |
+| Áreas de atuação (desde 26/11/2026) | os ids da ficha, sem repetir, até 20 (carimbo `areas`) |
 
 Parte vazia fica sem carimbo (não informada). O ferramental e a formação começam vazios: os textos livres de
 ferramentas e de certificações da ficha não viram lista. A ficha pública (`cadastro-tecnico`) não mudou nesta entrega
-(a de 25/11/2026 trouxe os campos novos e as aptidões em cartões).
+(a de 25/11/2026 trouxe os campos novos e as aptidões em cartões; a de 26/11/2026, as áreas e as aptidões do catálogo e
+os arquivos depois do envio).
 
 **Sugestão de técnicos** (`services/suggestions.py`). Com horário na OS, a API calcula uma vez os turnos que a visita
 toca (`visit_slots`: `[início, fim)` no fuso da operação, com o fim informado, a estimativa ou 60 min; fim igual ou
@@ -2102,6 +2219,15 @@ atendimentos: Bronze, Prata, Ouro e Diamante. É só reconhecimento: o elo não 
 sugestões. Código: `services/technician_levels.py`, `api/routes/technician_levels.py`,
 `models/technician_level.py` e `schemas/technician_level.py`. Na API os valores ficam em inglês
 (`LevelTier` = `bronze` | `silver` | `gold` | `diamond`).
+
+**Arquivado na ativação do elo por pontos** (Etapa 2, ver
+[Elo por pontos: abertura e ativação](#elo-por-pontos-abertura-e-ativação)). Vale o que está abaixo até a ativação.
+Depois dela, a categoria vem do livro de pontos: o selo das listas e das sugestões, `GET /me/level` (os mesmos campos,
+com as métricas dos 12 meses só lidas e critérios, faixas e ocorrências vazios) e `GET /technicians/{id}/level` (mais
+`archived` e `points`). Nada mais grava a conta: a rotina "Elos dos técnicos" continua e devolve 0, a lista e as
+sugestões não recalculam, e `POST /technicians/levels/refresh`, `POST /technicians/{id}/level/waivers` e
+`DELETE /technicians/{id}/level/waivers/{waiver_id}` dão 409 `LEVEL_ARCHIVED` "O elo de 12 meses foi arquivado: a
+categoria vem dos pontos". As tabelas ficam como estavam.
 
 **O que conta** (janela rolando de 365 dias até agora, "últimos 12 meses"):
 - Atendimento (`services`): OS distintas resolvidas ou fechadas, concluídas na janela, com visita (chegada
@@ -2364,7 +2490,7 @@ profissional; no app, "Credenciais" é "Senha"; o grupo Gestão é só da centra
   | `birth_date`, `phone_secondary` (40), `bio` | nascimento, telefone secundário ("(11) 98888-7777") e mini biografia (até 500 pela API) |
   | `vehicle_model` (60), `vehicle_plate` (7) | veículo; a placa sem hífen |
   | `company_document` (14), `company_name` e `company_trade_name` (160) | CNPJ (aceita o alfanumérico), razão social e nome fantasia |
-  | `service_areas` (JSONB NOT NULL, `[]`) | as áreas de atuação (copiadas da ficha na aprovação) |
+  | `service_areas` (JSONB NOT NULL, `[]`) | as áreas de atuação (copiadas da ficha na aprovação; desde 26/11/2026, ids do catálogo) |
   | `email_verified_at`, `email_pending` (255), `email_pending_at` | o e-mail de login validado; o e-mail novo pedido no app, à espera do link |
   | `operational_status` (NOT NULL, `active`), `operational_reason`, `operational_changed_at`, `operational_changed_by_id` (→ users, SET NULL) | a situação na operação |
   | `unavailability` (JSONB NOT NULL, `[]`) | `[{id, start, end}]`, dias "AAAA-MM-DD", os dois inclusive, sem motivo |
@@ -2596,7 +2722,8 @@ secundário", "Número", "Complemento", "Mini biografia", "Razão social", "Nome
 - Receber OS pede o acesso **e** Ativo:
   - sugestões (`GET /tickets/{id}/technician-suggestions`, `GET /technicians/suggest`): só quem tem acesso, está Ativo e
     não tem indisponibilidade nos dias da visita; as áreas de atuação são as do cadastro (`users.service_areas`; vazias,
-    as da ficha aprovada);
+    as da ficha aprovada; desde 26/11/2026, pelo catálogo, sem a reserva da ficha: ver
+    [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26));
   - ofertas: 422 "{nome} está inativo e não recebe OS: {motivo}" (ou bloqueado) e "{nome} está indisponível
     {period_short}"; o aceite de quem saiu de Ativo (a oferta que escapou do fechamento) dá 409 `OFFER_UNAVAILABLE`;
   - atribuição (`POST /tickets/{id}/assign`, o responsável no `PATCH` e na abertura) e outros técnicos da visita: só
@@ -2664,14 +2791,16 @@ secundário", "Número", "Complemento", "Mini biografia", "Razão social", "Nome
 - `TechnicianOut`, na lista e no detalhe: `operational_status`, `operational_reason`, `operational_changed_at`,
   `operational_changed_by` (`Ref`), `unavailability` (os períodos que não terminaram), `email_verified_at`,
   `email_pending`, `payout_methods_count` (0: "Sem forma de recebimento") e `payout_changed_at` (o destino da
-  preferencial mudou: o "Nova"); `service_areas` passa a vir do cadastro. Só no detalhe (null na lista): `cpf`,
+  preferencial mudou: o "Nova"); `service_areas` passa a vir do cadastro (desde 26/11/2026, sai: `area_ids` e
+  `areas`). Só no detalhe (null na lista): `cpf`,
   `rg_number`, `rg_issuer`, `rg_state`, `birth_date`, `phone_secondary`, `bio`, `address_number`,
   `address_complement`, `company_document`, `company_name`, `company_trade_name`, `vehicle_model` e `vehicle_plate`.
   Saíram `has_pix` e `pix_updated_at`.
 - `PATCH /technicians/{user_id}` aceita também `cpf` (muda e limpa, sem senha; de outro usuário: 409 `CPF_TAKEN`),
   `rg_number`, `rg_issuer`, `rg_state`, `birth_date`, `phone_secondary`, `bio`, `address_number`, `address_complement`,
   `company_document`, `company_name` e `company_trade_name` (RG e empresa conferidos em grupo com o que está gravado: a
-  web manda só o que mudou). O veículo e o perfil técnico continuam só com o técnico.
+  web manda só o que mudou). O veículo e o perfil técnico continuavam só com o técnico; desde 26/11/2026, a central
+  também os muda (ver [Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)).
 - Trocar o e-mail (aqui ou no `PATCH /users/{id}` de um técnico) troca o login na hora (`account.central_email_changed`):
   zera a validação e o pedido de troca do app, revoga os links, vence as validações na fila, passa para o endereço novo a
   boas-vindas e a nova senha que ainda não saíram e manda a validação (`check`) para o novo, logo depois do commit. No
@@ -2826,7 +2955,8 @@ secundário", "Número", "Complemento", "Mini biografia", "Razão social", "Nome
 **Na central (web).**
 - Ficha do técnico (`/tecnicos/{id}`, `app/(app)/tecnicos/[id]/page.tsx` e `components/technicians/ficha/`): o menu com
   os três grupos de `TECH_SECTION_GROUPS` e o grupo Gestão (Situação, Equipe e jornada, Favoritos, Elo e Histórico), só
-  as seções com `delivery <= CADASTRO_DELIVERY` (as das Entregas 2 e 3 ficam fora); cada seção tem o próprio Salvar, que
+  as seções com `delivery <= CADASTRO_DELIVERY` (as das Entregas 2 e 3 ficavam fora; desde 26/11/2026,
+  `CADASTRO_DELIVERY = 2`, e só Desempenho, da Entrega 3, fica fora); cada seção tem o próprio Salvar, que
   manda só o que mudou, e sair com alteração não salva pergunta antes. Só com Visualizar, tudo fica só de leitura.
   Credenciais: o acesso ao app ("Cortar acesso" ou "Liberar acesso", que oferece manter a senha dele, mandar o link
   por e-mail ou gerar a provisória), o e-mail de login (validado, pendente ou "Sem e-mail válido.", com "Reenviar
@@ -2930,7 +3060,7 @@ Os links dos e-mails usam o `WEB_URL` de sempre. Configure SPF e DKIM do domíni
    a API nova: lê `pix` (a preferencial PIX); gravar `pix` recebe "Atualize o app…"; trocar o e-mail fica pendente até
    o link; `address_line` grava o logradouro e limpa número e complemento.
 6. `PRIVACY_VERSION` = a data do dia da publicação, igual em `backend/app/schemas/onboarding.py` e nas duas cópias de
-   `constants.ts` (hoje "2026-11-26").
+   `constants.ts` (o cadastro V2 saiu com "2026-11-26"; a Gestão, com "2026-12-02").
 7. Sem SMTP tudo funciona: `mail_enabled` falso, os e-mails ficam "Não enviado", o "Esqueci minha senha" manda falar com
    a central, e a central segue com o WhatsApp e a senha provisória. O provedor, o remetente, SPF e DKIM são do dono.
 8. **Fichas de antes da publicação.** As enviadas pela ficha de antes têm o endereço numa linha só ("Rua Exemplo, 123 -
@@ -2945,6 +3075,1213 @@ mascarado e, sem Pagamentos, "***"). A situação e o motivo: só a central. A i
 dos e-mails fica 180 dias e os links, até 30 dias depois de vencer; a ficha reprovada, 180 dias depois da última
 análise. O aviso de privacidade "2026-11-26" cita tudo isso: ver "Aviso de privacidade" em
 [Meu cadastro do técnico](#meu-cadastro-do-técnico-2026-11-18).
+
+## Gestão dos técnicos (2026-11-26)
+
+**Por quê.** O levantamento do QA sobre o cadastro e a gestão dos técnicos (V2) pediu o que faltava para a central gerir
+a base de terceiros: os catálogos de **Áreas de atuação** e **Aptidões** ao lado do Ferramental, em Configurações ›
+Técnicos (excluir só o que nunca foi usado); as áreas e as aptidões do técnico escolhidas nesses catálogos, no app, na
+ficha pública e na central; a central editando o perfil profissional; **documentos e certificações** com validade (no
+app, na ficha pública e na central), o **currículo** e os **anexos internos** (só da central); os favoritos geridos pela
+ficha do técnico, com histórico; os filtros novos da lista de Técnicos, na URL e na planilha; e a **avaliação do
+cliente**, registrada pela central na OS concluída. A ficha do técnico e as Configurações do app ganham as seções
+Documentos, Currículo e Áreas de atuação, e a ficha, também Avaliações e Anexos internos (`CADASTRO_DELIVERY = 2`;
+Desempenho, da Entrega 3, segue fora). Código: `services/{technician_catalogs,technician_documents,technician_ratings}.py`,
+`core/text.py` (`visible`, `fold`, `clean`, que saíram de `services/tech_profile.py`),
+`models/{catalog,technician_document,technician_rating}.py`, `schemas/{technician_document,technician_rating}.py`, as
+rotas em `api/routes/{catalog,technician_documents,technician_ratings}.py` e as mudanças em
+`services/{tech_profile,technicians,my_profile,user_history,technician_favorites,unavailability,suggestions,onboarding,home}.py`.
+Testes: `test_gestao_migration.py`, `test_technician_catalogs.py`, `test_technician_documents.py`,
+`test_technician_ratings.py`, `test_central_tech_profile.py`, `test_profile_compat.py` e `test_favorites_history.py`.
+
+**Dados** (migração `c8f2a4e6b0d3`, depois de `b7e2d4f6a8c1`).
+- `area_catalog` (`ServiceArea`) e `skill_catalog` (`Skill`), em `models/catalog.py`: `id`, `name` (até 80), `name_key`
+  (até 160: o nome sem acento, sem maiúsculas e com os espaços juntados, `core/text.fold`; único:
+  `uq_area_catalog_name_key`, `uq_skill_catalog_name_key`), `is_active` (padrão true), `used_at` (o 1º uso: o item entrou
+  no perfil de alguém pelo app, pela central ou pela ficha) e as datas. Só a área tem `code` (até 32, único:
+  `uq_area_catalog_code`): o código das 10 áreas fixas de antes ("redes"). `tool_catalog` ganha `name_key` (NOT NULL,
+  `uq_tool_catalog_name_key`; o `uq_tool_catalog_name` fica) e `used_at`. Os três modelos gravam o `name_key` sozinhos
+  (`@validates("name")`, cortado em 160 como na migração).
+- `technician_documents` (`TechnicianDocument`): `user_id` (→ users, CASCADE) ou `application_id` (→
+  technician_applications, SET NULL), pelo menos um (`ck_technician_documents_owner`); `version_of_id` (→
+  technician_documents, CASCADE: a versão de um arquivo substituído, com `replaced_at`: `…_version`); `kind`
+  (`certification`, `personal`, `resume` ou `internal`; o anexo interno nunca é da ficha: `…_internal`), `title` (até
+  80), `expires_on` (só na certificação: `…_expiry`), `file_name`, `content_type`, `size_bytes`, `storage_key`,
+  `uploaded_at`, `uploaded_by_id` (SET NULL), `uploaded_via` (`app`, `central` ou `ficha`) e `client_upload_id` (único).
+  Índices parciais: `uq_technician_documents_user_resume` (um currículo atual por técnico) e
+  `ix_technician_documents_expiry` (as certificações atuais com validade).
+- `technician_ratings` (`TechnicianRating`): `ticket_id` e `technician_id` (CASCADE), `score` (1 a 5:
+  `ck_technician_ratings_score`), `comment`, `rater_name` (até 120), `source` (`central`; `client` fica para o formulário
+  do cliente, depois), `created_by_id` e `updated_by_id` (SET NULL); uma por OS e técnico
+  (`uq_technician_ratings_ticket_technician`).
+- Nas colunas JSONB, os ids em texto: `users.service_areas` e `technician_applications.service_areas` (as áreas),
+  `users.skills` `[{skill_id, level, since}]` e `technician_applications.skills` `[{skill_id, level}]`. O carimbo
+  `tech_profile_stamps` ganha a parte `areas` e a `via` `central`.
+- Passos de dados (laço simples; funções puras testadas em `tests/test_gestao_migration.py`, sem importar `app.*`):
+  1. as 10 áreas fixas entram no catálogo, com o código;
+  2. as aptidões: as 16 sugestões de antes e depois os nomes já gravados pelos técnicos e pelas fichas (por
+     `created_at`), sem repetir pelo `name_key`; o nome que só aparece em ficha reprovada (também a expirada sem
+     análise, que a rotina reprova) entra **desativado** (não vira escolha pública);
+  3. o `name_key` do ferramental: as repetidas por ele fundem na mais antiga (ativa se alguma estava) e `users.tool_ids`
+     troca o id;
+  4. as áreas dos técnicos e das fichas viram ids (o código desconhecido vira uma área nova, ativa; a que só aparece em
+     ficha reprovada ou expirada, desativada);
+  5. as aptidões dos técnicos viram `{skill_id, level, since}` (sem "desde": o dia local do cadastro) e as das fichas,
+     `{skill_id, level}`; nível desconhecido vira "basico";
+  6. o 1º uso do que está nos técnicos e nas fichas não reprovadas e das ferramentas e aptidões citadas no histórico do
+     cadastro (a ficha reprovada ou expirada não conta como uso: quando ela sai pela retenção, o item pode ser excluído);
+  7. o carimbo `areas` (via "ficha", na data da ficha aprovada ou do cadastro) de quem tem áreas.
+
+  Rodar de novo não muda nada. No fim, o log do alembic (`INFO [alembic.runtime.migration]`) diz quantos itens a
+  migração criou em cada catálogo, com os ativos e os desativados ("c8f2a4e6b0d3: Aptidões: 19 itens criados (ativos
+  17, desativados 2)"; o Ferramental, quantos ficaram), e avisa quando os ativos passam do limite ("…; acima do limite de
+  300 ativos: desative em Configurações › Técnicos para poder incluir outros").
+- Downgrade (`alembic downgrade b7e2d4f6a8c1`, com o código novo): apaga os eventos de OS `rating_set` e
+  `rating_removed`, tira do histórico do cadastro os itens `internal_attachments` (a linha que fica vazia sai), volta as
+  aptidões a `{name, level[, since]}` e as áreas a códigos, tira o carimbo `areas`, troca o `central` dos carimbos por
+  `app` e apaga as tabelas novas e as colunas `name_key` e `used_at` do ferramental. Perdas: os documentos e as
+  avaliações (os arquivos ficam em `MEDIA_ROOT/documents/`: limpeza manual), as áreas sem código, as aptidões que saíram
+  do catálogo, a grafia que cada técnico e cada ficha deu à aptidão (volta a do catálogo: "linux" volta "Linux"; a
+  renomeada na central volta com o nome novo), as ferramentas fundidas e o 1º uso.
+
+**Rotas** (prefixo `/api/v1`; a classificação está em `tests/test_access_routes.py`; V = Visualizar, E = Editar).
+
+| Rota | Guarda | Entrada → saída |
+|---|---|---|
+| `GET /technician-areas` · `/technician-skills` · `/technician-tools` (muda) | a equipe (o técnico, só os ativos) | `active` (só a gestão) → `TechCatalogItem[]` |
+| `POST /technician-areas` · `/technician-skills` · `/technician-tools` | Configurações E | `{name}` → 201 `TechCatalogItem` |
+| `PATCH /technician-areas/{area_id}` · `/technician-skills/{skill_id}` · `/technician-tools/{tool_id}` | Configurações E | `{name?, is_active?}` → `TechCatalogItem` |
+| `DELETE /technician-areas/{area_id}` · `/technician-skills/{skill_id}` · `/technician-tools/{tool_id}` | Configurações E | → 204; com uso, 409 `CATALOG_IN_USE` |
+| `GET /public/onboarding/catalog` (muda) | sem login | + `skills`; `service_areas` e `skills` com `key` = id |
+| `POST /public/onboarding/{token}` (muda) | sem login | áreas e aptidões do catálogo → + `upload_token`, `upload_expires_at` |
+| `POST /public/onboarding-documents` | `upload_token` | multipart → 201 `FichaDocument` |
+| `POST /public/onboarding-documents/{document_id}/remove` | `upload_token` | `{token}` → 204 |
+| `GET /onboarding/applications`, `…/{application_id}`, `POST …/approve` (mudam) | Homologação V / E | + `areas`; aptidões com `skill_id`; + `documents` |
+| `GET`/`PATCH /me/profile` (mudam) | técnico | + `area_ids` e `documents`; aptidões por `skill_id` |
+| `POST /me/profile/documents` · `POST …/{document_id}/replace` | técnico | multipart → `MyProfile` |
+| `PATCH /me/profile/documents/{document_id}` · `DELETE …/{document_id}` | técnico | `TechDocumentUpdate` / nada → `MyProfile` |
+| `GET /me/profile/documents/{document_id}/link` | técnico | → `DocumentLink` |
+| `GET /technicians`, `GET`/`PATCH /technicians/{user_id}` (mudam) | Técnicos V / E | campos novos; o `PATCH` grava o perfil profissional |
+| `GET /technicians/{user_id}/documents` | Técnicos V (anexo interno só com E) | → `TechDocument[]` |
+| `POST /technicians/{user_id}/documents` · `POST …/{document_id}/replace` | Técnicos E | multipart → 201/200 `TechDocument` |
+| `PATCH /technicians/{user_id}/documents/{document_id}` · `DELETE …/{document_id}` | Técnicos E | `TechDocumentUpdate` → `TechDocument` / 204 |
+| `GET /technician-documents/{file_id}/download?token=` | link assinado | → o arquivo |
+| `GET /technicians/{user_id}/ratings` | Técnicos V | `limit` 1 a 100 (padrão 20), `offset` → `TechnicianRatings` |
+| `GET /tickets/{ticket_id}/ratings` | a gestão, com a OS na fila | → `TicketRatings` |
+| `PUT`/`DELETE /tickets/{ticket_id}/ratings/{technician_id}` | a gestão, com a OS na fila | `RatingIn` → `TechnicianRating` / 204 |
+| `PUT`/`DELETE /technicians/favorites/{technician_id}` (mudam) | Técnicos E | como antes, + o histórico |
+| `GET /home/overview` (muda) | como antes | + `pulse.team.certifications_due` |
+
+**Erros com código** (`CodedError`, `{"detail", "code"}` com o status da tabela; os 422 sem código seguem `{"detail"}`).
+
+| HTTP | `code` | `detail` |
+|---|---|---|
+| 409 | `CATALOG_NAME_TAKEN` | "Já existe uma área com este nome" (ou aptidão, ferramenta) |
+| 409 | `CATALOG_IN_USE` | "Esta área já foi usada: desative para tirar das escolhas" (ou aptidão, ferramenta) |
+| 422 | `AREA_NOT_FOUND` | "Área não encontrada. Atualize a lista" |
+| 422 | `AREAS_LIMIT` | "Até 20 áreas de atuação" (as ativas; a regra dos limites no perfil profissional) |
+| 422 | `SKILLS_LIMIT` | "Até 30 aptidões" (as ativas; a mesma regra) |
+| 422 | `AREA_REQUIRED` | "Escolha pelo menos uma área de atuação" (ficha pública) |
+| 422 | `SKILL_NOT_FOUND` | "Aptidão não encontrada. Atualize a lista" |
+| 422 | `SKILL_UNKNOWN_NAME` | "Atualize o app: as aptidões agora são escolhidas numa lista" (o nome fora do catálogo, do app ou da ficha de antes) |
+| 422 | `SKILL_REPEATED` | "Aptidão repetida: {nome do catálogo}" |
+| 422 | `DOCUMENTS_LIMIT` | "Limite de 30 documentos e certificações. Exclua um para enviar outro" |
+| 422 | `INTERNAL_LIMIT` | "Limite de 30 anexos internos. Exclua um para enviar outro" |
+| 404 | `DOCUMENT_NOT_FOUND` | "Este documento não existe mais. Atualize a lista" |
+| 401 | `LINK_EXPIRED` / `LINK_INVALID` | "Link expirado" (vencido ou estragado) / "Link inválido" (de outro arquivo), no download |
+| 404 | `FILE_MISSING` | "Arquivo não encontrado" (download) |
+| 410 | `FICHA_UPLOAD_GONE` | "O prazo para enviar arquivos desta ficha acabou. Fale com a central pelo WhatsApp" |
+| 409 | `APPLICATION_NOT_PENDING` | "A ficha já foi analisada. Fale com a central pelo WhatsApp" (arquivos da ficha; o reenvio da validação segue com o texto de 25/11/2026) |
+| 422 | `FICHA_DOCUMENTS_LIMIT` | "Limite de 10 arquivos na ficha" |
+| 409 | `RATING_NOT_CONCLUDED` | "Só a OS concluída recebe avaliação" |
+| 422 | `RATING_NOT_IN_TICKET` | "Este técnico não está nesta OS" |
+| 404 | `RATING_NOT_FOUND` | "Avaliação não encontrada" |
+
+Rótulos dos erros de validação (`main.FIELD_LABELS`): `area_ids` e `service_areas` "Áreas de atuação", `skill_id`
+"Aptidão", `title` "Título", `expires_on` "Validade", `file` "Arquivo", `score` "Nota", `comment` "Comentário" e
+`rater_name` "Quem avaliou". Reserva dos índices únicos (`CONSTRAINT_MESSAGES`, para dois pedidos juntos que passem a
+trava): "Já existe uma área com este nome" (e aptidão, ferramenta), "Já há um currículo. Atualize a lista", "Este arquivo
+já foi recebido. Atualize a lista" e "Este técnico já foi avaliado nesta OS. Atualize a OS".
+
+**Catálogos** (`services/technician_catalogs.py`, rotas em `api/routes/catalog.py`): Ferramental, Áreas de atuação e
+Aptidões com uma regra só.
+- Nome limpo (`core/text.clean`) de 2 a 80: curto, 422 "Informe o nome da área" (aptidão, ferramenta; `{"detail"}`);
+  acima de 80, a lista do pydantic com "No máximo 80 caracteres". Repetido pelo `name_key` (sem acento e sem maiúsculas,
+  também entre os desativados): 409 `CATALOG_NAME_TAKEN`, conferido sob a trava da tabela (`pg_advisory_xact_lock`):
+  "Multímetro" e "multimetro" juntos dão 201 e 409; o índice único fica de reserva.
+- Limite, só dos **ativos** (= `CATALOG_LIMITS`; o desativado não ocupa lugar, e a migração pode ter criado mais): 100
+  áreas, 300 aptidões e 200 ferramentas ativas (422 "O catálogo aceita até 100 áreas ativas", "… 300 aptidões ativas",
+  "… 200 ferramentas ativas"). Criar e reativar conferem, sob a trava da tabela; com o catálogo cheio, desative um item
+  para incluir ou reativar outro.
+- `PATCH` muda só o que vem (null é ignorado; 404 "Área não encontrada", "Aptidão não encontrada" ou "Ferramenta não
+  encontrada"). Renomear mantém o id e vale para todos. Desativar tira das escolhas (o app, a ficha pública e os filtros
+  da web) e o item fica guardado com quem tinha; reativado, volta (o item que já está ativo não confere o limite).
+- `DELETE` só do que nunca foi usado: `in_use` = `used_at` gravado, ou algum técnico ou ficha com o item agora (a
+  ferramenta não tem ficha). Com uso, 409 `CATALOG_IN_USE` ("desative"). A linha fica travada (`FOR UPDATE`) durante a
+  exclusão, e quem grava o perfil (app, central e ficha) lê os itens escolhidos com `FOR KEY SHARE` até o commit
+  (`technician_catalogs.hold`): excluir enquanto um técnico grava o item espera e responde 409 (o 1º uso já gravado); a
+  exclusão que veio antes faz a gravação responder 422 "Área não encontrada. Atualize a lista" (aptidão: a mesma de
+  `SKILL_NOT_FOUND`; ferramenta: "Ferramenta não encontrada. Atualize a lista."). Renomear e desativar não esperam. Um
+  id que ainda assim sumir do catálogo (apagado direto no banco) é ignorado nas leituras e aparece no histórico como
+  "Ferramenta removida", "Aptidão removida" ou "Área removida".
+- `TechCatalogItem {id, name, is_active, technicians, applications, in_use}`, em ordem alfabética (sem acento e sem
+  maiúsculas): `technicians`, os do papel técnico, com ou sem acesso, que têm o item (a regra dos filtros da lista);
+  `applications`, as fichas de qualquer situação que o citam (Ferramental: 0, a ficha tem o ferramental em texto livre).
+  O técnico recebe só os ativos, com os três null, e o `active` é ignorado.
+- Catálogo inicial: as 10 áreas fixas de antes, com o código (Impressoras e multifuncionais, Computadores e notebooks,
+  Redes e cabeamento estruturado, Wi-Fi e access points, CFTV e câmeras IP, Alarmes e controle de acesso, Telefonia e
+  PABX, Servidores e storage, Nobreaks e energia, Automação comercial (PDV)); as 16 sugestões de aptidão de antes
+  (`technician_catalogs.DEFAULT_AREAS` e `DEFAULT_SKILLS`, que eram `SERVICE_AREAS` e `SKILL_SUGGESTIONS` de
+  `schemas/onboarding.py`) mais os nomes já gravados; as 20 ferramentas de sempre. A área criada na central não tem código.
+  A operação revisa os três em Configurações › Técnicos depois de publicar.
+- `GET /public/onboarding/catalog`: `service_areas` e `skills` (novo) = os ativos `{key: id, label}`, em ordem
+  alfabética; `skill_suggestions` = os nomes das aptidões ativas, só para o app e a ficha abertos antes da publicação
+  (sai quando o app novo estiver em todos).
+- Sem evento em tempo real dos catálogos, como no Ferramental de antes: outra aba vê na próxima busca, e o app guarda
+  cada catálogo na memória por 10 min.
+
+**Perfil profissional pelo app e pela central** (`schemas/my_profile.ProfessionalProfileIn`, `services/tech_profile.py`).
+- O mixin `ProfessionalProfileIn` (`vehicle_model`, `vehicle_plate`, `unavailability`, `tool_ids`, `availability`,
+  `transport`, `skills`, `education` e `area_ids`) vale em `MyProfileUpdate` (via "app") e em `TechnicianUpdate` (via
+  "central", Técnicos E), com os mesmos validadores e mensagens. Só o que vem no corpo muda; cada parte vem inteira.
+  `PARTS` ganha `areas` (grava `users.service_areas` e o carimbo `areas`).
+- **Os limites** (a regra única de áreas e aptidões): 20 áreas e 30 aptidões **ativas** (as desativadas guardadas não
+  contam). A gravação passa quando a lista ativa enviada não passa do limite **ou** não cresce em relação à ativa
+  guardada: quem ficou com 31 aptidões ou 21 áreas ativas porque a central reativou itens grava a lista inteira (muda o
+  nível, troca um item, tira), só não acrescenta. Fora disso, 422 `AREAS_LIMIT` "Até 20 áreas de atuação" ou
+  `SKILLS_LIMIT` "Até 30 aptidões". O corpo aceita até o dobro (40 áreas, 60 aptidões; acima, "No máximo N itens"), só
+  como proteção. A ficha pública não tem lista guardada: até 20 e 30, também no corpo.
+- Áreas (`area_ids`, ids de `GET /technician-areas`; até 40 no corpo): desativada enviada é ignorada; as desativadas
+  guardadas ficam (voltam se a central reativar); desconhecida, 422 `AREA_NOT_FOUND`; o limite, a regra acima; muda
+  quando o conjunto é outro.
+- Aptidões (`skills`, até 60 no corpo; o limite, a regra acima): `TechnicianSkillIn` = `{skill_id, level}` ou, só
+  para o app de antes, `{name, level}` (casado com a ativa de mesmo `name_key`); um e só um dos dois ("Escolha a aptidão"; `since` no corpo: "Campo não
+  aceito"). `skill_id` desconhecido, 422 `SKILL_NOT_FOUND`; nome fora do catálogo, 422 `SKILL_UNKNOWN_NAME`; a mesma duas
+  vezes (pelo id ou pelo nome), 422 `SKILL_REPEATED` com o nome do catálogo (saiu do schema e foi para o serviço);
+  desativada enviada é ignorada e as guardadas desativadas ficam; o `since` da guardada de mesmo id fica e a nova ganha
+  hoje (dia de Brasília); muda quando o conjunto de (`skill_id`, nível) é outro. Grava `[{skill_id, level, since}]`.
+- Gravou Ferramental, Aptidões ou Áreas (app, central ou ficha): `mark_used` grava o 1º uso dos itens (sem mexer no
+  `updated_at` do catálogo).
+- Central (`PATCH /technicians/{user_id}`): trava a linha do técnico e relê (`technicians.lock_technician`, a mesma trava
+  do app; `my_profile.lock` virou apelido dela); com `is_active: false`, as ofertas dele fecham antes da trava (a ordem do
+  aceite). O perfil profissional é conferido antes de qualquer gravação, com as mensagens do app ("Ferramenta não
+  encontrada. Atualize a lista.", os códigos de área e aptidão, turnos, placa e períodos; `transport: null` agora dá 422
+  "Informe os meios de transporte", antes ignorado); grava cada parte que mudou com o carimbo `{at, via: "central"}`, a
+  indisponibilidade pela regra do app (`unavailability.wanted`) e o veículo; o histórico sai via "central" e, depois do
+  commit, o `profile.changed` e, quando é algo que o app mostra, o `me.profile_changed`. `TechnicianUpdate` continua sem
+  `extra="forbid"`: campo desconhecido é ignorado. O `update` agora monta o histórico e devolve as mudanças.
+- `MyProfile` + `area_ids` (as ativas, na ordem do nome) e `documents` (`MyDocument[]`); `skills` =
+  `[{skill_id, name, level, since}]` (só as ativas, com o nome atual do catálogo, o "desde" mais novo primeiro);
+  `tech_profile_updated` + `areas`, com `via` `app` | `ficha` | `central`.
+- `TechnicianOut`: sai `service_areas`; entram `area_ids` (lista e detalhe), `areas: Ref[] | null` (só no detalhe:
+  `[]` sem áreas; null na lista), `certification_due: CertificationDue | null`, `rating_average` (uma casa; null sem
+  avaliação) e `rating_count`; `skills` com `skill_id`. Leitura a mais por página: os catálogos de aptidões e áreas
+  (inteiros, só quando alguém tem item), a certificação vencendo e as avaliações (uma consulta cada).
+- Aprovação da ficha (`tech_profile.from_ficha`): também as áreas (ids, sem repetir, até 20) e as aptidões
+  `{skill_id, level, since}` (o "desde" é o dia local do envio), com os carimbos `areas` e `skills` via "ficha"; o item
+  estragado fica de fora. O `approve` usa só `from_ficha` (saiu o `service_areas=` à parte).
+
+**Documentos** (`services/technician_documents.py`, rotas em `api/routes/technician_documents.py`).
+- Tipos (`TechDocumentKind`): `certification` (a única com validade), `personal`, `resume` (um só por técnico) e
+  `internal` (anexo interno da parceria: só a central, com Técnicos E; nunca chega ao app). O técnico vê e mexe nos
+  próprios certificação, documento pessoal e currículo, de qualquer origem (app, ficha ou central).
+- **Enviar** (multipart): `file`, `kind`, `title`, `expires_on` ("AAAA-MM-DD") e `client_upload_id` (opcional; o app e a
+  ficha sempre mandam). **Substituir** (`…/replace`): `file`, `client_upload_id` e, opcionais, `title` e `expires_on`
+  (ausente mantém, "" tira a validade, data troca; o formulário é lido cru, porque o FastAPI entrega "" como ausente).
+  **Editar** (`PATCH`, `TechDocumentUpdate {title?, expires_on?}`, `extra="forbid"`): sem arquivo; `expires_on` null ou
+  "" tira a validade; `title` null fica. O tipo nunca muda.
+- Arquivo pelo conteúdo (`storage.sniff_document`): só PDF, JPG, PNG ou WebP (GIF, HEIC, XML e HTML ficam fora, também
+  com a extensão trocada; o que começa com `<`, depois do BOM e dos espaços, é recusado mesmo com um "%PDF-" no meio);
+  até 10 MB (`storage.save_upload_in`); o nome limpo como na nota fiscal, com a **extensão do tipo detectado**: a certa
+  fica como veio ("nr10.pdf", "FOTO.JPEG"), a de outro tipo aceito troca ("foto.png" que é JPEG vira "foto.jpg") e
+  qualquer outra ganha a certa no fim ("curriculo.html" que é PDF vira "curriculo.html.pdf"; sem extensão, "rg.png"),
+  até 255 caracteres. No disco, `{uuid}_{nome}` com o fim do nome até 120 bytes UTF-8 (o nome longo com acentos grava; o
+  arquivo pela metade de um envio que falhou sai, e uma falha do disco nisso não troca o erro de verdade). Pastas
+  `documents/{user_id}/` e `documents/fichas/{application_id}/` (a aprovação não move).
+- Título limpo de 2 a 80 (o currículo é sempre "Currículo"); validade só na certificação, de 2000-01-01 a hoje + 20 anos
+  (fuso da operação).
+- Limites (= `DOCUMENT_LIMITS`): 30 certificações e documentos pessoais atuais por técnico (o currículo não conta), 30
+  anexos internos, 10 arquivos por ficha e 3 versões por documento. Até 30 envios por hora no app (por técnico, contando
+  enviar e substituir, também os recusados) e na ficha (por IP): 429 "Muitos arquivos enviados. Tente mais tarde", com
+  `Retry-After`. A central não tem limite por hora.
+- Uma gravação por vez de cada dono (trava "technician-documents:{user_id | application_id}"). A mesma
+  `client_upload_id` do mesmo dono devolve o documento já gravado, sem gravar nada (a resposta perdida não vira documento
+  repetido); de outro dono ou estragada, 422 "Envio inválido: atualize e tente de novo".
+- **Versões com id estável**: substituir copia o arquivo atual para uma linha de versão (`version_of_id`, `replaced_at`
+  agora, `client_upload_id` null) e grava o novo no documento, que mantém o id (`uploaded_*` agora); ficam as 3 versões
+  mais novas, e a mais antiga além disso sai do banco e do disco. Currículo: enviar com um atual substitui. Excluir leva
+  as versões. Os arquivos saem do disco só depois do commit; se o commit do envio falhar, o arquivo novo sai.
+- Ordem: certificação (a validade mais próxima primeiro; sem validade por último), documento pessoal, currículo, anexo
+  interno; dentro de cada tipo, o título sem acento e sem maiúsculas. Versões: a mais nova primeiro.
+- Tipos (`lib/types.ts`): `MyDocument {id, kind, title, expires_on, file_name, content_type, size, uploaded_at, via}`
+  (sem link); `DocumentLink {url, expires_at}`; `TechDocument {id, kind, title, expires_on, file: TechDocumentFile,
+  previous: TechDocumentFile[], created_at, updated_at}`, com `TechDocumentFile {id, file_name, content_type, size,
+  uploaded_at, uploaded_by: Ref | null, via, url}` (`url`: o link assinado de 30 min, relativo à API; `uploaded_by`
+  null: o candidato, pela ficha); `CertificationDue {document_id, title, expires_on, count}`; `FichaDocument {id, kind,
+  title, expires_on, file_name, size}`.
+- **App** (`/me/profile/documents*`, só o técnico; tudo online, nada entra na fila offline): enviar, substituir, editar e
+  excluir respondem o `MyProfile` inteiro (200; a lista em `MyProfile.documents`, sem link), e o link de 30 min
+  (`GET …/{document_id}/link`) é pedido na hora. Anexo interno, versão ou documento de outro técnico: 404
+  `DOCUMENT_NOT_FOUND`.
+- **Central** (`/technicians/{user_id}/documents*`; 404 "Técnico não encontrado" para quem não é técnico): ver com
+  Técnicos V (o anexo interno só com E, nem na lista sem ele); enviar responde 201 (ou 200 com a `client_upload_id`
+  repetida ou com o currículo que trocou o arquivo do atual), e enviar, substituir e editar devolvem o `TechDocument`
+  relido do banco, com as versões e os links; excluir, 204.
+- **Download** (`GET /technician-documents/{file_id}/download?token=`, `file_id` = o documento ou uma versão): o token é
+  `create_token("document:{id}", "download", 30 min, {"uid": quem pediu})`; foto `inline`, PDF `attachment`;
+  `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; img-src 'self' data:; sandbox` e
+  `Cache-Control: private, no-store` (documento pessoal não fica em cache do navegador, de proxy nem de CDN). Como na
+  nota fiscal, o download não confere de novo o acesso de quem pediu o link.
+- Mensagens sem código (422): "Escolha o arquivo" · "O arquivo está vazio" · "Envie PDF ou foto (JPG, PNG ou WebP)" ·
+  "Arquivo maior que 10 MB" · "Escolha o tipo do documento" (também o `internal` vindo do app ou da ficha) · "Informe o
+  título" · "O título tem no máximo 80 caracteres" · "Só a certificação tem validade" · "Confira a validade".
+- **Vencimento**: `due_map` dá, por técnico, a certificação atual de menor validade entre as vencidas e as que vencem até
+  hoje + 30 (`count`: quantas estão assim) → `TechnicianOut.certification_due`. `due_count` (o Início,
+  `pulse.team.certifications_due`, null sem Técnicos V): os técnicos com papel técnico, Ativos na operação (com ou sem
+  acesso ao app), com `certification_due`. `expiry_status`: antes de hoje `expired`; de hoje a hoje + 30 `soon`; depois
+  `ok` (= `documentDue` de `lib/constants.ts`; o texto, `documentDueText`: "Vencida em 25/11/2026", "Vence hoje", "Vence
+  amanhã", "Vence em 30 dias", "Válida até 27/12/2026").
+
+**Ficha pública: áreas, aptidões e arquivos** (`services/onboarding.py` e `services/technician_documents.py`).
+- `ApplicationIn.service_areas`: 0 a 20 valores de até 40 caracteres, cada um o id do catálogo ou, na ficha aberta antes
+  da publicação, o código antigo ("redes"). Desconhecida ou desativada: 422 `AREA_NOT_FOUND` (a lista da ficha está
+  velha); nenhuma, com o catálogo tendo alguma área ativa: 422 `AREA_REQUIRED` (sem área ativa no catálogo, passa sem
+  área). `skills`: até 30 `TechnicianSkillIn` (`{skill_id, level}` ou, da ficha de antes, `{name, level}`), com os
+  erros do perfil; gravadas `{skill_id, level}`, sem "desde"; a desativada é ignorada. Saíram o "Área desconhecida: …" e
+  o `SkillIn`. O envio marca o 1º uso das áreas e das aptidões. A recusa pelo catálogo conta no limite de 5 fichas por IP
+  por hora, como as outras recusas do envio.
+- `POST /public/onboarding/{token}` responde também `upload_token` (`create_token("application:{id}", "ficha_upload",
+  2 h)`, só desta ficha) e `upload_expires_at`: os arquivos vão depois do envio, sem área temporária nem arquivo de quem
+  não enviou (o convite pode ser reutilizável). O texto livre "Certificações e cursos" continua.
+- `POST /public/onboarding-documents` (multipart `token`, `file`, `kind` `certification` | `personal` | `resume`,
+  `title`, `expires_on`, `client_upload_id`) → 201 `FichaDocument` (200 com a `client_upload_id` repetida ou com o
+  currículo que trocou o da ficha). Token inválido ou vencido, ou a ficha que não existe mais: 410 `FICHA_UPLOAD_GONE`;
+  ficha já analisada: 409 `APPLICATION_NOT_PENDING`; 10 arquivos: 422 `FICHA_DOCUMENTS_LIMIT`; 30 envios na hora do
+  mesmo IP: 429. A ficha fica travada para leitura durante o envio: aprovar, reprovar e excluir esperam.
+- `POST /public/onboarding-documents/{document_id}/remove` `{token}` → 204, só arquivo da ficha do token e pendente (410
+  e 409 como no envio; já removido: 404 `DOCUMENT_NOT_FOUND`).
+- `ApplicationSummary` + `areas: Ref[]` (todas as gravadas, também as desativadas, pelo nome atual; `service_areas`
+  passa a ser ids). `ApplicationDetail.skills: [{skill_id, name, level}]` (também as desativadas, em ordem alfabética) e
+  `documents: TechDocument[]` (os arquivos que vieram da ficha, com as versões e os links de 30 min de quem abriu). Na
+  ficha **aprovada** os arquivos já são do técnico (o app pode ter trocado o arquivo): só saem para quem tem Técnicos em
+  Visualizar; com só a Homologação, `documents` vem `[]` (nem os links). A pendente e a reprovada mostram os da ficha a
+  quem tem a Homologação.
+- Aprovar (`attach_to_user`): os documentos da ficha (e as versões) passam ao técnico (`user_id`), sem mover arquivo e
+  mantendo o `application_id`; a linha "Aprovado na homologação (HOM-…)" ganha um item `documents` por arquivo ("incluiu
+  Certificação NR10 (vence 10/12/2027)").
+- Ficha apagada (o pedido do titular, que agora trava a ficha, e a rotina de retenção): `drop_for_application` apaga os
+  documentos só dela antes da ficha (o envio em curso termina antes e sai junto) e os arquivos saem do disco depois do
+  commit, com a foto (`technician_documents.remove_files`; saiu `onboarding.remove_photos`).
+
+**Avaliações do cliente** (`services/technician_ratings.py`, `api/routes/technician_ratings.py`).
+- Até o módulo de OS ter o formulário do cliente, a central registra na OS concluída (resolvida ou fechada) a avaliação
+  que o cliente fez de cada técnico dela. Uma por OS e técnico: o responsável ou um auxiliar com papel técnico (o analista
+  que assumiu a OS fica fora); quem saiu da OS e já tem avaliação ainda é corrigido ou excluído, não avaliado de novo.
+- `PUT /tickets/{ticket_id}/ratings/{technician_id}` `RatingIn {score, comment?, rater_name?}` (`extra="forbid"`; vazio
+  vira null; o comentário guarda as linhas): nota inteira de 1 a 5 ("Escolha uma nota de 1 a 5"); comentário até 1000 e
+  quem avaliou até 120 ("No máximo {n} caracteres"). OS aberta: 409 `RATING_NOT_CONCLUDED`; técnico que não está na OS
+  (sem avaliação): 422 `RATING_NOT_IN_TICKET`. Igual ao gravado: 200 sem mudança (sem evento nem histórico); corrigir
+  grava `updated_by` (e `source` `central`). Trava "technician-rating:{ticket_id}:{technician_id}": dois pedidos juntos
+  dão um registro só. → `TechnicianRating`.
+- `DELETE …/ratings/{technician_id}` → 204; sem avaliação, 404 `RATING_NOT_FOUND`; também pede a OS concluída (409). A
+  OS reaberta mantém as avaliações, só para consulta.
+- `GET /tickets/{ticket_id}/ratings` → `TicketRatings {concluded, technicians: [{technician: Ref, role: "assignee" |
+  "helper" | "former", rating: TechnicianRating | null}]}`: o responsável, os auxiliares e quem saiu com avaliação (por
+  nome).
+- Guarda: a gestão (`TicketManagerUser`) com a OS visível (`tickets.get_visible_ticket`; outra fila, 403
+  `QUEUE_FORBIDDEN`): é do núcleo da OS, sem tela própria. O técnico recebe 403.
+- `GET /technicians/{user_id}/ratings?limit=&offset=` (Técnicos V) → `TechnicianRatings {average, count, items}`: a média
+  com uma casa (ROUND_HALF_UP: [4, 5, 4, 4] → 4.3; null sem avaliação) e a contagem de todas, e a página, a mais nova
+  primeiro. Vale a fila de quem pede, como no Elo (`technician_levels.hidden_tickets`): com "Somente a própria fila", a
+  avaliação de OS de outra fila vem com `ticket` = `{id: null, code: null, title: "OS de outra fila", location: null,
+  resolved_at, hidden: true}` e `comment` e `rater_name` null (ficam a nota, as datas e quem registrou); a web mostra
+  "OS de outra fila" sem link. A média e a contagem continuam com todas.
+- `TechnicianRating {id, ticket: {id, code, title, location, resolved_at, hidden}, technician: Ref, score, comment,
+  rater_name, source, created_at, created_by, updated_at, updated_by}` (`updated_by` null: nunca corrigida; `ticket.id` e
+  `ticket.code` só são null com `hidden` true, na ficha do técnico; na OS, `hidden` é sempre false).
+- Rastro: na OS, os eventos `rating_set` (`from_value` "4 de 5" ou null, `to_value` "5 de 5", `note` = o comentário,
+  `data {technician_id, technician_name}`) e `rating_removed` (`from_value`), só da gestão (`managers_only` e nos tipos
+  internos de `GET /tickets/{id}/events`), e o `ticket.updated` com `fields: ["ratings"]` só para a gestão, sem push; no
+  cadastro do técnico, o histórico `ratings` e o `profile.changed`. Nada em `/me/*` nem no app, fora do Elo e do
+  relatório do cliente.
+
+**Favoritos** (`services/technician_favorites.py`). Nenhuma rota nova: `PUT`/`DELETE /technicians/favorites/{technician_id}`
+gravam no histórico do cadastro do técnico a linha `favorites` (via central, com a nota do pedido em `note`), com `to`
+({c} = "Cidade-UF" na grafia das lojas): "fixado em {c}" · "tirado da lista de {c}" · "voltou para a regra em {c}" (a
+decisão apagada) · "nota alterada em {c}". Nada mudou: nenhuma linha (o upsert de quem decidiu e quando continua). O
+`DELETE` trava a cidade como o `PUT` (espera a decisão em curso) e só grava a linha quando apagou a decisão de verdade:
+dois "Voltar para a regra" juntos dão 200 e 200 e uma linha só. Depois do commit, o `profile.changed` só para a gestão
+(favorito não chega ao técnico). Inativo e Bloqueado seguem fora dos automáticos.
+
+**Sugestão de técnicos** (`services/suggestions.py`). As áreas do técnico (ids do catálogo) se comparam com a OS pelo
+código das 10 áreas de antes (`area_catalog.code`): a área nova, sem código, ou desativada não entra. O motivo "Atende …"
+usa o nome atual do catálogo, em ordem alfabética ("Atende CFTV e câmeras IP, Redes e cabeamento estruturado"; antes,
+rótulos curtos como "Atende CFTV, redes"). Saiu a reserva das áreas da ficha aprovada.
+
+**Histórico do cadastro e tempo real** (`services/user_history.py`).
+- `skills` passa a comparar o conjunto (`skill_id`, nível), com o texto pelo nome atual do catálogo ("Linux (Básico)",
+  em ordem alfabética; a que saiu do catálogo, "Aptidão removida"); `areas` (novo, em `DELTA_FIELDS`: o que saiu em
+  `from`, o que entrou em `to`) pelos nomes ("Área removida"). Os nomes vêm de `technician_catalogs.picked`, só dos ids
+  do técnico.
+- Linhas de `record` (`from` null, `to` = a frase):
+  - `documents` (certificação, documento pessoal e currículo) e `internal_attachments`, com {nome} = "{Tipo} {título}"
+    ("Certificação NR10"; o currículo, "Currículo"): "incluiu {nome}" (+ " (vence dd/mm/aaaa)") · "substituiu o arquivo
+    de {nome}" (+ " (vence dd/mm/aaaa)" ou " (sem validade)" quando a validade mudou junto; trocando também o título,
+    antes vem a linha "renomeou …") · "renomeou {Tipo} {antigo} → {novo}" · "mudou a validade de {nome}: {antes} →
+    {depois}" ("sem validade" no vazio) · "excluiu {nome}";
+  - `ratings`: "registrou OS-000123: 4 de 5" · "corrigiu OS-000123: 4 → 5 de 5" · "corrigiu OS-000123" (só o
+    comentário ou quem avaliou) · "excluiu a avaliação de OS-000123";
+  - `favorites`: as frases de Favoritos, acima.
+- `for_viewer`: além do `hide_payout` (sem Pagamentos), quem não tem Técnicos E recebe os itens `internal_attachments`
+  com `from`/`to` "***" (null continua null; na web, "Anexos internos alterados").
+- `profile.changed` em toda gravação nova, também de documentos, anexos internos, avaliações e favoritos, só para a
+  gestão com Técnicos ou Pagamentos. Na web, nenhum desses campos avisa no sino: só atualizam as telas.
+- **`me.profile_changed`** (novo, só para o técnico; `ME_PROFILE_EVENT` de `lib/constants.ts`): quando a gravação não
+  veio do app (`via` central, ficha ou link) e mexe em algum campo que o app mostra (`APP_FIELDS`: os do cadastro, a
+  foto, as formas de recebimento, o perfil técnico com as áreas e os documentos), `publish_changed` manda também
+  `{"type": "me.profile_changed", "occurred_at", "data": {}}`, endereçado só a ele (`audience.user_ids`) e sem quem fez.
+  Nunca pela situação, pelo acesso, pela senha, pelos favoritos, pelas avaliações nem pelos anexos internos. O app relê
+  `GET /me/profile` (ver `mobile/README.md`, Configurações). Cada aviso tem o próprio `try`: um que falha não segura o
+  outro nem desfaz a gravação. A validação pelo link do e-mail (via "link", `email_verified`) também avisa o app.
+
+**Na central (web).**
+- **Configurações › Técnicos** (`components/settings/TechCatalogCard.tsx` e `lib/techCatalog.ts`; saiu
+  `ToolCatalogCard`): três cartões, Áreas de atuação, Aptidões e Ferramental, com a coluna Técnicos ("{n} técnicos" abre
+  `/tecnicos?area|aptidao|ferramenta={id}`, só do item ativo e com Técnicos V), a Situação e Editar; a busca a partir de
+  13 itens; "Nova área", "Nova aptidão" e "Nova ferramenta"; o diálogo com "Nome" e "Ativa", as dicas ("Muda também para
+  3 técnicos.", "Sai das escolhas e fica guardada em 3 técnicos.", "Volta para 3 técnicos.") e o uso ("Em uso: 3
+  técnicos e 1 ficha." ou "Já foi usada: desative para tirar das escolhas."). **Excluir** só com `in_use === false`, com
+  confirmação. O nome repetido é avisado antes do 409; um 404 ou 409 ao salvar relê a lista.
+- **Ficha do técnico** (`/tecnicos/{id}`): o menu passa a ter Documentos (Dados pessoais e cadastrais), Currículo e
+  Áreas de atuação (Perfil profissional), Avaliações e Anexos internos (Gestão). Anexos internos só com Técnicos E
+  (`fichaMenu(canPayouts, canEditTechnicians)`; quem abre o endereço sem o acesso vê o aviso no lugar).
+  - Perfil profissional editável com Técnicos E: Dias e horários (com a indisponibilidade), Transporte (com o veículo),
+    Formação, Áreas de atuação, Aptidões (do catálogo, com o nível) e Ferramental, cada seção com o próprio Salvar e o
+    `PATCH` só do que mudou; o carimbo "Informado pela central em {dd/mm/aaaa}" ao lado dos de antes ("Informado pelo
+    técnico em …", "Da ficha da homologação, …"). Saiu `HomologationAreas`.
+  - Documentos, Currículo e Anexos internos (uma consulta para as três seções, relida a cada 20 min): os blocos
+    "Certificações" e "Documentos pessoais"; cada documento com o título, o selo da validade (`documentDueText`: vermelho
+    vencida, âmbar vencendo, "Válida até …" neutro), "{arquivo} · {tamanho} · Enviado pelo técnico em …" (ou "Enviado
+    por {nome} em …", "Da ficha da homologação, …"), **Abrir** (outra aba; com a lista lida há mais de 25 min, relê antes
+    para pegar o link novo) e, com Técnicos E, Substituir, Editar (não no currículo) e Excluir (pergunta antes);
+    "Versões anteriores ({n})". O diálogo: "Título" (com as sugestões; não no currículo), "Validade" (só na
+    certificação) e o arquivo (PDF ou foto até 10 MB, conferido antes; o servidor confere de novo pelo conteúdo).
+  - Avaliações: a média com as estrelas e "{n} avaliações", a lista da mais nova para a mais antiga (a OS abre no painel;
+    a loja, a conclusão, a nota, até 2 em vermelho, o comentário, "Avaliado por …" e "Registrada por … em …" + " ·
+    corrigida por …"), "Ver mais" de 20 em 20 e "Nenhuma avaliação."; sem ações (a avaliação se registra na OS).
+  - Favoritos: a estrela tira dos favoritos (com Desfazer), Fixar, Editar nota, "Tirados da lista" com "Voltar para a
+    lista" e "Incluir cidade" (a busca da cidade e a nota até 300).
+  - Histórico: os rótulos novos (Áreas de atuação, Documentos, Anexos internos, Favoritos, Avaliações); `areas` como
+    lista (incluiu, tirou); os outros "{rótulo}: {to}"; com "***", "Anexos internos alterados".
+- **Lista de Técnicos**: pede `GET /technicians?q=&limit=5000` (só a busca vai ao servidor) e filtra na tela
+  (`lib/techListFilter.ts`), um valor por filtro, combinados com E; cada opção mostra quantas linhas a lista terá ao
+  escolhê-la. Filtros: Cidade (a região de atuação, sem exigir UF), UF, Situação, Acesso ao app, Área, Aptidão e
+  Ferramenta (com busca), Grupo, Dia, Turno, os chips "Favoritos" e "Certificação vencendo" (título "Vencidas ou
+  vencendo em até 30 dias"), Cadastro incompleto e Elo; "Limpar filtros" (a aba e a ordem ficam). Na URL
+  (`lib/technicians.ts`): `cidade` ("Cidade Exemplo-SP"; aceita o `cidade` + `uf` dos links antigos), `uf`, `situacao`
+  (`ativo`, `inativo`, `bloqueado`), `acesso` (`liberado`, `sem-acesso`), `area`, `aptidao`, `ferramenta` e `grupo` (os
+  ids), `dia` (`seg` a `dom`), `turno` (`manha`, `tarde`, `noite`, `madrugada`), `favorito=sim`,
+  `certificacao=vencendo`, `incompleto`, `elo` e `ordem`; valor desconhecido vira vazio. Na linha, a estrela "Favorito
+  em {cidades}" e o selo da certificação.
+- **Planilha** (gerada na tela; `TECH_CSV_HEADER` em `lib/techListFilter.ts`), com o cabeçalho:
+
+  ```
+  nome;email;celular;grupo;cidade;uf;regiao_atuacao;situacao;situacao_motivo;acesso_app;email_validado;forma_recebimento;ultimo_acesso;ultima_os;os_abertas;elo;elo_em_risco;ferramental;disponibilidade;transporte;cnh;aptidoes;areas_atuacao;favorito_em;certificacao_vencendo;avaliacao_media;avaliacoes;perfil_tecnico_atualizado_em
+  ```
+
+  As áreas pelo nome, em ordem alfabética, com "; "; `favorito_em` "Cidade-UF; …"; `certificacao_vencendo` "{título}
+  vencida em dd/mm/aaaa" ou "{título} vence em dd/mm/aaaa" (vencer hoje conta como "vence"); `avaliacao_media` com uma
+  casa e vírgula (vazia sem avaliação). O Exportar espera o ferramental, as áreas e os favoritos. Sem CPF, RG,
+  nascimento nem dados de recebimento.
+- **Início**: no cartão Equipe, "1 técnico com certificação vencendo" ou "{n} técnicos com certificação vencendo", com o
+  link para `/tecnicos?certificacao=vencendo&situacao=ativo` (só com Técnicos V e n > 0).
+- **OS**: o cartão **Avaliação do cliente** (aba Geral, no painel e na página, abaixo do formulário), com a OS concluída
+  ou com alguma avaliação: uma linha por técnico (o nome, "Responsável", "Auxiliar" ou "Saiu da OS", as estrelas e "{n}
+  de 5", o comentário, "Avaliado por …", "Registrada por …", ou "Sem avaliação."; sem técnico, "Nenhum técnico nesta
+  OS."); com a OS concluída e editável, "Registrar" ou "Editar" abre o diálogo "Avaliação de {nome}" ("Nota",
+  "Comentário" até 1000, "Quem avaliou" até 120, "Excluir" com confirmação; toasts "Avaliação salva" e "Avaliação
+  excluída"). No Histórico da OS, "registrou a avaliação do cliente" e "excluiu a avaliação do cliente", com o técnico e
+  a nota.
+- **Links**: o nome do técnico vira link real da ficha (Ctrl/⌘+clique e o botão do meio abrem outra aba), com Técnicos
+  V e quando a pessoa tem papel técnico: na aba Geral ("Ver ficha" no Colaborador), nas ofertas, nos pagamentos da OS,
+  na avaliação, em Atividades do dia e no detalhe do Mapa; em Pagamentos, em outra aba.
+- **Homologação**: a URL guarda `aba` (aprovadas, reprovadas ou links), `q`, `uf`, `area` (ids separados por vírgula),
+  `veiculo=sim` e a ficha aberta (`?ficha=`, com uma entrada no histórico: o Voltar fecha); o nome na tabela é link
+  real; Atuação e o filtro de áreas pelos nomes de `areas` (o id da URL que não está em lugar nenhum, "Área removida");
+  as aptidões com o nível; a seção **Documentos**, só quando há, com o tipo e sem ações.
+- **Ficha pública** (`/cadastro-tecnico/{token}`): as áreas em fichas do catálogo (até 20; sem área no catálogo, o grupo
+  some) e as aptidões pela busca "Buscar aptidão", em cartões com o nível (até 30); manda `skill_id` (com o catálogo de
+  antes, os nomes e os códigos); `DRAFT_VERSION` 3 (o rascunho antigo perde áreas e aptidões). Depois do envio, o bloco
+  **Documentos (opcional)**: Certificações ("Adicionar certificação"), Documentos pessoais ("Adicionar documento") e
+  Currículo ("Adicionar currículo", um só); cada cartão com "Título" (as sugestões; não no currículo), "Validade" (só na
+  certificação) e "Tirar foto" / "Escolher arquivo", e escolher o arquivo já envia; "Envie até as {hora}."; até 10
+  arquivos; 409 e 410 travam o bloco com o texto do servidor; 429 "Muitos envios. Espere um pouco e tente de novo."; sem
+  rede, "Sem internet. Tente de novo.". A ficha enviada, os arquivos recebidos e os cartões abertos ficam guardados na
+  aba (sessionStorage) até o prazo: se a câmera recarregar a página, "Ficha enviada!" e os documentos voltam.
+- **Tempo real**: os campos novos do `profile.changed` só releem a base técnica (`["technicians"]`) e o que depende de
+  cada um (áreas: as sugestões e a contagem do catálogo de áreas; aptidões: a contagem do catálogo; favoritos: os
+  favoritos por cidade e as sugestões; documentos: o Início). A avaliação (`ticket.updated` com `ratings`) relê a OS.
+- Com a API de antes (a prévia ao vivo, até a publicação): Áreas e Aptidões de Configurações e as seções Documentos,
+  Currículo, Anexos internos e Avaliações mostram "Indisponível no momento. Tente de novo mais tarde." com "Tentar de
+  novo"; o Ferramental fica sem Excluir; pelo `isPreGestao` (`lib/techProfileEdit.ts`: o detalhe sem `area_ids`), Áreas
+  de atuação diz "Indisponível no momento" e as outras cinco seções do perfil profissional ficam só de leitura, com
+  "Indisponível no momento." para quem tem Técnicos E; na lista, Área, Aptidão e o chip da certificação somem; o cartão
+  da avaliação na OS some (404).
+
+**No app** (detalhes em `mobile/README.md`, Configurações): as telas Documentos, Documento e Currículo (Dados pessoais e
+cadastrais e Perfil profissional) e Áreas de atuação; as Aptidões pelo catálogo (`{skill_id, level}`; "Adicionar
+aptidão" escolhe várias de uma vez); o carimbo "Atualizado pela central em {dd/mm/aaaa}" nas seis telas do perfil
+profissional, quando a central mudou a parte por último; o `me.profile_changed` relê o cadastro. Com a API de antes
+(`hasCadastroE2` falso), Documentos, Currículo e Áreas de atuação dizem "Indisponível" e as Aptidões seguem pelo nome.
+
+**Aviso de privacidade.** `PRIVACY_VERSION` = "2026-12-02" em `backend/app/schemas/onboarding.py` e nas duas cópias de
+`constants.ts` (publicada noutro dia, vira a data do dia, nos três lugares, no mesmo commit). O texto passa a citar os
+documentos enviados na ficha ou no app (documentos pessoais, certificações com a validade, se informada, e o currículo);
+o perfil técnico "informado na ficha, no app ou pela central"; a conferência das certificações em "Para quê"; a seção
+nova **Avaliações e anexos internos**, depois de "Situação na operação" (a nota de 1 a 5 e o comentário do cliente sobre
+um atendimento concluído e os documentos internos da parceria ficam só com a equipe, não aparecem no app e não mudam o
+Elo); em "Por quanto tempo", a ficha reprovada é excluída com a foto e os arquivos, e o documento substituído guarda as
+três versões anteriores mais recentes (excluído, saem todas); e, em "Seus direitos", os documentos. No app, o cartão de
+Hoje diz "Agora ele inclui documentos, currículo e avaliações.". O texto pede a revisão do dono ou do jurídico antes de
+publicar.
+
+**Publicação.**
+1. Antes, o `pg_dump -Fc` do banco, como no cadastro V2. A migração roda no start da API nova (`alembic upgrade head`,
+   `c8f2a4e6b0d3`), antes de ela atender. Ela não apaga coluna da API de antes, mas converte as áreas e as aptidões
+   gravadas para ids do catálogo e torna obrigatório o `name_key` do ferramental: não deixe a API de antes no ar com o
+   banco migrado. Para voltar: `alembic downgrade b7e2d4f6a8c1` com o código novo (as perdas estão em Dados), depois o
+   código de antes, apagando do contêiner `/app/alembic/versions/20261126_c8f2a4e6b0d3_gestao_dos_tecnicos.py` (o
+   `docker cp` por cima não apaga arquivo; o mesmo roteiro do cadastro V2).
+2. A web e a API sobem juntas, a web segundos antes (`PRIVACY_VERSION`): a ficha aberta antes pede para recarregar e não
+   envia; se enviar sem ler a versão, a API aceita os códigos de área e os nomes de aptidão.
+3. O app sobe depois da API. O app de antes com a API nova: lê as aptidões (com o nome), grava pelo nome (fora do
+   catálogo: 422 "Atualize o app…"), sugere pelas `skill_suggestions` e não vê documentos, áreas nem o
+   `me.profile_changed`. O app novo com a API de antes: Documentos, Currículo e Áreas de atuação "Indisponível"; as
+   Aptidões pelo nome, e a folha de incluir diz que o servidor ainda não tem a lista.
+4. Os arquivos ficam em `MEDIA_ROOT/documents/` (o volume das notas e das fotos; nada muda em `deploy/`).
+5. A web e o app deste ambiente ficam à frente da API até a publicação (a prévia ao vivo): rota nova dá 404 e campo novo
+   vem ausente, e as telas mostram os estados acima (nada quebra). Até lá, não mande documentos de verdade pela prévia.
+6. Depois de publicar, a operação revisa os catálogos iniciais em Configurações › Técnicos e confere uma gravação de cada
+   parte (documento, avaliação, área, aptidão).
+
+**Privacidade (LGPD).** Documentos: só o próprio técnico (nunca os anexos internos) e a central com Técnicos (os anexos
+internos só com Editar); o arquivo sai por link assinado de 30 min, ficam as 3 versões anteriores e a ficha reprovada é
+apagada com os arquivos. Avaliações e anexos internos: só a central; nada no app nem em `/me/*`, fora do Elo. O
+`me.profile_changed` não leva dado nenhum. O aviso de privacidade "2026-12-02" cita tudo isso.
+
+## Elo por pontos: regras e livro
+
+**Por quê.** O documento do QA "ELO por pontos" troca o elo de 12 meses por uma categoria pelo saldo de pontos: a abertura
+sai da quantidade histórica de atendimentos concluídos e, depois, a categoria sobe ou desce com os ganhos e as perdas.
+Etapa 1 (27/11/2026): as regras em Configurações › Elo (só a central), o livro de pontos imutável (tabela, serviço e
+gatilho; sem tela nem rota) e a permissão "Elo: confirmar ocorrências". Nada muda para o técnico: o elo de 12 meses
+([Elo dos técnicos](#elo-dos-técnicos-2026-11-18)) continua valendo até a ativação (Etapa 2). Nenhum valor que o QA deixou
+pendente foi inventado (os +10/+5/−10 da conversa não entram). Código: `services/{level_rules,level_ledger}.py`,
+`api/routes/level_rules.py`, `models/level_points.py` e `schemas/level_rules.py`. Testes: `test_level_rules.py`,
+`test_level_ledger.py` e `test_level_rules_migration.py`.
+
+**Dados** (migração `d9e1f3a5b7c2`, depois de `c8f2a4e6b0d3`).
+- `system_settings["level.rules"]` (chave própria: o app lê `GET /settings/field`): `{version, activated_at,
+  activated_by, items: {chave: {value, origin ("qa"|"default"|"central"), changed_at, changed_by: {id, name}|null,
+  approved: {value, text, at, by: {id, name}}|null}}}`; `confirmers` não tem `value` (sai dos perfis de acesso). A
+  migração grava as sugestões do QA "a validar" e as pendentes vazias (`ON CONFLICT DO NOTHING`) e, se a chave entrou,
+  o 1º histórico (Sistema, "Sugestões do QA e padrões, a validar"). Sem a linha (o banco dos testes), vale o mesmo
+  documento, versão 1, e a 1ª gravação grava o seed antes.
+- `level_rule_changes` (`LevelRuleChange`): `id`, `actor_id` (users, SET NULL; null = Sistema), `action` (`seed` |
+  `save` | `approve` e, desde a Etapa 2, `activate`: a ativação, com `changes` vazio e a nota), `changes` (JSONB
+  `[{item, from, to}]` com os textos da tela; `from` null no seed e na aprovação), `note` e `created_at`; índice
+  `ix_level_rule_changes_created` (created_at, id).
+- `technician_level_entries` (`TechnicianLevelEntry`), o livro (vazio nesta etapa): `technician_id` (users, RESTRICT),
+  `seq` (1, 2, 3... por técnico), `kind` (`LevelEntryKind`: `opening`, `completion`, `on_time`, `late`, `abandonment`,
+  `rework_failure`, `adjustment`, `reversal`, `recategorization`; rótulos em `LEVEL_ENTRY_KIND_LABELS` =
+  `LEVEL_ENTRY_KIND`), `points` (os aplicados, com sinal), `rule_points` (os da regra quando o aplicado foi outro: a
+  perda cortada pelo saldo mínimo, o estorno e o lançamento de novo; abaixo, em **Histórico válido refeito**),
+  `balance_before`/`balance_after`, `tier_before` (null só na abertura)/`tier_after`, `ticket_id` (tickets, RESTRICT,
+  indexado), `activity_id` (desde a Etapa 2, FK `fk_technician_level_entries_activity_id_ticket_activities` para
+  `ticket_activities`, RESTRICT, e índice `ix_technician_level_entries_activity_id`; ver
+  [Atividades da OS](#atividades-da-os-2026-12-01)), `opening_count` (só na abertura), `reason`,
+  `occurrence` (até 160) com `generation` (0), `reverses_id` (o lançamento estornado; RESTRICT), `created_by_id` (users,
+  RESTRICT; null = Sistema) e `created_at`. Únicas: `uq_technician_level_entries_seq` (técnico, seq), `…_occurrence`
+  (ocorrência, geração) e `…_reverses_id`. Checks `ck_technician_level_entries_*`: `balance` (antes + pontos = depois),
+  `counters`, `first` (o 1º é a abertura, do zero e sem categoria anterior), `tier_before`, `reversal`, `author` (ajuste e
+  estorno com autor), `reason`, `opening_count`, `rule_points` (null ou diferente de `points`) e `sign` (abertura ≥ 0;
+  conclusão e chegada no SLA ≥ 0 com a regra > 0, porque o lançamento de novo pode aplicar 0; atraso, abandono e retorno
+  com falha ≤ 0; ajuste ≠ 0; recategorização = 0; estorno livre).
+- Imutável: o gatilho de linha `technician_level_entries_immutable` (BEFORE UPDATE OR DELETE) recusa com o erro 23001 e o
+  nome dele, e a API responde 409 "Lançamento de pontos não muda nem se apaga: use o estorno". As FKs RESTRICT não deixam
+  apagar técnico, autor nem OS com lançamento. TRUNCATE não dispara gatilho de linha: a limpeza dos testes e a da
+  demonstração passam (o `WIPE_SQL` do importador do Field Control começa pelo livro). O banco dos testes nasce dos
+  modelos, com o gatilho (event `after_create`, o mesmo SQL da migração).
+- Volta: `alembic downgrade c8f2a4e6b0d3` apaga a chave `level.rules`, o gatilho, a função e as duas tabelas (o histórico
+  das regras se perde; o livro está vazio).
+
+**As 13 regras**, na ordem da tela (`RULE_KEYS` e `RULE_LABELS` em `schemas/level_rules.py` = `LEVEL_RULE_ORDER` e
+`LEVEL_RULE_LABEL` em `lib/constants.ts`):
+
+| chave | rótulo | valor | ao publicar | aceita |
+|---|---|---|---|---|
+| `count_bands` | Abertura por atendimentos | `{silver, gold, diamond}`, o início de cada uma; Bronze em 0 | 51 · 101 · 151 (QA) | 1 a 100.000, crescentes |
+| `points_bands` | Faixas de pontos | `{bronze, silver, gold, diamond}`; abaixo da Prata é Bronze, mesmo negativo; Diamante sem fim | 100 · 901 · 1.401 · 1.850 (QA) | 0 a 1.000.000, crescentes |
+| `opening_bonus` | Bônus de abertura | abertura = início da faixa + bônus | 100 (QA) | 0 a 1.000.000, a abertura dentro da faixa |
+| `completion_gain` | Atendimento concluído | ganho (0 = não gera) | em branco | 0 a 1.000 |
+| `on_time_gain` | Chegada dentro do SLA | ganho | em branco | 0 a 1.000 |
+| `late` | Chegada fora do SLA | `{mode: "deduct"\|"no_gain", points}` (`no_gain` grava `points` null) | em branco | `deduct`: 1 a 1.000 |
+| `abandonment_loss` | Abandono confirmado | perda | 80 (QA) | 80 a 10.000 |
+| `rework_loss` | Retorno com falha confirmada | perda | 50 (QA) | 50 a 10.000 |
+| `min_balance` | Saldo mínimo | `"negative"` \| `"zero"` | em branco | a lista |
+| `arrival_tolerance` | Tolerância do SLA de chegada | minutos (no limite conta no prazo) | em branco | 0 a 240 |
+| `arrival_time` | Hora da chegada | `"server"` \| `"device"` | em branco | a lista |
+| `confirmers` | Quem confirma abandono e retorno | o administrador, os perfis e os ajustes próprios com "Elo: confirmar ocorrências" em Editar | Supervisor | só leitura |
+| `app_reasons` | Motivos no app | booleano | `false` | — |
+
+As cinco do QA e `app_reasons` são obrigatórias; as outras podem voltar a vazio (o saldo mínimo, só sem o elo ativo e
+sem pontos no livro). Faixas contíguas por construção: só o
+início é guardado (o fim é o início da próxima menos 1). Estado de cada regra pelo valor comparável (o valor; no bônus,
+`{bonus, points_bands}`, e faixa nova pede nova aprovação da abertura; em quem confirma, `{profiles, people}` com os ids
+ordenados): `pending` (vazio), `approved` (igual ao aprovado; voltar ao valor aprovado volta a aprovar) e `to_validate`
+(o resto). Textos (`value_text`, com ponto de milhar; null = falta definir): "Bronze 0 a 50 · Prata 51 a 100 · Ouro 101
+a 150 · Diamante 151 ou mais", "100 pontos: Bronze 200 · Prata 1.001 · Ouro 1.501 · Diamante 1.950", "Ganha {n}
+pontos" / "Não gera pontos", "Desconta {n} pontos" / "Só deixa de ganhar", "Perde 80 pontos", "Pode ficar negativo" /
+"Para em zero", "{n} min", "Hora do servidor" / "Hora do aparelho", "Administrador · Supervisor · Ana Exemplo (ajuste
+próprio)" e "Desligado" / "Ligado (sem pontos)".
+
+**Rotas** (só a central; técnico e cliente: 403 "Sem permissão para esta ação"). Na tabela rota → tela, `setup.settings`
+ganha V: `GET /level-rules`, `/level-rules/history` e E (só administrador e supervisor): `PUT /level-rules`,
+`POST /level-rules/approve`.
+- `GET /level-rules` (Configurações, ver; padrão: administrador e supervisor, o analista só com o perfil) →
+  `LevelRulesOut {version, active, activated_at, activated_by: Ref|null (desde a Etapa 2: quem ativou), values (os 12
+  valores; null = falta definir), items: {chave: {state, origin (null em quem confirma), text (null = falta definir),
+  changed: {at, by: Ref|null}|null, approved: {at, by, text}|null}}, missing: {define, approve} (na ordem da tela),
+  confirmers: {profiles: Ref[], people: Ref[]}, can_edit}`. Cria os perfis padrão que faltarem e faz commit; as regras
+  não são gravadas. `can_edit`: administrador ou supervisor com Configurações em Editar.
+- `PUT /level-rules` (Configurações, editar; só administrador e supervisor) `LevelRulesIn` (os 12 valores, todos, e a
+  `version` lida; inteiros e booleano estritos) → `LevelRulesOut`. O que mudou ganha `origin` "central", quem e quando; a
+  aprovação fica guardada; `version` + 1 e uma linha `save` com o texto que mudou (o do bônus também quando mudam as
+  faixas). Nada mudou: nada é gravado. 409 `LEVEL_RULES_CHANGED` "As regras do elo mudaram em outra tela. Recarregue"
+  (outra versão); 422 `LEVEL_RULE_INVALID` com o 1º problema, na ordem da tela (abaixo); 422 `LEVEL_MIN_BALANCE_LOCKED`
+  "Depois da ativação do elo, o saldo mínimo não muda" quando o saldo mínimo muda com o elo ativo ou com pontos no livro
+  (nada é gravado; a tela mostra a regra só para leitura depois da ativação).
+- `POST /level-rules/approve` (a guarda do PUT) `{version, keys, confirmers?: {profiles: uuid[], people: uuid[]}}` (1 a
+  13 chaves) → `LevelRulesOut`: aprova as pedidas que estão `to_validate` (valor, texto, quem e quando; `version` + 1 e
+  uma linha `approve`); a aprovada fica como está (nada a aprovar: nada gravado); uma vazia dá 422 `LEVEL_RULE_EMPTY`
+  "Falta definir: {rótulo}" e nada é aprovado; 409 `LEVEL_RULES_CHANGED` (outra versão). Quem confirma sai dos perfis de
+  acesso e muda sem subir a versão: a tela manda em `confirmers` os ids de `confirmers.profiles` e `confirmers.people`
+  do GET que ela mostrou, e quem confirma a validar só é aprovado com esses ids iguais aos de agora (comparados como
+  texto, sem repetição e ordenados). Sem o campo ou com ids diferentes: o mesmo 409 `LEVEL_RULES_CHANGED` "As regras do
+  elo mudaram em outra tela. Recarregue", e nada é gravado, nem as outras chaves do pedido. As outras regras não pedem o
+  campo; quem confirma já aprovado fica como está, sem conferir. O saldo mínimo a validar com o elo ativo ou com pontos
+  no livro: o mesmo 422 `LEVEL_MIN_BALANCE_LOCKED` do PUT, e nada é gravado. Desde a Etapa 2, com o elo ativo: a
+  aprovação que deixaria o Bônus de abertura fora do que vale (as faixas de pontos sem o bônus, ou o bônus sem as faixas)
+  dá 422 `LEVEL_RULES_TOGETHER` "Com o elo ativo, aprove junto: Faixas de pontos e Bônus de abertura", e nada é gravado,
+  nem as outras chaves do pedido (o bônus mudado com as faixas já aprovadas aprova sozinho); faixas de pontos aprovadas
+  recategorizam, na mesma transação, quem mudou de faixa (ver
+  [Elo por pontos: abertura e ativação](#elo-por-pontos-abertura-e-ativação)).
+- `GET /level-rules/history` (a guarda do GET) `?limit=` (1 a 200, padrão 50) `&before={created_at}|{id}` (os da última
+  linha recebida) → `[{id, created_at, action, actor: Ref|null (null = Sistema), note, changes: [{item, from, to}]}]`,
+  do mais novo para o mais antigo. `before` estragado: 422 "Página do histórico inválida. Recarregue a tela". `action`:
+  `seed`, `save`, `approve` e, desde a Etapa 2, `activate` (a ativação: `changes` vazio e a nota "Abertura de 12
+  técnicos: Bronze 9 · Prata 2 · Ouro 1 · Diamante 0").
+- Gravar e aprovar: uma gravação por vez (`pg_advisory_xact_lock(hashtextextended('level-rules', 0))`, a trava
+  exclusiva das regras), com a versão conferida depois da trava.
+
+O 422 `LEVEL_RULE_INVALID` é "{rótulo}: {mensagem}", a mesma da tela com inicial minúscula e sem ponto: "Faixas de
+pontos: o início do Ouro tem de ser maior que o da Prata"; "use um número inteiro de {mín} a {máx}" (fora da faixa,
+obrigatório vazio, não inteiro, perda acima de 10.000); "use minutos inteiros de 0 a 240" (tolerância); "com este bônus,
+a abertura da Prata (1.401) passa do fim da faixa (1.400)"; "no mínimo 80 pontos" (abandono) e "no mínimo 50 pontos"
+(retorno); "escolha se o atraso desconta pontos ou só deixa de ganhar" e "informe quantos pontos o atraso desconta".
+Tipo errado (texto, decimal, null no booleano): o 422 de validação de sempre.
+
+**Trava de ativação.** `level_rules.activation_missing(doc, confirmers)` dá as regras `pending` ou `to_validate`, na
+ordem da tela: a ativação (Etapa 2) recusa com 422 `LEVEL_RULES_PENDING`. `effective(doc)` devolve só os valores
+aprovados (a mudança vale depois de aprovada, mesmo com o elo ativo; o bônus, só com as faixas aprovadas com ele). O
+saldo mínimo é a exceção: com o elo ativo ou com pontos no livro ele não muda (422 `LEVEL_MIN_BALANCE_LOCKED`), porque o
+livro refaz o histórico com o aprovado agora e os saldos gravados seguiram o de antes. `activated_at` e `activated_by` só
+a ativação grava (Etapa 2, `POST /level-opening/activate`); antes dela, `active` fica falso e o livro recusa tudo menos a
+abertura.
+
+**Livro** (`services/level_ledger.py`; sem rota própria: desde a Etapa 2, a ativação, `POST /level-opening/activate`,
+abre os saldos, aprovar as faixas com o elo ativo recategoriza e `GET /technicians/{id}/level` mostra o saldo):
+`current(db, technician_id)` (o último `seq`) e
+`balances(db, ids)` (`DISTINCT ON`) → `Balance {technician_id, points, tier, seq, entry_id, at}`; `post(db, technician,
+*, kind, points, reason, occurrence, actor, ticket_id, activity_id, rules)`; `open_balance(db, technician, count,
+actor)`; `adjust(db, technician, *, points, reason, actor, request_id, ticket_id)`; `reverse(db, entry_id, *, reason,
+actor)`; desde a Etapa 2, `tier_since(db, ids)` (o "desde" da categoria de vários técnicos numa consulta: o último
+lançamento que mudou a categoria), `valid_entry(db, occurrence)` (a última geração, se não foi estornada),
+`opening_entry(db, technician_id)` e `open_balances(...)` (a abertura em lote, só da ativação).
+Todo lançamento: primeiro a trava compartilhada das regras (`pg_advisory_xact_lock_shared(hashtextextended('level-rules',
+0))`, antes de ler as regras; salvar, aprovar, revisar e ativar pegam a exclusiva); só técnico, menos no estorno (o
+lançamento original existe: o estorno vale mesmo que a pessoa não seja mais técnica); só as regras aprovadas; fora a
+abertura, o elo ativo; um por técnico de cada vez (`pg_advisory_xact_lock(hashtextextended('level-points:{id}', 0))`,
+com o último lançamento lido depois da trava; dois técnicos, em ordem de id e depois da compartilhada); a
+mesma `occurrence` vale uma vez por geração (estornada, a correção entra na geração seguinte); fora a abertura, pede um
+lançamento anterior; os pontos aplicados (abaixo); a categoria pelas faixas aprovadas (Diamante sem teto). Abertura: a
+categoria pela contagem, o saldo = início + bônus, `opening:{técnico}`, "Abertura: 73 atendimentos concluídos" ("1
+atendimento concluído"); não pede o elo ativo (a ativação abre os saldos antes de gravar `activated_at`). Ajuste:
+−10.000 a 10.000, diferente de zero, motivo de 10 a 500 caracteres (grava o texto limpo), autor, `adjustment:{id do
+diálogo}`. Estorno: motivo de 10 a 500, a mesma OS e atividade, `reversal:{id}` e `reverses_id`.
+
+**Histórico válido refeito.** Correção = estorno + o lançamento de novo, que entra no lugar da ocorrência; o saldo é o
+do histórico válido refeito: os lançamentos que não são estorno nem foram estornados, cada um com os pontos da regra
+(`rule_points` quando houver, senão `points`), na ordem da ocorrência (o `seq` da 1ª geração daquela `occurrence` no
+livro do técnico), aplicando a partir de 0 o saldo mínimo aprovado agora a cada passo. Os pontos aplicados, sempre com
+o saldo mínimo sobre o saldo atual (`apply_floor`; em zero, a perda para no zero):
+- lançamento novo (geração 0: abertura, ajuste e os do sistema): os da regra; cortados, a regra fica em `rule_points`;
+- estorno: refeito sem o original − refeito com ele; pode dar 0 (o estorno fica registrado). `rule_points` = os
+  aplicados do original ao contrário, quando o estorno aplicou outro;
+- lançamento de novo (geração 1 em diante, por `post`, `open_balance` ou `adjust`, de uma ocorrência cuja última geração
+  foi estornada): entra no lugar da ocorrência (o `seq` da 1ª geração dela no livro do técnico; no fim, se ela ainda não
+  passou por ele); refeito com o novo no lugar − refeito sem ele.
+  `rule_points` = os da regra, quando o aplicado foi outro. Ajuste de novo que não muda o saldo: 422
+  `LEVEL_ADJUST_NO_EFFECT`.
+
+O ganho aplicado fica entre 0 e o da regra e a perda, entre a da regra e 0. Com "Pode ficar negativo", tudo fica exato (o
+estorno é −pontos e o lançamento de novo, os pontos da regra). Com "Para em zero", a correção não apaga penalidade nem
+cria pontos: abertura 73 (1.001), abandono −80 (921), estorno da abertura −921 (`rule_points` −1.001, saldo 0) e a
+abertura de novo com 101 atendimentos aplica +1.421 (`rule_points` 1.501), Ouro com 1.421, o mesmo saldo de abrir com
+101 e perder 80.
+
+Tudo isso pede o mesmo saldo mínimo para o livro inteiro: ele não muda com o elo ativo nem com pontos lançados (acima).
+Antes de lançar, o estorno e o lançamento de novo conferem que o saldo atual é o do histórico refeito; se não for (o
+saldo mínimo mudou por fora), 409 `LEVEL_HISTORY_MISMATCH` e nada é lançado (a diferença sobre o saldo gravado criaria
+pontos ou deixaria uma penalidade que não sai mais). O lançamento novo (geração 0) segue sobre o saldo gravado.
+
+| código | HTTP | mensagem |
+|---|---|---|
+| `LEVEL_NOT_TECHNICIAN` | 422 | "Pontos só para técnicos" |
+| `LEVEL_RULES_PENDING` | 422 | "Falta aprovar as regras do elo: {rótulos}" |
+| `LEVEL_NOT_ACTIVE` | 422 | "O elo por pontos ainda não está ativo" |
+| `LEVEL_DUPLICATE` | 409 | "Esta ocorrência já foi lançada no elo" |
+| `LEVEL_NO_OPENING` | 422 | "O técnico ainda não tem saldo de abertura" |
+| `LEVEL_ADJUST_POINTS` | 422 | "Use um número inteiro de −10.000 a 10.000, diferente de zero" |
+| `LEVEL_REASON` | 422 | "Escreva o motivo com 10 a 500 caracteres" |
+| `LEVEL_ADJUST_NO_EFFECT` | 422 | "Com o saldo mínimo em zero, este ajuste não muda o saldo" |
+| `LEVEL_NOT_REVERSIBLE` | 422 | "Estorno e recategorização não se estornam" |
+| `LEVEL_ALREADY_REVERSED` | 409 | "Este lançamento já foi estornado" |
+| `LEVEL_HISTORY_MISMATCH` | 409 | "O saldo do técnico não confere com o histórico do elo: a correção não foi lançada" |
+| — | 404 | "Lançamento não encontrado" |
+
+Erros do banco (`CONSTRAINT_MESSAGES`, 409), de reserva para duas gravações juntas: o gatilho → "Lançamento de pontos não
+muda nem se apaga: use o estorno"; `uq_technician_level_entries_occurrence` → "Esta ocorrência já foi lançada no elo";
+`…_reverses_id` → "Este lançamento já foi estornado"; `…_seq` → "Outro lançamento deste técnico entrou agora. Tente de
+novo".
+
+**Permissão.** "Elo: confirmar ocorrências" (`base.level_confirm`, `/pendencias-elo`, níveis Sem acesso ou Editar, dica
+"Confirmar ou dispensar abandono e retorno"), depois de Técnicos no catálogo: supervisor Editar; analista e perfil criado
+na tela, Sem acesso; administrador sempre. Nenhuma rota usa o item até as Etapas 3 e 4 (abandono, retorno e a fila
+"Pendências do elo"); Configurações › Elo mostra quem o tem. Perfil ou ajuste com "Visualizar" nele: 422 "Elo: confirmar
+ocorrências só tem Sem acesso ou Editar". O catálogo passa a ter 20 telas.
+
+**Privacidade.** Pontos só na central (nesta etapa, as regras em Configurações › Elo; o extrato vem na Etapa 5). O app e
+`GET /me/level` não mudam e nunca recebem pontos (`lib/constants.ts`, que o app também recebe, não tem números). O aviso de
+privacidade muda antes de ligar a ativação em produção (Etapa 6: `LEVEL_ACTIVATION_ENABLED` só liga com ele e o app da
+Etapa 5).
+
+**Publicação.** A API primeiro (tabelas vazias, gatilho, `level.rules` e o 1º histórico), depois a web; o app não sai.
+Até lá, a central deste ambiente fica à frente da API: `GET /level-rules` dá 404 e a seção Elo mostra o erro com "Tentar
+de novo", sem quebrar Configurações.
+
+## Atividades da OS (2026-12-01)
+
+**Por quê.** O elo por pontos conta atendimentos por visita, não por OS (a OS é a missão; a atividade é a visita,
+"Atividade 2", no vocabulário do Field Control e do QA). Etapa 2 do elo por pontos: cada visita vira uma linha gravada,
+mantida pelo fluxo de hoje (a montagem no começo de cada escrita e os ganchos nos pontos únicos de escrita da OS), com o
+histórico (Field Control e nativas) montado em lotes; a aba só leitura "Atividades" na OS; e corrigir quem atendeu uma OS
+resolvida ou fechada deixa de pedir acesso ao app. "Atividades do dia" ([acima](#atividades-do-dia)) continua igual: é
+derivada na hora, uma linha por OS. Nada muda para o técnico. Código: `services/ticket_activities.py` (a máquina, a
+montagem e os ganchos), `services/ticket_activities_history.py` (as marcas, a montagem pelo histórico e os lotes),
+`services/level_hooks.py` (os efeitos no livro de pontos, sem efeito até a abertura e ativação do elo),
+`models/ticket_activity.py`, `schemas/ticket_activities.py`. Testes: `test_ticket_activities.py`,
+`test_ticket_activities_history.py` e `test_activities_migration.py`.
+
+**Dados** (migração `e2a4c6e8f0b1`, depois de `d9e1f3a5b7c2`).
+- `ticket_activities` (`TicketActivity`): `ticket_id` (tickets, CASCADE), `seq` (1, 2, 3... por OS; único com a OS,
+  `uq_ticket_activities_ticket_seq`), `source` (`native` | `fieldcontrol`), `external_ref` (o id da atividade no Field
+  Control), `technician_id` (users, SET NULL, indexado: o responsável da atividade), `technician_name` (só no Field
+  Control sem técnico achado), `helper_ids` (uuid[], os auxiliares durante a atividade, sem o responsável),
+  `scheduled_start`/`scheduled_end` (o combinado; no Field Control, sempre nulo) e `scheduled_set_at` (quando o combinado
+  foi gravado: a abertura da atividade que nasceu com agenda, ou a hora em que o início mudou; mudar só o fim não mexe),
+  `en_route_at`/`en_route_declared_at` e `arrived_at`/`arrived_declared_at` (a 1ª saída e a 1ª chegada desta atividade:
+  a hora do servidor e a do aparelho), `arrival_source` (`app` | `app_offline` | `central` | `fieldcontrol`; nulo ⇔ sem
+  chegada), `arrival_distance_m`, `finished_at`/`finished_declared_at`, `result` (`open` | `completed` | `unproductive` |
+  `rescheduled` | `reassigned` | `cancelled` | `unfinished`), `reason_id` (unproductive_reasons, SET NULL)/`reason` (a
+  improdutiva nativa), `opened_at`, `corrected_from_id`/`corrected_at`/`corrected_by_id` (a última correção do técnico de
+  uma OS concluída), `times_corrected` (JSONB `{"en_route" | "arrival" | "finished": [antigo, novo]}`, ISO; numa 2ª
+  correção do mesmo campo, o antigo continua o original), `times_corrected_at`/`times_corrected_by_id`, `created_at`,
+  `updated_at`. Uma em aberto por OS (`uq_ticket_activities_open`, índice único parcial `WHERE result = 'open'`); checks
+  `ck_ticket_activities_finished` (em aberto ⇔ sem fim), `_seq` (≥ 1), `_arrival` (chegada ⇔ fonte) e `_schedule_set`
+  (combinado ⇔ carimbo). FKs de usuário SET NULL, como o responsável da OS. Ninguém muda `ticket_id` nem `seq`, e nenhuma
+  atividade é apagada (só pelo CASCADE da OS). Os ganchos gravam por SQL direto: a linha da OS não é gravada por eles (a
+  versão não sobe nem gera conflito no app).
+- `ticket_activity_backfill` (as marcas do histórico): `ticket_id` (PK, tickets, CASCADE), `created_at`, `failed_at` e
+  `error` (até 200: só o tipo do erro e o nome da restrição, sem dado). A migração marca toda OS que já existe
+  (`INSERT ... SELECT id FROM tickets ON CONFLICT DO NOTHING`).
+- `level_opening_reviews`, `level_openings` (uma linha só, `uq_level_openings_singleton`) e `level_opening_records`: a
+  estrutura da abertura do elo pelo histórico (as rotas vêm com a abertura e a ativação). O livro de pontos ganha a FK de
+  `activity_id` (RESTRICT) e o índice dela.
+- Rótulos (`core/labels.py`, só a central, fora do `/meta`; iguais aos de `lib/constants.ts`): `ACTIVITY_RESULT_LABELS`
+  (Em aberto, Concluída, Improdutiva, Remarcada, Técnico trocado, Cancelada, Sem desfecho), `ARRIVAL_SOURCE_LABELS` (Pelo
+  app, Pelo app sem internet, Pela central, Field Control), `OPENING_EXCEPTION_LABELS`, `OPENING_DECISION_LABELS` e
+  `OPENING_RECORD_STATUS_LABELS`.
+
+**Regras** (a máquina, pura). Abertas O = `new`, `triage`, `assigned`, `scheduled`, `en_route`, `in_progress`,
+`on_hold_*`, `reopened`; finais F = `resolved`, `closed`, `cancelled`; em campo = `en_route`, `in_progress`, `on_hold_*`.
+Invariante: OS em O com responsável T tem exatamente uma atividade em aberto, de T; fora disso, nenhuma. Nova atividade de
+T em t: `seq` = máximo + 1, nativa, os auxiliares de agora sem T, aberta em t; a agenda da OS só entra se não venceu
+(início ≥ t), com o carimbo t.
+
+| # | quando | o que faz |
+|---|---|---|
+| R1 | o responsável muda (a pessoa; trocar só o grupo não conta), OS resolvida ou fechada | corrige a última concluída: o técnico novo (tirar o responsável deixa a concluída sem técnico), fora dos auxiliares; `corrected_from` = o técnico dela antes (ela sem técnico: fica o `corrected_from` que já tinha, e nulo quando ficaria igual ao novo: Alfa → ninguém → Beta fica "era Alfa"; Alfa → ninguém → Alfa, sem "era"); `corrected_at/by`; efeito "corrigida" com o técnico dela antes e o novo. Sem concluída: nada |
+| R1 | idem, OS cancelada | nada |
+| R1 | idem, OS em O | fecha a aberta como `reassigned`; com o novo, abre a dele |
+| R2 | → `en_route` | garante a aberta; 1ª saída: hora do servidor e a do aparelho |
+| R2 | → `in_progress` | garante a aberta; 1ª chegada: a hora, a do aparelho, a fonte (técnico com a hora do aparelho: `app_offline`; técnico sem: `app`; gestão: `central`) e a distância. Retomada: nada |
+| R2 | de em campo → `assigned`, `scheduled`, `new` ou `triage` | a aberta iniciada fecha `rescheduled` e, com responsável, abre outra ("Nova visita") |
+| R2 | → `resolved` | garante a aberta (com responsável) e fecha `completed`; efeito "concluída" |
+| R2 | → `cancelled` | fecha a aberta como `cancelled` |
+| R2 | → `reopened` (de F) | com responsável e sem aberta: abre o retorno (sem a agenda vencida) |
+| R2 | → `closed`, `on_hold_*` | nada |
+| R2 | outra mudança | repara a invariante (abre a que falta) |
+| R3 | a agenda da OS muda | aberta não iniciada: com o início mudado e o dela vencido, fecha `rescheduled` e abre outra com a agenda nova (mesmo no passado: remarcar é explícito); senão troca no lugar (o carimbo muda com o início; nulo sem agenda). Aberta iniciada ou nenhuma: nada |
+| R4 | improdutiva no momento v | v = a hora do aparelho aceita; sem ela, o início da última ida a campo quando a agenda nova da OS ficou; senão, agora. A aberta posterior a v com a anterior do mesmo técnico remarcada depois de v: a improdutiva é da anterior (ela vira `unproductive`, com o motivo e a hora do aparelho; o fim fica) e a aberta continua com a agenda da OS. Senão fecha a aberta como `unproductive` e abre outra do técnico, com a agenda que a OS manteve se não venceu |
+| R5 | auxiliares mudam | os da aberta, sem o responsável |
+| R6 | "Corrigir horários" | por campo: a atividade do valor antigo; sem ela, na OS do Field Control a concluída de maior `seq` e na nativa a de menor chegada (na conclusão, a concluída de maior `seq`). Grava o novo, zera a hora do aparelho do campo e guarda o par em `times_corrected`; a fonte não muda; só corrige valor que existe |
+
+O sync "já aplicada" (a central já tinha feito a mudança pelo técnico): a hora do aparelho aceita e anterior à gravada
+preenche só o campo vazio na última atividade dele com aquele passo (a saída; a chegada, que passa a "Pelo app sem
+internet", com a distância se faltava; o fim da última concluída). O horário do servidor, a OS e o histórico não mudam.
+
+**Montagem e ganchos.** `prepare` é o 1º passo de todo caminho que grava na OS (o PATCH, atribuir, assumir, mudar a
+situação, a improdutiva, corrigir horários, o acompanhamento, o aceite da oferta, o cancelamento pelo portal, cada OS do
+fechamento automático, o sync "já aplicada" e o GET das atividades): trava a linha da OS (`SELECT id ... FOR UPDATE`, sem
+reler a OS; a versão segue conferida) e, com a marca sem falha, monta pelo histórico com a OS de antes da operação, os
+eventos nativos anteriores a ela e todos os do Field Control (abaixo, em **Histórico**). Os ganchos rodam nos pontos
+únicos de escrita (`_change_status`, agora assíncrono, `_assign`, `_set_helpers`, a agenda do PATCH e da transição, a
+improdutiva, os horários corrigidos): OS ainda marcada (falha registrada) → não mexem; senão a máquina, as linhas e os
+efeitos para o livro de pontos (`level_hooks.on_completed` e `on_corrected`), cada um no seu SAVEPOINT (erro de regra do
+livro ou do banco desfaz só o efeito e vai para o log; impasse e falha de serialização sobem). No PATCH, a agenda entra
+depois do técnico e antes dos auxiliares: quem sai fica com a agenda dele, a atividade nova pega a já gravada e os
+auxiliares novos caem nela. O `push` do sync trava as linhas de todas as OS do lote, em ordem de id, antes das
+operações; o fechamento automático trava as OS em ordem de id e pula as travadas (a OS em edição fecha na rodada
+seguinte), conferindo a situação sob a trava. No `push`, o impasse (40P01) ou a falha de serialização (40001) de uma
+operação sobe (`db.errors.retryable`): o lote inteiro responde 503
+`{"detail": "Outra gravação ao mesmo tempo. Tente de novo"}` (o `CONCURRENT_WRITE` de `main.py`, sem `code`) sem
+gravar nada, nem as operações anteriores do lote, nem o registro delas, nem aviso em tempo real; o app mantém a fila e
+reenvia o lote (`SERVER_DOWN` em `mobile/src/lib/sync.ts`; as operações são idempotentes por `client_op_id`). Antes
+virava `rejected`, e o app descartava a ação. Os outros erros de uma operação continuam virando `rejected`.
+
+**Histórico.** A marca (`ticket_activity_backfill`) vem da migração (toda OS que existia) e do importador do Field
+Control (cada OS que ele insere, na mesma transação; a pulada por já existir não é marcada; o `--report` conta as
+marcadas em `counts.tickets.activities_marked`); a OS criada pela API nasce com atividades e nunca é marcada. Montar uma
+OS: num SAVEPOINT, reivindica a marca (`DELETE ... WHERE failed_at IS NULL RETURNING`: duas montagens da mesma OS nunca
+rodam juntas), lê os eventos nativos anteriores à operação (`created_at < now`) e todos os eventos e apontamentos do
+Field Control (guardam a hora do Field Control: um com hora no futuro não some da montagem), monta e grava. A que falha
+volta ao SAVEPOINT (a marca também), ganha `failed_at` e `error` e vai para o log: o lote pula, o `prepare` não tenta de
+novo, os ganchos não mexem nas atividades dela, a operação segue; `retry_failed` limpa as falhas. A montagem nunca lança
+pontos.
+- Field Control (eventos com `data.source = "fieldcontrol"`): cada `assigned` é uma âncora (o id da atividade em
+  `data.task`); as concluídas e as improdutivas, em ordem de hora, casam com elas pelo técnico (ou pelo nome, com a
+  normalização da migração `e4b6d8f0a2c3`), e a chegada da concluída vem do apontamento do Field Control. A âncora que é
+  a única com a hora de uma cancelada fica separada (a cancelada sem completedAt fica na hora da criação da task): a
+  concluída ou a improdutiva só fica com ela quando não sobra outra (a task criada no instante do cancelamento, ou a
+  cancelada sem âncora própria). Depois as canceladas: a âncora livre de hora igual, senão a mais antiga até a hora
+  delas. Âncora sem desfecho fica `unfinished` (o fim é o desfecho ou a âncora seguinte, senão o último evento do Field
+  Control da OS) ou, na OS aberta com o técnico dela, a aberta. Fonte da chegada `fieldcontrol`, sem agenda nem
+  auxiliares.
+- Nativas e as OS do Field Control com eventos nativos: os eventos alimentam a mesma máquina, em ordem, partindo do
+  que o Field Control montou. "Corrigir horários" move eventos de qualquer origem (a saída, a 1ª chegada e a última
+  conclusão, também os do Field Control): por isso a montagem desfaz as correções em todos os eventos antes de montar
+  (o Field Control monta com as horas de antes), e o `times_corrected` aplica a R6 na hora dele, como o gancho. A OS do
+  Field Control corrigida antes da marca (ou com a marca em falha) fica igual à corrigida depois, menos quando outro
+  evento com o mesmo destino já está na hora antiga (OS do Field Control com várias visitas: o antigo gravado é o
+  início de outra task, e a 1ª visita fica sem a chegada).
+- Lotes de até 100 OS, cada um na sua sessão e transação (`FOR UPDATE OF t SKIP LOCKED`: a OS em edição fica para o
+  `prepare` dela). Job "Atividades do histórico", a última rotina das rotinas periódicas (a primeira rodada 10 min depois
+  da subida): blocos até o limite ou o tempo, cada um com o seu commit. Idempotente: OS sem marca nunca é remontada.
+
+**Rota.** `GET /tickets/{id}/activities` (o núcleo da OS: toda a gestão, com a visibilidade de filas; técnico e cliente,
+403; OS de outra fila, 403 `QUEUE_FORBIDDEN`) → `[{id, seq, source, external_ref, technician: Ref|null, technician_name,
+helpers: Ref[], scheduled_start, scheduled_end, en_route_at, en_route_declared_at, arrived_at, arrived_declared_at,
+arrival_source, arrival_distance_m, finished_at, finished_declared_at, result, reason, opened_at, corrected_from:
+Ref|null, corrected_at, corrected_by: Ref|null, times_corrected, times_corrected_at, technician_role}]`, em ordem de
+`seq`. OS com marca sem falha: monta na hora (com a linha travada) e grava; marca com falha: devolve o que houver. Sem
+pontos. `technician_role` é o papel de agora do cadastro de `technician` (nulo sem cadastro, como na do Field Control
+só com o nome): o responsável pode ser da gestão (o analista que assumiu a OS, o e-mail do escritório no Field
+Control), e só o técnico tem ficha.
+
+**Aba "Atividades"** (na OS, depois de "Prazos"; só leitura; chave `["ticket", id, "activities"]`, relida pelas mutações
+da OS e pelo tempo real): "**Atividade {seq}** · {responsável}" (+ "e mais N" auxiliares) · {resultado} (· motivo); as
+horas (Combinado ou Aberta, Saída, Chegada, Fim); "Técnico corrigido em {dd/mm} por {nome} (era {nome})", "Horários
+corrigidos em {dd/mm}" e "Field Control". O nome leva à ficha só com `technician_role` = `technician` (e com acesso a
+Técnicos); o da gestão fica só com o nome, sem cadastro vem o nome do Field Control e, sem os dois, "Sem técnico".
+Vazio: "Nenhuma atividade ainda." e, só com a OS aberta, "A atividade começa quando a OS ganha um técnico." (na
+resolvida, fechada ou cancelada, ganhar um técnico não abre atividade).
+
+**Corrigir quem atendeu.** Com a OS resolvida ou fechada, `POST /tickets/{id}/assign` (e `assignee_id` no `PATCH`) aceita
+qualquer pessoa da equipe, sem acesso ao app e fora de Ativo inclusive; o evento `assigned` leva `data.correction: true` e
+não gera push ("Nova OS atribuída" nem "saiu da sua lista"). A web busca em `GET /users/assignable?all=true`
+(`app_access` diz quem está sem acesso). Com a OS aberta ou cancelada, como antes.
+
+**Erros do banco** (`CONSTRAINT_MESSAGES`, 409), de reserva (o serviço trava a OS e a ativação trava as regras antes):
+`uq_ticket_activities_open` → "Esta OS já tem uma atividade em aberto. Tente de novo"; `uq_level_openings_singleton` → "A
+abertura do elo já foi registrada".
+
+**Publicação e volta** (a cadeia `c8f2a4e6b0d3` → `d9e1f3a5b7c2` → `e2a4c6e8f0b1`: só depois da Entrega 2 e da Etapa 1
+publicadas).
+1. **Backup antes**: o `pg_dump -Fc` do banco direto para o host, conferido com `pg_restore -l`, como no
+   [Cadastro V2](#cadastro-v2-2026-11-25) (**Publicação**, item 1).
+2. **A API primeiro, com a antiga parada antes da migração.** O deploy deste ambiente é o `docker cp` de `backend/app` e
+   `backend/alembic` para o contêiner da API e o `docker restart` dele (o comando do contêiner roda
+   `alembic upgrade head` ao subir), ou o `docker compose up -d --build`. Nunca o `docker compose up -d` sem `--build`
+   depois de um `docker cp`: ele recria o contêiner pela imagem e joga fora o código copiado (a linha nova
+   `LEVEL_ACTIVATION_ENABLED` do `docker-compose.yml` força essa recriação). A migração marca todas as OS; o job monta o
+   histórico a partir de 10 min depois da subida, e a 1ª escrita ou leitura das atividades de uma OS marcada monta
+   antes. Depois, a web (a aba Atividades chama a rota nova em toda OS); o app não sai (as cópias de `lib/` vão no
+   próximo build). A chave `LEVEL_ACTIVATION_ENABLED` fica desligada.
+3. **Conferir só lendo**: a aba Atividades numa OS do Field Control e numa nativa; a página "Abertura do elo" em
+   "Preparando…" e depois com os números; Configurações › Elo "Ainda não ativo"; o app do técnico igual; se há "Corrigir
+   horários" em OS do Field Control (só para saber: a montagem desfaz, acima em **Histórico**). E, logo depois de
+   **toda** subida da API nova, nenhuma OS sem marca, sem atividade e com `assigned` para uma pessoa (no `psql` do
+   banco, o 1º comando). Se houver (OS gravada por uma API sem os ganchos, como o código antigo rodando com a migração
+   aplicada), o 2º marca essas OS para a montagem pelo histórico:
+
+   ```sql
+   SELECT t.id FROM tickets t
+   WHERE NOT EXISTS (SELECT 1 FROM ticket_activity_backfill b WHERE b.ticket_id = t.id)
+     AND NOT EXISTS (SELECT 1 FROM ticket_activities a WHERE a.ticket_id = t.id)
+     AND EXISTS (SELECT 1 FROM ticket_events e WHERE e.ticket_id = t.id
+                 AND e.event_type = 'assigned' AND e.to_value IS NOT NULL);
+
+   INSERT INTO ticket_activity_backfill (ticket_id, created_at)
+   SELECT t.id, now() FROM tickets t
+   WHERE NOT EXISTS (SELECT 1 FROM ticket_activity_backfill b WHERE b.ticket_id = t.id)
+     AND NOT EXISTS (SELECT 1 FROM ticket_activities a WHERE a.ticket_id = t.id)
+     AND EXISTS (SELECT 1 FROM ticket_events e WHERE e.ticket_id = t.id
+                 AND e.event_type = 'assigned' AND e.to_value IS NOT NULL)
+   ON CONFLICT DO NOTHING;
+   ```
+
+   A que continua na lista depois de montada não tem atividade mesmo (por exemplo, o técnico entrou com a OS já
+   cancelada).
+4. **Para voltar, só antes da ativação do elo** (a API nova não sobe ou dá um erro grave):
+   1. com o código **novo** ainda no contêiner da API (nele mesmo, com `docker exec`; um contêiner novo da imagem pode
+      ter o código antigo), `alembic downgrade d9e1f3a5b7c2`. Perde as atividades gravadas pelos ganchos (a nova subida
+      marca todas as OS de novo e remonta pelo histórico) e as revisões da abertura do elo;
+   2. recoloque o código antigo **e** apague do contêiner
+      `/app/alembic/versions/20261201_e2a4c6e8f0b1_atividades_e_abertura_do_elo.py`: o `docker cp` por cima não apaga
+      arquivo, e com ele lá o `alembic upgrade head` do start aplica a migração de novo, sem erro e sem os ganchos
+      (as OS que o código antigo criar ficam sem marca e sem atividade, fora da abertura do elo);
+   3. reinicie, confira no contêiner que `alembic current` dá `d9e1f3a5b7c2` e volte a web anterior.
+
+   Depois da ativação não há volta: com uma linha em `level_openings` ou um lançamento do livro com `activity_id`,
+   `alembic downgrade d9e1f3a5b7c2` recusa antes de apagar qualquer coisa (`RuntimeError` "O elo por pontos já foi
+   ativado: a e2a4c6e8f0b1 não desce (o livro aponta para as atividades)"), e o banco continua em `e2a4c6e8f0b1`.
+
+## Elo por pontos: abertura e ativação
+
+**Por quê.** Etapa 2 do elo por pontos (01/12/2026): a categoria inicial de cada técnico sai do histórico de
+atendimentos concluídos (por atividade, a visita: [Atividades da OS](#atividades-da-os-2026-12-01)), com as exceções
+revisadas pela central, a simulação antes de ativar e a ativação numa transação, que abre o saldo de todos e registra a
+abertura. Depois dela, a conclusão ganha pontos, a correção do técnico de uma OS concluída move o ganho, quem chega
+depois abre pelo registro, faixas novas recategorizam, o selo sai do livro e o elo de 12 meses
+([Elo dos técnicos](#elo-dos-técnicos-2026-11-18)) fica arquivado. A ativação só roda com a chave do servidor ligada
+(`LEVEL_ACTIVATION_ENABLED`, desligada até a Etapa 6). Código: `services/level_opening.py`, `services/level_hooks.py`,
+`api/routes/level_opening.py`, `schemas/level_opening.py` e `models/level_opening.py`. Testes: `test_level_opening.py`,
+`test_level_hooks.py` e o `LEVEL_RULES_TOGETHER` de `test_level_rules.py`.
+
+**Dados** (migração `e2a4c6e8f0b1`, com as atividades).
+- `level_opening_reviews` (`LevelOpeningReview`): uma revisão por atividade (`activity_id` PK, FK `ticket_activities`
+  CASCADE): `decision` (`count` | `exclude`), `technician_id` (o escolhido no "Contar"; users, RESTRICT; só com
+  `count`, check `ck_level_opening_reviews_technician`), `kind` (o motivo da exceção na hora da revisão; null = contava
+  por padrão), `activity_technician_id` (o técnico da atividade na hora, sem FK), `reason` (10 a 500, o texto limpo),
+  `decided_by_id` (users, RESTRICT) e `decided_at`. A nova substitui; "Voltar ao padrão" apaga. Congeladas depois da
+  ativação.
+- `level_openings` (`LevelOpening`, uma linha: `uq_level_openings_singleton`): `activated_at` = `cutoff_at` (o corte),
+  `activated_by_id`, `fingerprint`, `rules` (as três regras da abertura com o texto), `totals` (`{totals,
+  reconciliation, context}`) e `technicians` (a lista da simulação que gerou a impressão: `[{technician_id, counted,
+  pending, helper, file_count, tier, opening_points}]`).
+- `level_opening_records` (`LevelOpeningRecord`, só INSERT): um por atendimento recebido na ativação, com
+  `ticket_id` (cópia sem FK: filtro e máscara de fila; uma FK pegaria a linha da OS na ativação), `technician_id`,
+  `credited_id` (quem recebe o atendimento; null fora dos considerados), `status` (`counted`, `included`, `excluded`,
+  `pending`), `kind` e `finished_at`.
+
+**O que conta.** Recebidos = atividades concluídas com o fim até o corte (agora na simulação; o instante da ativação no
+registro), fora as OS ainda marcadas para montar pelo histórico, na ordem (fim, `seq`, id). Cada uma cai na 1ª regra que
+valer (`kind`, rótulos em `OPENING_EXCEPTION_LABELS` = `OPENING_EXCEPTION`): 1. `no_technician` "Sem técnico
+identificável"; 2. `not_technician` "Responsável não é técnico" (gestão que pegou a OS, e-mail do escritório no Field
+Control); 3. `cancelled_ticket` "OS cancelada"; 4. `no_arrival` "Concluída sem chegada" (só nativa: a do Field Control
+sem chegada conta); 5. `duplicate` "Mesmo técnico de novo na OS" (a 1ª do técnico na OS que passou nas regras 1 a 4
+conta; as seguintes esperam revisão, e a revisão não muda quem é a 1ª); senão conta (`kind` null). Auxiliar não conta
+(aparece como informação). A revisão vale enquanto a atividade tem o mesmo `kind` e o mesmo técnico da hora da revisão
+e, no "Contar" com técnico escolhido, ele ainda tem papel técnico; senão fica desatualizada (`stale`) e vale a situação
+de agora. Situação final: `counted` (por padrão, creditada ao técnico), `included` (contada na revisão, para o técnico
+dela ou o escolhido), `excluded` ou `pending` (exceção sem revisão: fica fora). Considerados = `counted` + `included`,
+pelo creditado.
+
+**Por técnico** (todos com papel técnico, de qualquer situação e acesso): `counted` (os considerados creditados a ele),
+`pending` (as exceções da atividade dele), `helper` (como auxiliar), `file_count` (a contagem de hoje até o corte: o
+atendimento das Estatísticas, `attended_clause` sem janela, numa consulta agrupada; explica a diferença), `tier`
+(`tier_for_count` com a Abertura por atendimentos) e `opening_points` (início da faixa de pontos + bônus). A impressão
+(`fingerprint`) = 16 hex do sha256 de `{rules: {count_bands, points_bands, opening_bonus}, techs: [[id, tier]…]}`
+(ordenado): a contagem que muda sem mudar a categoria não muda a impressão. Nomes repetidos: técnicos com o mesmo nome
+sem acento nem maiúsculas (`core.text.fold`), com os considerados de cada cadastro.
+
+**Rotas** (Configurações; Técnicos em Visualizar conferido no serviço, antes de travar ou gravar: sem ele, 403
+`MODULE_FORBIDDEN` do item `base.technicians`, menos no preparar; técnico e cliente: 403).
+- `GET /level-opening` (Configurações, ver) → `LevelOpeningOut {active, activated_at, activated_by: Ref|null,
+  activation_enabled, can_edit, cutoff, rules: {approved, missing: {define, approve}, count_bands, points_bands,
+  opening_bonus}, preparation: {pending, total, failed, failed_tickets: [{ticket: {id, code, hidden}}]}, fingerprint,
+  totals: {technicians, tiers: [{tier, technicians, opening_points}]}, reconciliation: {received, counted: {total,
+  by_default, by_review}, excluded, pending: [{kind, count}]}, context: {tickets, tickets_with_completed, activities,
+  results: {resultado: n}}, technicians: [{technician: Ref, email, operational_status, counted, pending, helper,
+  file_count, tier, opening_points}], repeated_names: [{name, technicians: [{technician: Ref, counted}]}]}`. Com as 13
+  regras aprovadas, os valores que valem; senão os de agora, com `approved` falso e o `missing` de `GET /level-rules`.
+  `preparation.failed_tickets`: as primeiras 50 OS com falha, por id. Com OS por montar (`pending` > 0): `technicians`
+  vazio e `totals`, `reconciliation`, `context` e `fingerprint` null (a simulação parcial não aparece; os considerados
+  dos nomes repetidos ficam 0); só com falhas, a simulação aparece sem elas. Com o elo ativo: o registro da ativação
+  (regras, totais, conciliação, contexto, corte, impressão e os técnicos gravados, com o nome, o e-mail e a situação de
+  agora), `preparation` zerada; aberturas posteriores e correções da abertura não entram. `can_edit`: administrador ou
+  supervisor com Configurações em Editar e Técnicos em Visualizar. Cria os perfis padrão que faltarem.
+- `GET /level-opening/records` (a guarda do GET) `?status=` (`pending`, padrão; `reviewed` = `included` + `excluded`;
+  `counted`, `included`, `excluded`, `all`) `&kind=` `&technician_id=` (o da atividade ou o creditado) `&page=` (≥ 1)
+  `&page_size=` (1 a 5.000, padrão 50) → `{items: [{activity_id, ticket: {id, code, hidden}, seq, technician: Ref|null,
+  technician_name, credited: Ref|null, finished_at, source, kind, status, review: {decision, reason, technician:
+  Ref|null, by: Ref, at, stale}|null}], total, page, page_size, kinds: [{kind, count}]}`, do fim mais recente para o mais
+  antigo (depois `seq`). `kinds`: a contagem por motivo com a situação e o técnico do filtro, sem o de motivo. Com o elo
+  ativo, o registro congelado (o técnico, a situação e o motivo gravados; `stale` = a decisão não bate com a situação
+  gravada). Com OS por montar: 422 `LEVEL_HISTORY_NOT_READY`.
+- `POST /level-opening/prepare` (Configurações, editar; só administrador e supervisor; não confere Técnicos)
+  `{retry_failed?}` → `{pending, total, failed}`: um bloco do histórico (até 100 OS) e o progresso; com `retry_failed`,
+  as OS que falharam voltam à fila antes.
+- `POST /level-opening/reviews` (a guarda do preparar, mais Técnicos) `{activity_ids (1 a 1.000, sem repetir), decision:
+  count|exclude|clear, technician_id?, reason?, duplicate?, seen: {activity_id: decided_at|null}}` → `{updated}`, tudo
+  ou nada: Técnicos (403, antes da trava); a trava exclusiva das regras e, depois dela, elo ativo 422
+  `LEVEL_OPENING_CLOSED` e OS por montar 422 `LEVEL_HISTORY_NOT_READY`; cada atendimento: inexistente 404 "Atendimento
+  não encontrado", OS de outra fila 403 `QUEUE_FORBIDDEN` (o lote todo), não recebido 422 `LEVEL_OPENING_RECORD`; a
+  revisão gravada diferente da que a tela mostrou (`seen`): 409 `LEVEL_OPENING_REVIEW_CHANGED`; `clear` apaga (sem
+  motivo); `exclude` vale para qualquer recebido, sem `technician_id` (422 `LEVEL_OPENING_TECHNICIAN`); `count`: nas
+  regras 1 e 2, `technician_id` obrigatório e com papel técnico; técnico da atividade com nome repetido, `technician_id`
+  opcional e de outro cadastro do mesmo grupo (vale também para o que conta por padrão, que sai do cadastro original);
+  sem `technician_id`, as regras 3 a 5 contam para o técnico da atividade e o que conta por padrão (inclusive revisado
+  para não contar, que volta por "Voltar ao padrão") dá 422 `LEVEL_OPENING_COUNT_DEFAULT`; `technician_id` fora desses
+  casos ou fora do grupo, 422 `LEVEL_OPENING_TECHNICIAN`; creditar ao escolhido numa OS em que ele já tem atendimento
+  considerado (inclusive outro item do pedido) pede `duplicate: true` (422 `LEVEL_OPENING_DUPLICATE`); motivo de 10 a
+  500 (422 `LEVEL_REASON`). Grava com o motivo da exceção e o técnico da atividade de agora.
+- `POST /level-opening/activate` (a guarda das revisões) `{fingerprint}` → `LevelOpeningOut` (ativo), numa transação:
+  Técnicos (403); a chave `LEVEL_ACTIVATION_ENABLED` (422 `LEVEL_ACTIVATION_DISABLED`); a trava exclusiva das regras e
+  o corte = o relógio do servidor logo depois dela; ativo 409 `LEVEL_ALREADY_ACTIVE`; regra a definir ou a validar 422
+  `LEVEL_RULES_PENDING`; OS por montar ou com falha 422 `LEVEL_HISTORY_NOT_READY`; livro com qualquer lançamento 409
+  `LEVEL_LEDGER_NOT_EMPTY`; a simulação com as regras que valem e o corte; impressão diferente 409
+  `LEVEL_OPENING_CHANGED`; as aberturas de todos os técnicos pelo INSERT do Core em blocos de até 1.000 (o mesmo
+  lançamento de `open_balance`, com quem ativou); o registro (`level_openings` e um `level_opening_records` por
+  recebido, em blocos); o documento (`activated_at` = o corte, `activated_by`, versão + 1 e a linha `activate` com a
+  nota "Abertura de 12 técnicos: Bronze 9 · Prata 2 · Ouro 1 · Diamante 0") com flush logo depois. As exceções sem
+  revisão ficam fora (a tela diz quantas).
+
+**Depois da ativação** (`services/level_hooks.py`; cada efeito no seu SAVEPOINT: erro de regra do livro ou do banco
+desfaz só o efeito e fica no log, e a operação da OS segue; impasse e falha de serialização sobem).
+- Conclusão (R2): o técnico da atividade com papel técnico, a atividade com chegada (sem chegada não ganha: fica para a
+  fila da Etapa 3) e o ganho aprovado maior que 0 → a abertura dele, se falta, e `completion` com o ganho,
+  `completion:{atividade}:{técnico}`, "Atendimento concluído: OS-000123 · atividade 2", Sistema, a OS e a atividade. O
+  mesmo lançamento repetido é ignorado.
+- Correção do técnico de uma OS concluída (R1; o antigo ou o novo podem faltar: o responsável tirado de OS resolvida
+  ou fechada, ou a concluída sem técnico): a trava compartilhada, o elo ativo e os técnicos em ordem de id; sem autor,
+  nada (fica no log).
+  - Com o ganho que vale do antigo (`completion:{atividade}:{antigo}`, a última geração sem estorno): o estorno
+    ("Correção do técnico da atividade 2 da OS-000123", quem corrigiu; também de quem não é mais técnico), e o novo
+    leva os pontos da regra desse ganho (`rule_points`, senão `points`).
+  - Sem ele (o antigo nulo, da gestão ou já estornado), sem estorno, pelas conclusões desta atividade no livro (por
+    `activity_id`) e os estornos delas: alguma ainda vale (de outro técnico), nada (fica no log; não duplica); todas
+    estornadas, o novo leva os pontos da regra da última; nenhuma, o ganho aprovado de agora, menos na atividade
+    recebida na ativação (no registro `level_opening_records`: corrigir a abertura é da Etapa 5), sem chegada (a fila
+    da Etapa 3) ou com o ganho aprovado que não é maior que 0.
+  - O novo com papel técnico (de qualquer situação e acesso): a abertura dele, se falta, e
+    `completion:{atividade}:{novo}` com esses pontos, quem corrigiu e o motivo da conclusão; nulo ou da gestão, só o
+    estorno, se houve. De volta a quem já ganhou, a geração seguinte dele, no lugar. Assim Alfa → gestão → Alfa,
+    Alfa → ninguém → Alfa e a visita concluída pela gestão e corrigida para o técnico (também sem acesso ao app)
+    terminam com o ganho no técnico certo.
+  - "Antes da ativação" é estar no registro, nunca a hora do fim: "Corrigir horários" pode levar o fim de uma conclusão
+    de depois da ativação para antes do `activated_at`, e a conclusão que esperou a trava exclusiva da ativação termina
+    antes dela; nenhuma das duas está no registro, e a correção delas segue as regras acima.
+- Abertura de quem chega depois: sem lançamento, abre com os atendimentos do registro congelado creditados a ele
+  (considerados); sem registro, 0 (Bronze). Não reconta o histórico de agora.
+- Faixas de pontos aprovadas: cada técnico com saldo cuja categoria muda ganha `recategorization` (0 pontos,
+  `recategorization:{versão}:{técnico}`, "Faixas de pontos aprovadas: {texto}", quem aprovou), em ordem de id; quem não
+  é mais técnico fica como está. As faixas e o bônus se aprovam juntos (422 `LEVEL_RULES_TOGETHER`).
+- Selo (`LevelSummary`, as mesmas 3 chaves): a categoria do livro, `since` = o último lançamento que mudou a categoria
+  (`level_ledger.tier_since`, uma consulta para a lista toda), `at_risk` falso; sem lançamento, Bronze.
+- `GET /me/level` (`MyLevel`, os mesmos campos): a categoria do livro (Bronze sem abertura), `since` (ou a ativação),
+  `at_risk` null, as métricas dos 12 meses só lidas, critérios, faixas e ocorrências vazios, `next` null e `rules` =
+  ["A categoria muda conforme os atendimentos."]; sem pontos nem saldo. `GET /technicians/{id}/level` também, com
+  `computed_tier` = `tier`, `waived` 0, os motivos de verdade e mais `archived: true` e `points: {balance, tier, since,
+  opening_count, opened_at}` (null sem abertura; só a central).
+- O elo de 12 meses fica arquivado: a rotina devolve 0, `ensure_computed`, `mark_stale` e o recálculo de um técnico
+  não gravam, e `POST /technicians/levels/refresh` e as desconsiderações dão 409 `LEVEL_ARCHIVED`.
+
+**Travas.** `level-rules` exclusiva em salvar, aprovar (com a recategorização), revisar e ativar; compartilhada
+(`pg_advisory_xact_lock_shared`) no começo de todo lançamento e de todo efeito, antes de ler se o elo está ativo (também
+inativo: aí o efeito só pega a trava, lê o documento e sai) e antes de qualquer `level-points:*`. Ordem: as linhas das OS
+(em ordem de id) → as regras (compartilhada) → os técnicos (em ordem de id). Assim, toda conclusão ou entra na contagem
+da ativação ou ganha depois, nunca as duas e nunca nenhuma, e nenhum lançamento usa faixa velha durante uma aprovação.
+Nada que salvar, aprovar, revisar ou ativar grava aponta para `tickets`. A abertura em lote da ativação não trava
+técnico (o livro vazio é conferido sob a exclusiva).
+
+**A chave.** `LEVEL_ACTIVATION_ENABLED` (padrão `false`; no `docker-compose.yml` da raiz,
+`${LEVEL_ACTIVATION_ENABLED:-false}`, e no `.env.example`): sem ela, a página simula e revisa, e ativar dá 422
+`LEVEL_ACTIVATION_DISABLED` (`activation_enabled` diz à tela). Fica desligada em produção até a Etapa 6 (o aviso de
+privacidade e o app da Etapa 5); na homologação, ligar é passo do dono.
+
+| código | HTTP | mensagem |
+|---|---|---|
+| `LEVEL_ACTIVATION_DISABLED` | 422 | "A ativação do elo por pontos ainda não foi liberada neste servidor" |
+| `LEVEL_ALREADY_ACTIVE` | 409 | "O elo por pontos já está ativo" |
+| `LEVEL_HISTORY_NOT_READY` | 422 | "O histórico ainda não está pronto: faltam {n} OS" (as marcas, com e sem falha) |
+| `LEVEL_LEDGER_NOT_EMPTY` | 409 | "Já há lançamentos no livro de pontos: a ativação não roda" |
+| `LEVEL_OPENING_CHANGED` | 409 | "A simulação mudou: confira de novo antes de ativar" |
+| `LEVEL_OPENING_CLOSED` | 422 | "A abertura já foi registrada: não muda mais aqui" |
+| `LEVEL_OPENING_RECORD` | 422 | "Só atendimentos concluídos entram na abertura" |
+| `LEVEL_OPENING_COUNT_DEFAULT` | 422 | "Este atendimento já conta" |
+| `LEVEL_OPENING_TECHNICIAN` | 422 | "Escolha o técnico que fez o atendimento"; sobrando: "Só sem técnico identificável, com responsável que não é técnico ou com nome repetido se escolhe o técnico"; fora do grupo: "Escolha outro cadastro com o mesmo nome" |
+| `LEVEL_OPENING_DUPLICATE` | 422 | "Este técnico já tem um atendimento contado nesta OS" |
+| `LEVEL_OPENING_REVIEW_CHANGED` | 409 | "Outra pessoa revisou estes atendimentos agora: confira de novo" |
+| `LEVEL_RULES_TOGETHER` | 422 | "Com o elo ativo, aprove junto: Faixas de pontos e Bônus de abertura" |
+| `LEVEL_ARCHIVED` | 409 | "O elo de 12 meses foi arquivado: a categoria vem dos pontos" |
+| — | 404 | "Atendimento não encontrado" |
+
+**Fila.** Os atendimentos de OS de outra fila vêm mascarados (`ticket: {id: null, code: null, hidden: true}`, sem o
+motivo da revisão; ficam a decisão, o técnico escolhido, quem e quando), como as OS com falha na preparação; revisar
+nelas dá 403 `QUEUE_FORBIDDEN`. Contagens, totais e conciliação ficam globais.
+
+**Publicação.** Com a API das atividades (migração `e2a4c6e8f0b1`), antes da web; a chave fica desligada. Conferir só
+lendo: a página "Abertura do elo" em "Preparando…" e depois com os números; Configurações › Elo "Ainda não ativo". O
+roteiro, a conferência das OS sem marca depois de toda subida e a volta (só antes da ativação; perde também as revisões
+da abertura) estão em [Atividades da OS](#atividades-da-os-2026-12-01), **Publicação e volta**. Depois da ativação não
+há volta: a descida da `e2a4c6e8f0b1` recusa (o livro aponta para as atividades).
+
+## Integração no formato do Field Control (2026-12-01)
+
+Um sistema de fora (ERP, chamados do cliente) abre OS aqui no formato do "Criar ordem de serviço" do Field Control
+(`POST /orders`), com uma chave de API. Contrato: `qa/fc-integracao-contrato.md`. Nada do que existe muda: `POST
+/tickets`, `PATCH /tickets/{id}` e os erros das outras rotas continuam iguais. Migração `f4a6c8e0b2d5` (depois da
+`e2a4c6e8f0b1`): as tabelas `integration_keys`, `service_agreements` e `task_types`, `locations.is_primary` e, em
+`tickets`, `deadline_at`, `external_id`, `latitude`, `longitude`, `service_agreement_id`, `task_type_id` e
+`request_ticket_id` (todas opcionais; a descida tira só isso).
+
+### Administração (só o administrador)
+- `GET /integration` → `{enabled, keys: IntegrationKeyOut[]}` (as chaves das mais novas para as antigas, as
+  revogadas também). Sem linha em `system_settings` (`integration.enabled` = `{"enabled": bool}`), desligada.
+- `PUT /integration` `{enabled: bool}` → o mesmo.
+- `POST /integration/keys` `{name}` (3 a 80, espaços sobrando saem) → 201 `{key: IntegrationKeyOut, secret}`. `secret`
+  é a chave inteira (`mfk_` + `secrets.token_urlsafe(32)`) e **só aparece nesta resposta**: o banco guarda o sha256
+  (hex, único) e o começo (`prefix`, os 12 primeiros caracteres).
+- `POST /integration/keys/{id}/revoke` → `IntegrationKeyOut` (revogada não volta; revogar de novo não muda nada; 404
+  "Chave não encontrada").
+- `IntegrationKeyOut = {id, name, prefix, created_at, created_by: {id, name} | null, last_used_at, revoked_at}`.
+- Outros papéis: 403 de sempre.
+
+### Acordos de atendimento e tipos de atividade (Configurações)
+Cadastros mínimos (nome e ativo, sem regra de cálculo): a OS só guarda o escolhido pela integração.
+- `GET /service-agreements` e `GET /task-types` (toda a gestão; o técnico não) `?q=&include_inactive=` →
+  `[{id, name, is_active}]` por nome; `q` acha parte do nome sem acento e sem maiúsculas; sem `include_inactive`, só os
+  ativos.
+- `POST` `{name}` (2 a 160) → 201, já ativo. `PATCH /service-agreements/{id}` e `PATCH /task-types/{id}` `{name?,
+  is_active?}` (null é ignorado; 404 "Acordo de atendimento não encontrado" / "Tipo de atividade não encontrado").
+  Gravar pede Configurações em Editar (como os motivos de violação).
+- Nome repetido (sem diferença de acento ou maiúsculas, também entre os desativados): 409 `{"detail": "Já existe um
+  acordo de atendimento com este nome" | "Já existe um tipo de atividade com este nome", "code":
+  "CATALOG_NAME_TAKEN"}`; os índices únicos do nome ficam de reserva, com a mesma mensagem. Sem exclusão: desativar.
+
+### `POST /orders`
+Sem login. Na ordem:
+1. `X-Api-Key` ausente → 401 `{"message": "Chave de API ausente"}`; desconhecida ou revogada → 401 `{"message": "Chave
+   de API inválida"}` (procura pelo sha256; a chave nunca vai para o log).
+2. Integração desligada → 403 `{"message": "Integração desligada"}`; quem criou a chave não é mais administrador ativo →
+   403 `{"message": "Quem criou a chave não está mais ativo"}`.
+3. Limite: 100 por minuto por chave (janela fixa de 60 s; com `REDIS_URL`, vale para todas as instâncias). Acima → 429
+   `{"message": "Muitas requisições"}` com `Retry-After` (segundos). Toda resposta com chave válida (inclusive os 403, o
+   422, o 429 e o 500) leva `RateLimit-Limit`, `RateLimit-Remaining` e `RateLimit-Reset` (segundos até a janela
+   acabar). Dentro do limite, grava o `last_used_at` da chave na hora (mesmo que a OS seja recusada depois).
+4. `User-Agent` ausente ou vazio → 422 com `property` "User-Agent", `reason` "required".
+5. O corpo (JSON). Erros → 422 `{"code": "resourceValidationErr", "errors": [{"code": null, "reason", "message",
+   "property"}]}`, todos de uma vez quando der; `reason` ∈ `required`, `invalid value`, `not found`, `duplicated`;
+   `property` no formato do FC (`@.customer`, `@.tasks[0].scheduling.coords.latitude`, `@.customFields[1].value`);
+   `message` em pt-BR sem ponto final. Corpo que não é JSON: `invalid value` em `@`.
+6. Erro inesperado → 500 `{"errorEventId": "<32 hex>", "message": "Erro interno"}` (o mesmo id vai para o log, com o
+   erro). Envio maior que o limite: o 413 de sempre (`{"detail"}`).
+
+A OS nasce pela abertura de sempre (todas as validações dela valem), com `source = integration`, **sem analista** (fila
+geral: `owner_id` null), quem criou a chave como autor (`created_by` e o ator do histórico) e os formulários ligados ao
+tipo de OS. Erro de uma regra da abertura que não tem campo próprio: `invalid value` em `@`. A OS recusada não gasta
+número (as conferências vêm antes de gravar).
+
+| Campo | Regra | Vai para |
+|---|---|---|
+| `identifier` | ausente ou `null`; com valor → `invalid value` "A numeração das OS é automática" | o número automático |
+| `description` | texto, cortado em 2.000 | descrição (Escopo) |
+| (título) | o nome do tipo de OS (até 200; tipo com nome de menos de 3 caracteres → `invalid value` em `@.service`) | título |
+| `customer` (obrigatório) | `{id}` (o cliente, ativo ou não) ou `{name}` (parte do nome, sem acento e maiúsculas, entre os ativos, o 1º por nome); `not found` "Cliente não encontrado" | cliente |
+| `service` (obrigatório) | `{id}` ou `{name}` do mesmo jeito: tipo de OS ativo, geral ou do catálogo do cliente; `not found` "Tipo de OS não encontrado" | tipo de OS (e a duração dele) |
+| `location` | `{id}` ou `{name}`: local ativo do cliente; `not found` "Localização não encontrada". Omitido (ou `{}`): o local principal ativo; sem ele, o único local ativo; senão `required` "Informe a localização: o cliente não tem local principal" | local |
+| `ticket` | `{id}` de uma OS com `source = portal`, ou `null`; senão `not found` "Solicitação não encontrada" | `request_ticket` (a solicitação não muda) |
+| `deadlineAt` | `AAAA-MM-DD` ou `null` | `deadline_at` ("Prazo") |
+| `deadlineContract` | `{id}` de uma linha gravada em `sla_policies` (a meta de uma prioridade salva em Configurações; o id sai em `GET /sla-policies` e, para copiar, no card "API de integração"); `not found` "Contrato de prazos não encontrado" | a prioridade dela (e os prazos do SLA) |
+| `serviceAgreement` | `{id}` de um acordo ativo; `not found` "Acordo de atendimento não encontrado". Com `deadlineContract` junto → `invalid value` em `@.serviceAgreement` "Envie o contrato de prazos ou o acordo de atendimento, não os dois" | `service_agreement` |
+| `external` | `{id}` (texto ou número, até 100) ou `null`; acima de 100 → `invalid value`; já usado → `duplicated` "Já existe uma OS com este id externo" | `external_id` |
+| `address` (obrigatório) | `zipCode` (8 dígitos, com ou sem traço; senão `invalid value` "O CEP deve ter 8 dígitos"), `street`, `number`, `city`, `state` obrigatórios; `neighborhood` e `complement` opcionais (`complement` aceita `null`); cortes: rua 50, número 10, bairro 50, complemento 50, cidade 50, estado 30 | igual ao do local (mesmo CEP em dígitos e a rua, sem acento e maiúsculas, dentro da linha do endereço do local): nada. Diferente: "Endereço do atendimento" (`service_address`, até 255) = "Rua, número - complemento, bairro, cidade/UF, CEP 00000-000" (partes vazias somem) |
+| `coords` (obrigatório) | `latitude` -90..90 e `longitude` -180..180 (números) | `latitude`/`longitude` da OS |
+| `customFields` | lista ou `null`; ver abaixo | respostas dos formulários |
+| `tasks` (obrigatório) | exatamente 1; ver abaixo | técnico, agenda, duração, recado |
+
+**`customFields`.** Cada item `{id, value}`; `id` = `"{id do modelo de formulário}:{id do campo}"` de um modelo ativo
+ligado ao tipo de OS (`service_type_ids`). Modelo de outro tipo, campo inexistente ou id fora do formato → `invalid
+value` "Campo de outro tipo de OS"; sem `id` (o formato antigo do FC, com `name`/`type`/`position`) → `invalid value`
+"Envie o id do campo"; o mesmo `id` duas vezes → `duplicated` "Campo repetido". `value: null` = sem resposta. Por tipo:
+texto e texto longo até 500 caracteres; número (número ou texto como "23,5"); data `AAAA-MM-DD`; escolha única = uma
+das opções; sim/não = `true`/`false`. Várias escolhas, confirmação, foto e seção → `invalid value` "Este campo não pode
+ser respondido pela API". As respostas entram no formulário da OS pela gravação de sempre (o formulário fica "em
+andamento"); os obrigatórios **não** são exigidos aqui (o técnico responde em campo).
+
+**`tasks[0]`.**
+- `status` (obrigatório): `pending` ou `scheduled`; `in-progress`, `done`, `canceled`, `reported`, `on-route` e `paused` →
+  `invalid value` "Situação não aceita na criação"; outro valor → `invalid value` "Situação inválida".
+- `employee` `{id, name}` (opcional): o colaborador pelo `id` (o `name` não liga) vira o técnico responsável, com as
+  regras de hoje de quem recebe OS (a mensagem de hoje em `invalid value`, ex. "Responsável inválido", "{nome} está sem
+  acesso ao app: libere o acesso em Técnicos"); não achou → `not found` "Colaborador não encontrado".
+- `taskType` `{id}` (opcional): tipo de atividade ativo → `task_type`; senão `not found` "Tipo de atividade não
+  encontrado".
+- `description` → "Recado para o técnico" (`visit_note`, cortado em 5.000). `statusDescription` até 6.000 (acima →
+  `invalid value`), aceito e não gravado. `position` (inteiro) e `archived` (booleano): aceitos e não gravados.
+- `duration` (minutos, 1 a 10.080, ou `null`) → duração estimada; sem ela, a do tipo de OS.
+- `scheduling` (obrigatório): `date` `AAAA-MM-DD` e `time` `HH:MM:SS` (ou `HH:MM`), hora de Brasília → início da
+  agenda (o fim vem da duração). Só a data → `invalid value` em `.time` "Informe a hora: não há agenda só com data"; só a
+  hora → `invalid value` em `.date`; sem as duas, sem agenda. `coords` obrigatórias (mesmas faixas), aceitas e não
+  gravadas; `type` é ignorado. `status: scheduled` sem data e hora → `invalid value` em `.status` "Atividade agendada
+  precisa de data e hora".
+- Conflito de agenda do técnico → `invalid value` em `@.tasks[0].scheduling` com a mensagem de hoje, sem o ponto
+  ("Tecnico Alfa já tem 1 OS neste horário").
+
+**Resposta 201** (nomes do FC):
+```json
+{"id": "uuid", "identifier": "OS-000123", "number": 123,
+ "customer": {"id": "uuid", "name": "Cliente Exemplo"}, "service": {"id": "uuid", "name": "Manutenção preventiva"},
+ "location": {"id": "uuid", "name": "Loja Exemplo"}, "description": "...", "deadlineAt": "2026-12-20",
+ "deadlineContract": null, "serviceAgreement": {"id": "uuid"}, "external": {"id": "ERP-000123"},
+ "coords": {"latitude": -23.5, "longitude": -46.6},
+ "tasks": [{"id": "uuid | null", "status": "scheduled", "employee": {"id": "uuid", "name": "Tecnico Alfa"},
+            "taskType": {"id": "uuid"}, "duration": 120,
+            "scheduling": {"type": "scheduled-date-and-time", "date": "2026-12-02", "time": "14:00:00"}}]}
+```
+`tasks[0].id` é a atividade aberta da OS (com técnico), senão `null`; `status` é `scheduled` com técnico e agenda,
+senão `pending`; `scheduling.type` é `scheduled-date-and-time` com data e hora, `non-scheduled` sem (data e hora
+`null`); `duration` é a duração estimada gravada. A OS com técnico nasce "Atribuído" (como na Nova OS).
+
+**O que fica diferente do Field Control.** Os ids são os daqui (UUID); id numérico do FC → `not found`. Sem numeração
+manual (`identifier`). Uma atividade só por OS, criada só como `pending` ou `scheduled`, sem agenda só com data. As
+coordenadas da atividade, `statusDescription`, `position` e `archived` não ficam gravados. O contrato de prazos é a
+`SlaPolicy` (a prioridade); o acordo de atendimento e o tipo de atividade só ficam gravados, sem cálculo. Sem
+`condition` nos campos customizados (nem `hidden by condition`) e sem o formato antigo. O 403 é a integração desligada
+ou quem criou a chave fora (não há conta nem plano). A solicitação vinculada não muda de situação. Ainda sem `PUT
+/orders/{id}`.
 
 ## Acesso: perfis por tela e visibilidade de filas
 
@@ -2977,7 +4314,8 @@ admin e supervisor). Por cima do papel:
 | Pagamentos (`/pagamentos`, valor do técnico na OS) | `commercial.payouts` | none, view, edit | edit | edit |
 | Clientes (`/clientes`) | `base.customers` | none, view, edit | edit | edit |
 | Locais (`/locais`) | `base.locations` | none, view, edit | edit | edit |
-| Técnicos (`/tecnicos`; editar inclui Liberar acesso) | `base.technicians` | none, view, edit | edit | edit |
+| Técnicos (`/tecnicos`; editar inclui Liberar acesso e, desde 26/11/2026, os anexos internos: a dica "Editar inclui Liberar acesso e os anexos internos") | `base.technicians` | none, view, edit | edit | edit |
+| Elo: confirmar ocorrências (`/pendencias-elo`, a fila das Etapas 3 e 4; o administrador sempre) | `base.level_confirm` | none, edit | edit | none |
 | Homologação (`/homologacao`) | `base.onboarding` | none, view, edit | edit | edit |
 | Dashboard (`/dashboard`) | `analysis.dashboard` | none, view | view | view |
 | Relatórios (`/relatorios`) | `analysis.reports` | none, view | view | view |
@@ -2997,7 +4335,8 @@ que ele já cuidava (analista e cliente) e os grupos técnicos; "Editar" no Cale
 |---|---|
 | `{"detail": "Sem acesso a Pagamentos.", "code": "MODULE_FORBIDDEN", "item": "commercial.payouts", "module": "commercial", "required": "view"}` | tela fora do perfil |
 | `{"detail": "Seu acesso a Orçamentos é só de visualização.", "code": "MODULE_FORBIDDEN", "item": "commercial.quotes", "module": "commercial", "required": "edit"}` | gravação com Visualizar |
-| `{"detail": "Esta OS é de outra fila.", "code": "QUEUE_FORBIDDEN"}` | OS fora da fila de quem pede (qualquer rota da OS, as ações por orçamento ou custo e as desconsiderações do elo) |
+| `{"detail": "Esta OS é de outra fila.", "code": "QUEUE_FORBIDDEN"}` | OS fora da fila de quem pede (qualquer rota da OS, as ações por orçamento ou custo, as desconsiderações do elo e, desde 01/12/2026, as revisões da abertura do elo) |
+| `{"detail": "Sem acesso a Técnicos.", "code": "MODULE_FORBIDDEN", "item": "base.technicians", "module": "base", "required": "view"}` | desde 01/12/2026, a abertura do elo (`/level-opening`, menos o preparar) sem Técnicos: a rota pede Configurações, e o serviço confere Técnicos antes de travar ou gravar |
 | `{"detail": "Seu acesso mostra só a sua fila.", "code": "QUEUE_FORBIDDEN"}` | `GET /my-queue?user_id=<outro>` com "Somente a própria fila" |
 | `{"detail": "Você não pode dar mais acesso do que tem.", "code": "ACCESS_CAP"}` | supervisor dando acesso acima do dele |
 | `{"detail": "Só o administrador troca a senha ou o e-mail de quem tem mais acesso que você.", "code": "ACCESS_CAP"}` | supervisor trocando a senha ou o e-mail de quem tem mais acesso que ele |
@@ -3011,7 +4350,7 @@ numa OS que não é deles, 404.
   defaults: {supervisor: {...}, analyst: {...}}}`.
 - `GET /access/profiles` (Usuários em Visualizar) → `[{id, name, description, system_key, items, effective_items,
   queue_scope, queue_unowned, users_count, updated_at}]`: Supervisor, Analista e depois por nome; `items` só o
-  gravado e `effective_items` todas as 19 telas; `users_count` conta ativos e inativos. Cria os perfis padrão
+  gravado e `effective_items` todas as 20 telas; `users_count` conta ativos e inativos. Cria os perfis padrão
   que faltarem.
 - Só o administrador:
   - `POST /access/profiles` `{name, description?, copy_from_id?, items?, queue_scope?, queue_unowned?}` → 201.
@@ -3022,12 +4361,13 @@ numa OS que não é deles, 404.
   - `POST /access/profiles/{id}/reset`: perfil padrão volta a `items {}` e todas as filas (422 nos outros).
   - `DELETE /access/profiles/{id}` → 204; 409 "Perfis padrão não são excluídos." ou "Perfil em uso por N
     usuários. Troque o perfil deles antes."
-- Validação (422): "Tela desconhecida: <chave>"; "<Tela> só tem Sem acesso ou Visualizar".
+- Validação (422): "Tela desconhecida: <chave>"; "<Tela> só tem Sem acesso ou Visualizar" ("Elo: confirmar
+  ocorrências só tem Sem acesso ou Editar").
 - Depois de mudar um perfil, todos que o usam (e, num perfil padrão, quem do mesmo papel está sem perfil)
   recebem `access.changed`.
 
 **Usuários.** `UserOut` ganha `access_profile_id`, `access_profile: Ref | null`, `access_overrides` e
-`access: EffectiveAccessOut | null` = `{full, profile: Ref | null, customized, items: {19 telas: nível},
+`access: EffectiveAccessOut | null` = `{full, profile: Ref | null, customized, items: {20 telas: nível},
 queues: {scope: "own" | "all", unowned}}` (admin: `full: true`, tudo no máximo; técnico e cliente: `null`).
 Vem também em `/auth/me` e no `user` do login, do refresh, da troca de senha e do login Microsoft.
 
@@ -3060,7 +4400,8 @@ analista.
 
 Vale em:
 - `GET /tickets`, `/tickets/export` e `/tickets/bulk-tags` (OS de outra fila fica de fora; `owner_id=<outro>`
-  e `no_owner` sem a opção voltam vazios); toda rota de uma OS (`QUEUE_FORBIDDEN`).
+  e `no_owner` sem a opção voltam vazios); toda rota de uma OS (`QUEUE_FORBIDDEN`), inclusive, desde 01/12/2026,
+  `GET /tickets/{id}/activities` (a fila é a da OS, não a do técnico de cada atividade).
 - `GET /tickets/lookup?number=N` (novo) → `{id, code}`; 404 "OS não encontrada"; 403 `QUEUE_FORBIDDEN` quando
   existe mas é de outra fila (técnico e cliente: 404).
 - `GET /queues` → `TeamQueues {queues, unowned: QueueCounts | null, scope, total}`: com "própria fila", só a
@@ -3086,6 +4427,10 @@ Vale em:
   da reabertura e com `waiver.note` null). `POST /technicians/{id}/level/waivers` e
   `DELETE /technicians/{id}/level/waivers/{waiver_id}` em OS de outra fila: 403 `QUEUE_FORBIDDEN`. As contagens do elo
   continuam globais (agregado).
+- Abertura do elo por pontos (desde 01/12/2026): `GET /level-opening/records` mascara o atendimento de OS de outra fila
+  (`ticket: {id: null, code: null, hidden: true}`, `review.reason` null; ficam a decisão, o técnico escolhido, quem e
+  quando), e `GET /level-opening` as OS com falha na preparação; `POST /level-opening/reviews` com um atendimento de
+  outra fila: 403 `QUEUE_FORBIDDEN` para o lote todo. Contagens, totais, conciliação e `kinds` continuam globais.
 - Ficam globais, por serem agregados: `/users/assignable` (carga), OS abertas por técnico, sugestões de técnico.
 - Passar a OS para outra fila (`PATCH owner_id`) continua permitido; depois disso a OS some para quem passou.
 
@@ -3117,7 +4462,8 @@ Os mesmos valores fora dessas telas:
 - Quem só vê a própria fila recebe só eventos das OS dele (responsável atual ou anterior, executor) e, com a
   opção, das sem analista. `quote.decided` só vai para quem tem Orçamentos; `onboarding.submitted` e
   `onboarding.updated` (desde 25/11/2026), para quem tem Homologação; `technician.location` e `technician.shift`, para
-  quem tem o Mapa ao vivo; `profile.changed`, para quem tem Técnicos ou Pagamentos (basta uma das duas).
+  quem tem o Mapa ao vivo; `profile.changed`, para quem tem Técnicos ou Pagamentos (basta uma das duas). O
+  `me.profile_changed` (desde 26/11/2026) vai só ao técnico dono do cadastro, fora da matriz.
 - `{"type": "access.changed"}` vai só para a pessoa afetada; logo depois o servidor fecha o socket com 4401 e o
   cliente renova o token e reconecta com o acesso novo. O vigia de 5 minutos também fecha quando o acesso muda.
 
@@ -3138,9 +4484,10 @@ V = Visualizar, E = Editar; "a \| b" = basta uma das telas.
 | `commercial.payouts` | V: `GET /payouts`, `GET /tickets/{id}/offers`, `GET /technician-invoices`, `GET /technicians/{id}/payout-methods`. E: `PUT`/`DELETE /tickets/{id}/payouts/{tech}`, `POST /payouts/pay`, `/payouts/unpay`, `POST /tickets/{id}/offers`, `POST /tickets/{id}/offers/{offer_id}/cancel`, `DELETE /technicians/{id}/payout-methods/{method_id}` (até 24/11/2026, `DELETE /technicians/{id}/pix`), `POST /technician-invoices/{id}/check`, `/uncheck`, `/reject` |
 | `base.customers` | V: `GET /customers/{id}`, `GET /assets`, `/assets/{id}`. E: `POST /customers`, `PATCH /customers/{id}`, `POST`/`PATCH /assets` |
 | `base.locations` | E: `POST /customers/{id}/locations`, `PATCH /locations/{id}`, `POST /locations/import` |
-| `base.technicians` | V: `GET /technicians`, `/technicians/favorites`, `/technicians/{id}`, `/technicians/{id}/changes`, `/technicians/{id}/level`, `/technicians/{id}/stats`, `/technicians/{id}/emails`. E: `POST /technicians`, `PATCH /technicians/{id}`, `POST /technicians/{id}/reset-password`, `POST /technicians/{id}/operational-status`, `POST /technicians/{id}/email-verification`, `POST /technicians/{id}/password-reset-link`, `POST`/`DELETE /technicians/{id}/photo`, `POST /technicians/import`, `POST /technicians/regions/refresh`, `PUT`/`DELETE /technicians/favorites/{id}`, `POST /technicians/{id}/level/waivers`, `DELETE /technicians/{id}/level/waivers/{waiver_id}`, `POST /technicians/levels/refresh` |
+| `base.technicians` | V: `GET /technicians`, `/technicians/favorites`, `/technicians/{id}`, `/technicians/{id}/changes`, `/technicians/{id}/level`, `/technicians/{id}/stats`, `/technicians/{id}/emails`, `/technicians/{id}/documents` (o anexo interno só com E), `/technicians/{id}/ratings`. E: `POST /technicians`, `PATCH /technicians/{id}`, `POST /technicians/{id}/reset-password`, `POST /technicians/{id}/operational-status`, `POST /technicians/{id}/email-verification`, `POST /technicians/{id}/password-reset-link`, `POST`/`DELETE /technicians/{id}/photo`, `POST /technicians/import`, `POST /technicians/regions/refresh`, `PUT`/`DELETE /technicians/favorites/{id}`, `POST /technicians/{id}/level/waivers`, `DELETE /technicians/{id}/level/waivers/{waiver_id}`, `POST /technicians/levels/refresh`, `POST /technicians/{id}/documents`, `POST /technicians/{id}/documents/{document_id}/replace`, `PATCH`/`DELETE /technicians/{id}/documents/{document_id}` |
 | `base.technicians` \| `base.onboarding` | V: `GET /technicians/regions` |
 | `base.technicians` \| `base.locations` | V: `GET /technicians/nearby` |
+| `base.level_confirm` | nenhuma ainda: as rotas de confirmar abandono e retorno entram nas Etapas 3 e 4 |
 | `base.onboarding` | V: `GET /onboarding/invites`, `/onboarding/applications`, `/applications/pending-count`, `/applications/{id}`. E: `POST`/`DELETE /onboarding/invites`, `POST .../approve`, `.../reject`, `.../reopen`, `.../email-verification`; `DELETE /onboarding/applications/{id}` (E e só admin e supervisor) |
 | `analysis.dashboard` | V: `GET /dashboard/summary` |
 | `analysis.dashboard` \| `analysis.reports` | V: `GET /reports/sla-violations`, `GET /reports/daily` |
@@ -3149,7 +4496,7 @@ V = Visualizar, E = Editar; "a \| b" = basta uma das telas.
 | `setup.messages` | V: `GET /message-templates`. E: `PUT /message-templates`, `POST /message-templates/reset` |
 | `setup.service_types` | E: `POST /service-types`, `PATCH /service-types/{id}`, `POST /service-types/{id}/apply-observed` |
 | `setup.users` | V: `GET /access/profiles`. E: `POST /users`, `PATCH /users/{id}` (admin e supervisor), `POST`/`PATCH /teams` |
-| `setup.settings` | E: `PUT /settings/company`, `/settings/expenses`, `/settings/field`, `/ticket-tag-rules`, `POST`/`PATCH /categories`, `POST`/`PATCH /violation-reasons`, `POST /technician-tools`, `PATCH /technician-tools/{id}` |
+| `setup.settings` | V: `GET /level-rules`, `/level-rules/history`; `GET /level-opening` e `/level-opening/records` (e Técnicos, no serviço). E: `PUT /settings/company`, `/settings/expenses`, `/settings/field`, `/ticket-tag-rules`, `POST`/`PATCH /categories`, `POST`/`PATCH /violation-reasons`, `POST /technician-tools`, `PATCH`/`DELETE /technician-tools/{id}`, `POST /technician-areas`, `PATCH`/`DELETE /technician-areas/{id}`, `POST /technician-skills`, `PATCH`/`DELETE /technician-skills/{id}`; `PUT /level-rules` e `POST /level-rules/approve` (E e só admin e supervisor); `POST /level-opening/prepare`, e `POST /level-opening/reviews` e `/level-opening/activate` (e Técnicos, no serviço) (E e só admin e supervisor); desde 01/12/2026, `POST /service-agreements`, `PATCH /service-agreements/{id}`, `POST /task-types`, `PATCH /task-types/{id}` |
 
 Sem tela (toda a gestão): as leituras que a Nova OS, o editor, a OS, os filtros, a Minha fila e o Início usam
 (`/customers`, `/customers/{id}/locations`, `/locations`, `/locations/{id}`, `/intake/context`,
@@ -3157,16 +4504,30 @@ Sem tela (toda a gestão): as leituras que a Nova OS, o editor, a OS, os filtros
 `/ticket-tags`, `/ticket-tag-rules`, `/form-templates`, `/users`, `/users/assignable`, `/users/{id}`,
 `/teams`, `/technicians/suggest`, `/technicians/favorites/city`, `/tickets/{id}/technician-suggestions`,
 `/calendar/conflicts`, `/projects`, `/queues`, `/settings/company`, `/settings/expenses`, `/settings/field`,
-`/portal/inbox-count`, `/access/catalog`, `/technician-tools`) e o núcleo da OS. `GET /technician-tools` também
-responde ao técnico (só as ferramentas ativas). `PUT /sla-policies` continua só do administrador e os motivos de visita
-improdutiva continuam com toda a gestão.
+`/portal/inbox-count`, `/access/catalog`, `/technician-tools` e, desde 26/11/2026, `/technician-areas` e
+`/technician-skills`) e o núcleo da OS (desde 26/11/2026, também a avaliação do cliente: `GET /tickets/{id}/ratings` e
+`PUT`/`DELETE /tickets/{id}/ratings/{technician_id}`, com a visibilidade de filas; desde 01/12/2026, as atividades da OS:
+`GET /tickets/{id}/activities`, também com a visibilidade de filas). Os três catálogos do perfil técnico
+também respondem ao técnico (só os itens ativos). `PUT /sla-policies` continua só do administrador e os motivos de
+visita improdutiva continuam com toda a gestão. Desde 01/12/2026, também sem tela: `GET /service-agreements` e
+`GET /task-types` (o técnico não).
+
+Integração no formato do Field Control (desde 01/12/2026): `GET`/`PUT /integration`, `POST /integration/keys` e
+`POST /integration/keys/{id}/revoke` são só do administrador (regra dura, fora da matriz); `POST /orders` é sem login,
+com a chave no `X-Api-Key` (o inventário a vê como pública; ver
+[Integração no formato do Field Control](#integração-no-formato-do-field-control-2026-12-01)).
 
 Só do técnico (o papel; fora da matriz, gestão e cliente recebem 403): as rotas `/me/*` de sempre (ofertas, cadastro
-e foto, notas fiscais, elo), desde 2026-11-19 `GET /me/stats`, `GET /me/history` e `GET /me/earnings/months` e, desde
+e foto, notas fiscais, elo), desde 2026-11-19 `GET /me/stats`, `GET /me/history` e `GET /me/earnings/months`, desde
 25/11/2026, `POST /me/profile/email/verification`, `DELETE /me/profile/email/pending`, `POST /me/profile/payout-methods`,
-`PUT /me/profile/payout-methods/{method_id}` e `POST /me/profile/payout-methods/{method_id}/preferred` e `/remove`.
+`PUT /me/profile/payout-methods/{method_id}` e `POST /me/profile/payout-methods/{method_id}/preferred` e `/remove` e,
+desde 26/11/2026, `POST /me/profile/documents`, `POST /me/profile/documents/{document_id}/replace`,
+`PATCH`/`DELETE /me/profile/documents/{document_id}` e `GET /me/profile/documents/{document_id}/link`.
 
 Sem login (desde 25/11/2026, além das públicas de antes): `GET /public/cep/{cep}` (com sessão, o limite é por pessoa;
 o inventário a vê como pública), `POST /auth/forgot-password`, `/auth/password-reset/check`, `/auth/password-reset` e
-`/auth/verify-email` (ver [Cadastro V2](#cadastro-v2-2026-11-25)). O inventário completo está em
+`/auth/verify-email` (ver [Cadastro V2](#cadastro-v2-2026-11-25)); desde 26/11/2026, `POST /public/onboarding-documents`
+e `POST /public/onboarding-documents/{document_id}/remove` (pelo `upload_token`) e
+`GET /technician-documents/{file_id}/download` (o link assinado; ver
+[Gestão dos técnicos](#gestão-dos-técnicos-2026-11-26)). O inventário completo está em
 `backend/tests/test_access_routes.py` (rota nova sem classificação faz o teste falhar).
